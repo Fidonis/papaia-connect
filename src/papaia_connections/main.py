@@ -44,7 +44,7 @@ def main() -> None:
         config = uvicorn.Config(
             create_app(registry, verifier),
             host="0.0.0.0",  # noqa: S104 - inside its container network
-            port=8080,
+            port=int(env.get("CONNECTIONS_PORT", "8080")),
             log_level="info",
         )
         await uvicorn.Server(config).serve()

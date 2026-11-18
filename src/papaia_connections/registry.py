@@ -1,0 +1,294 @@
+"""Rules of the registry.
+
+- A target is proposed by an administrator and approved by another one.
+- A person adds an own account on an approved target of one of its groups,
+  with no further approval. A team account belongs to a group the person is
+  a member of; every member may let it be used.
+- The owner decides which services of the platform may use an account; by
+  default all of them.
+- A service gets credentials only for a person it acts for, sealed for one
+  call, and only while the target is approved. Every hand-over is journalled
+  without its value.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from papaia_connections.crypto import MasterKeys, open_values, rewrap, seal_values
+from papaia_connections.model import (
+    DATA_CLASSES,
+    GROUP,
+    HOST,
+    LABEL_MAX,
+    PROTOCOLS,
+    Account,
+    JournalEntry,
+    Person,
+    RegistryError,
+    Target,
+)
+from papaia_connections.sealing import SealingError, new_reference, seal
+from papaia_connections.store import Store
+
+GENESIS = "0" * 64
+SECRET_FIELDS = ("password", "token", "client_secret", "api_key")
+
+
+@dataclass(frozen=True)
+class Handed:
+    """Credentials of one account for one call, sealed to the caller's key."""
+
+    reference: str
+    target: Target
+    account: Account
+    sealed: dict[str, str] = field(repr=False)
+
+
+def _valid_target(spec: dict[str, Any]) -> dict[str, Any]:
+    try:
+        protocol, host = str(spec["protocol"]), str(spec["host"]).lower()
+        port, max_class = int(spec["port"]), str(spec["max_class"])
+        groups = tuple(sorted({str(g) for g in spec["groups"]}))
+    except (KeyError, TypeError, ValueError):
+        raise RegistryError("CONNECTIONS-INVALID", "target fields") from None
+    if (
+        protocol not in PROTOCOLS
+        or not HOST.fullmatch(host)
+        or not 0 < port < 65536  # noqa: PLR2004
+        or max_class not in DATA_CLASSES
+        or not groups
+        or not all(GROUP.fullmatch(g) for g in groups)
+    ):
+        raise RegistryError("CONNECTIONS-INVALID", "target fields")
+    return {
+        "protocol": protocol,
+        "host": host,
+        "port": port,
+        "max_class": max_class,
+        "groups": groups,
+        "tls": bool(spec.get("tls", True)),
+    }
+
+
+class Registry:
+    def __init__(self, store: Store, keys: MasterKeys, *, services: Iterable[str]) -> None:
+        self.store, self.keys = store, keys
+        # The services of this installation that may ask for credentials.
+        self.services = tuple(services)
+
+    # --- journal -----------------------------------------------------------
+
+    async def _log(self, kind: str, actor: str, facts: dict[str, Any]) -> None:
+        entries = await self.store.journal()
+        prev = entries[-1].digest if entries else GENESIS
+        seq = len(entries) + 1
+        body = json.dumps(
+            {"seq": seq, "kind": kind, "actor": actor, "facts": facts, "prev": prev},
+            sort_keys=True,
+        )
+        digest = hashlib.sha256(body.encode()).hexdigest()
+        await self.store.append(JournalEntry(seq, kind, actor, facts, prev, digest))
+
+    async def journal(self) -> list[JournalEntry]:
+        return await self.store.journal()
+
+    # --- targets -----------------------------------------------------------
+
+    async def propose_target(self, by: Person, spec: dict[str, Any]) -> Target:
+        if not by.admin:
+            raise RegistryError("CONNECTIONS-FORBIDDEN")
+        target = Target(
+            uuid.uuid4().hex, **_valid_target(spec), state="proposed", proposed_by=by.subject
+        )
+        await self.store.put_target(target)
+        await self._log(
+            "target.proposed",
+            by.subject,
+            {"target": target.id, "protocol": target.protocol, "host": target.host},
+        )
+        return target
+
+    async def _target(self, target_id: str) -> Target:
+        target = await self.store.target(target_id)
+        if target is None:
+            raise RegistryError("CONNECTIONS-NOT-FOUND")
+        return target
+
+    async def approve_target(self, by: Person, target_id: str) -> Target:
+        if not by.admin:
+            raise RegistryError("CONNECTIONS-FORBIDDEN")
+        target = await self._target(target_id)
+        if target.state != "proposed":
+            raise RegistryError("CONNECTIONS-STATE")
+        if target.proposed_by == by.subject:
+            raise RegistryError("CONNECTIONS-FOUR-EYES")
+        target = replace(target, state="approved", approved_by=by.subject)
+        await self.store.put_target(target)
+        await self._log("target.approved", by.subject, {"target": target.id})
+        return target
+
+    async def withdraw_target(self, by: Person, target_id: str) -> Target:
+        """Withdrawing needs one administrator: it only takes rights away."""
+        if not by.admin:
+            raise RegistryError("CONNECTIONS-FORBIDDEN")
+        target = replace(await self._target(target_id), state="withdrawn")
+        await self.store.put_target(target)
+        await self._log("target.withdrawn", by.subject, {"target": target.id})
+        return target
+
+    async def targets_for(self, person: Person) -> list[Target]:
+        """Approved targets a person may add an account on; all for an administrator."""
+        out = await self.store.targets()
+        if person.admin:
+            return out
+        return [t for t in out if t.state == "approved" and set(t.groups) & person.groups]
+
+    # --- accounts ----------------------------------------------------------
+
+    async def add_account(
+        self,
+        by: Person,
+        target_id: str,
+        *,
+        label: str,
+        username: str,
+        secret: dict[str, str],
+        team: str | None = None,
+        services: Sequence[str] | None = None,
+    ) -> Account:
+        target = await self._target(target_id)
+        if target.state != "approved" or not set(target.groups) & by.groups:
+            raise RegistryError("CONNECTIONS-TARGET-NOT-APPROVED")
+        if team is not None and team not in by.groups:
+            raise RegistryError("CONNECTIONS-FORBIDDEN")
+        label = " ".join(label.split())
+        if not label or len(label) > LABEL_MAX or not username or len(username) > 254:  # noqa: PLR2004
+            raise RegistryError("CONNECTIONS-INVALID", "label or user name")
+        if not secret or not set(secret) <= set(SECRET_FIELDS):
+            raise RegistryError("CONNECTIONS-INVALID", "credential fields")
+        chosen = self._services(services)
+        owner = f"group:{team}" if team else f"person:{by.subject}"
+        account = Account(uuid.uuid4().hex, target.id, owner, label, username, chosen, by.subject)
+        values = {**{k: str(v) for k, v in secret.items()}, "username": username}
+        await self.store.put_account(account, seal_values(self.keys, account.id, values))
+        await self._log(
+            "account.added",
+            by.subject,
+            {"account": account.id, "target": target.id, "owner": owner},
+        )
+        return account
+
+    def _services(self, services: Sequence[str] | None) -> tuple[str, ...]:
+        if services is None:
+            return self.services
+        chosen = tuple(sorted(set(services)))
+        if not set(chosen) <= set(self.services):
+            raise RegistryError("CONNECTIONS-INVALID", "unknown service")
+        return chosen
+
+    def _owns(self, person: Person, account: Account) -> bool:
+        kind, _, who = account.owner.partition(":")
+        return (kind == "person" and who == person.subject) or (
+            kind == "group" and who in person.groups
+        )
+
+    async def _own_account(self, by: Person, account_id: str) -> Account:
+        account = await self.store.account(account_id)
+        if account is None or not self._owns(by, account):
+            raise RegistryError("CONNECTIONS-NOT-FOUND")
+        return account
+
+    async def accounts_of(self, person: Person) -> list[Account]:
+        return [a for a in await self.store.accounts() if self._owns(person, a)]
+
+    async def set_services(self, by: Person, account_id: str, services: Sequence[str]) -> Account:
+        account = replace(
+            await self._own_account(by, account_id), services=self._services(services)
+        )
+        await self.store.put_account(account, None)
+        await self._log(
+            "account.services",
+            by.subject,
+            {"account": account.id, "services": ",".join(account.services)},
+        )
+        return account
+
+    async def delete_account(self, by: Person, account_id: str) -> None:
+        account = await self._own_account(by, account_id)
+        await self.store.delete_account(account.id)
+        await self._log("account.deleted", by.subject, {"account": account.id})
+
+    # --- use by services ---------------------------------------------------
+
+    def _may_use(self, service: str, person: str, groups: Iterable[str], account: Account) -> bool:
+        if service not in self.services or service not in account.services:
+            return False
+        return self._owns(Person(person, frozenset(groups)), account)
+
+    async def usable(
+        self,
+        service: str,
+        person: str,
+        *,
+        protocol: str | None = None,
+        groups: Iterable[str] = (),
+    ) -> list[Account]:
+        """The accounts a person lets this service use, on approved targets."""
+        groups = tuple(groups)
+        out = []
+        for account in await self.store.accounts():
+            if not self._may_use(service, person, groups, account):
+                continue
+            target = await self.store.target(account.target_id)
+            if target is None or target.state != "approved":
+                continue
+            if protocol is None or target.protocol == protocol:
+                out.append(account)
+        return out
+
+    async def use(
+        self,
+        service: str,
+        person: str,
+        account_id: str,
+        recipient: str,
+        *,
+        groups: Iterable[str] = (),
+    ) -> Handed:
+        account = await self.store.account(account_id)
+        if account is None:
+            raise RegistryError("CONNECTIONS-NOT-FOUND")
+        if not self._may_use(service, person, tuple(groups), account):
+            raise RegistryError("CONNECTIONS-NOT-ALLOWED")
+        target = await self._target(account.target_id)
+        if target.state != "approved":
+            raise RegistryError("CONNECTIONS-TARGET-NOT-APPROVED")
+        envelope = await self.store.envelope(account.id)
+        if envelope is None:
+            raise RegistryError("CONNECTIONS-NOT-FOUND")
+        reference = new_reference()
+        try:
+            sealed = seal(open_values(self.keys, envelope), recipient, reference, service)
+        except SealingError:
+            raise RegistryError("CONNECTIONS-INVALID", "recipient key") from None
+        await self._log(
+            "account.used", service, {"account": account.id, "service": service, "person": person}
+        )
+        return Handed(reference, target, account, sealed)
+
+    async def rotate_master(self) -> int:
+        """Wrap every data key with the active master key; returns how many changed."""
+        changed = 0
+        for env in await self.store.envelopes():
+            if env.kid != self.keys.active:
+                await self.store.put_envelope(rewrap(self.keys, env))
+                changed += 1
+        if changed:
+            await self._log("keys.rotated", "registry", {"kid": self.keys.active, "count": changed})
+        return changed

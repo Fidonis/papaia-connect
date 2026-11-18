@@ -1,0 +1,94 @@
+"""Objects of the registry: approved targets, accounts, journal entries."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+PROTOCOLS = ("imap", "caldav", "carddav", "smtp", "sql", "rest", "mcp")
+# The data classes of the platform, lowest first (same names as papaia Flow).
+DATA_CLASSES = (
+    "public",
+    "internal",
+    "partner_contact",
+    "personal",
+    "employee",
+    "confidential",
+    "special",
+    "professional_secret",
+)
+ADMIN_ROLE = "connections-admin"
+HOST = re.compile(
+    r"^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+GROUP = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+LABEL_MAX = 80
+
+
+class RegistryError(Exception):
+    """A refused request. The text names no secret value."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Person:
+    """A signed-in person: subject of the identity provider and its groups."""
+
+    subject: str
+    groups: frozenset[str]
+
+    @property
+    def admin(self) -> bool:
+        return ADMIN_ROLE in self.groups
+
+
+@dataclass(frozen=True)
+class Target:
+    id: str
+    protocol: str
+    host: str
+    port: int
+    max_class: str
+    groups: tuple[str, ...]
+    state: str  # proposed | approved | rejected | withdrawn
+    proposed_by: str
+    approved_by: str = ""
+    tls: bool = True
+
+
+@dataclass(frozen=True)
+class Account:
+    """An account on an approved target. Its credentials are never part of it."""
+
+    id: str
+    target_id: str
+    owner: str  # person:<subject> | group:<group>
+    label: str
+    username: str
+    services: tuple[str, ...]
+    created_by: str
+
+
+@dataclass(frozen=True)
+class Envelope:
+    """Credentials of one account, sealed with its data key (envelope encryption)."""
+
+    account_id: str
+    kid: str
+    wrapped_key: bytes = field(repr=False)
+    nonce: bytes = field(repr=False)
+    ciphertext: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
+class JournalEntry:
+    seq: int
+    kind: str
+    actor: str
+    facts: dict[str, Any]
+    prev: str
+    digest: str

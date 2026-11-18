@@ -1,0 +1,246 @@
+"""The registry: approved targets, accounts, use by the services of the platform."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from papaia_connections.crypto import MasterKeys
+from papaia_connections.model import Person, RegistryError
+from papaia_connections.registry import Registry
+from papaia_connections.sealing import open_sealed, recipient_key
+from papaia_connections.store import MemoryStore
+
+ADMIN = Person("dora", frozenset({"connections-admin", "staff"}))
+ADMIN2 = Person("erik", frozenset({"connections-admin", "staff"}))
+ANNA = Person("anna", frozenset({"staff", "team-sales"}))
+BEN = Person("ben", frozenset({"staff"}))
+SERVICES = ("assist", "flow", "studio", "data")
+IMAP = {"protocol": "imap", "host": "mail.example.test", "port": 993, "max_class": "personal"}
+
+
+def registry(tmp_path: Path) -> Registry:
+    keys = MasterKeys.create(tmp_path / "keys", kid="k1")
+    return Registry(MemoryStore(), keys, services=SERVICES)
+
+
+def run(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+def approved(reg: Registry, **over: Any) -> str:
+    target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"], **over}))
+    run(reg.approve_target(ADMIN2, target.id))
+    return str(target.id)
+
+
+def test_a_target_needs_a_second_administrator(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"]}))
+    with pytest.raises(RegistryError) as own:
+        run(reg.approve_target(ADMIN, target.id))
+    assert own.value.code == "CONNECTIONS-FOUR-EYES"
+    with pytest.raises(RegistryError) as person:
+        run(reg.approve_target(ANNA, target.id))
+    assert person.value.code == "CONNECTIONS-FORBIDDEN"
+    assert run(reg.approve_target(ADMIN2, target.id)).state == "approved"
+
+
+def test_only_an_administrator_proposes_a_target(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    with pytest.raises(RegistryError) as exc:
+        run(reg.propose_target(ANNA, {**IMAP, "groups": ["staff"]}))
+    assert exc.value.code == "CONNECTIONS-FORBIDDEN"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"protocol": "gopher"},
+        {"host": "mail.example.test/path"},
+        {"host": "*.example.test"},
+        {"port": 0},
+        {"max_class": "top"},
+        {"groups": []},
+    ],
+)
+def test_a_malformed_target_is_refused(tmp_path: Path, bad: dict[str, Any]) -> None:
+    reg = registry(tmp_path)
+    with pytest.raises(RegistryError) as exc:
+        run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"], **bad}))
+    assert exc.value.code == "CONNECTIONS-INVALID"
+
+
+def test_a_person_adds_an_own_account_without_further_approval(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    account = run(
+        reg.add_account(
+            ANNA, target, label="Mein Postfach", username="anna", secret={"password": "pw-1"}
+        )
+    )
+    assert account.owner == "person:anna" and set(account.services) == set(SERVICES)
+    mine = run(reg.accounts_of(ANNA))
+    assert [a.label for a in mine] == ["Mein Postfach"]
+    assert "pw-1" not in repr(mine) and "pw-1" not in str(mine)
+
+
+def test_no_account_on_a_target_that_is_not_approved(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"]}))
+    with pytest.raises(RegistryError) as exc:
+        run(
+            reg.add_account(ANNA, str(target.id), label="x", username="a", secret={"password": "p"})
+        )
+    assert exc.value.code == "CONNECTIONS-TARGET-NOT-APPROVED"
+
+
+def test_no_account_on_a_target_of_other_groups(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg, groups=["team-hr"])
+    with pytest.raises(RegistryError) as exc:
+        run(reg.add_account(ANNA, target, label="x", username="a", secret={"password": "p"}))
+    assert exc.value.code == "CONNECTIONS-TARGET-NOT-APPROVED"
+
+
+def test_a_service_gets_the_credentials_sealed_for_one_call(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    account = run(
+        reg.add_account(ANNA, target, label="Post", username="anna", secret={"password": "pw-1"})
+    )
+    private, public = recipient_key()
+    handed = run(reg.use("assist", "anna", account.id, public))
+    assert "pw-1" not in repr(handed)
+    values = open_sealed(handed.sealed, private, handed.reference, "assist")
+    assert values == {"password": "pw-1", "username": "anna"}
+    assert handed.target.host == "mail.example.test"
+    # another key cannot open it
+    other, _ = recipient_key()
+    with pytest.raises(ValueError):
+        open_sealed(handed.sealed, other, handed.reference, "assist")
+    [entry] = [e for e in run(reg.journal()) if e.kind == "account.used"]
+    assert entry.facts == {"account": account.id, "service": "assist", "person": "anna"}
+    assert all("pw-1" not in str(e) for e in run(reg.journal()))
+
+
+def test_a_service_the_person_excluded_gets_nothing(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
+    run(reg.set_services(ANNA, account.id, ["assist"]))
+    _, public = recipient_key()
+    with pytest.raises(RegistryError) as exc:
+        run(reg.use("flow", "anna", account.id, public))
+    assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"
+    assert run(reg.use("assist", "anna", account.id, public)).reference
+
+
+def test_a_service_cannot_use_the_account_of_another_person(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
+    _, public = recipient_key()
+    with pytest.raises(RegistryError) as exc:
+        run(reg.use("assist", "ben", account.id, public))
+    assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"
+
+
+def test_an_unknown_service_gets_nothing(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
+    _, public = recipient_key()
+    with pytest.raises(RegistryError):
+        run(reg.use("unknown", "anna", account.id, public))
+
+
+def test_a_team_account_serves_the_members_of_the_team(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg, groups=["team-sales"])
+    account = run(
+        reg.add_account(
+            ANNA,
+            target,
+            label="Vertrieb",
+            username="vertrieb",
+            secret={"password": "p"},
+            team="team-sales",
+        )
+    )
+    assert account.owner == "group:team-sales"
+    _, public = recipient_key()
+    assert run(reg.use("assist", "anna", account.id, public, groups=["team-sales"])).reference
+    with pytest.raises(RegistryError):
+        run(reg.use("assist", "ben", account.id, public, groups=["staff"]))
+
+
+def test_only_a_member_creates_a_team_account(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg, groups=["staff"])
+    with pytest.raises(RegistryError) as exc:
+        run(
+            reg.add_account(
+                BEN, target, label="x", username="x", secret={"password": "p"}, team="team-sales"
+            )
+        )
+    assert exc.value.code == "CONNECTIONS-FORBIDDEN"
+
+
+def test_the_owner_deletes_the_account_and_no_service_gets_it_again(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
+    with pytest.raises(RegistryError):
+        run(reg.delete_account(BEN, account.id))
+    run(reg.delete_account(ANNA, account.id))
+    _, public = recipient_key()
+    with pytest.raises(RegistryError) as exc:
+        run(reg.use("assist", "anna", account.id, public))
+    assert exc.value.code == "CONNECTIONS-NOT-FOUND"
+
+
+def test_a_service_lists_the_accounts_a_person_lets_it_use(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    a = run(reg.add_account(ANNA, target, label="A", username="a", secret={"password": "p"}))
+    b = run(reg.add_account(ANNA, target, label="B", username="b", secret={"password": "p"}))
+    run(reg.set_services(ANNA, b.id, ["flow"]))
+    usable = run(reg.usable("assist", "anna", protocol="imap"))
+    assert [x.id for x in usable] == [a.id]
+
+
+def test_withdrawing_a_target_stops_its_accounts(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
+    run(reg.withdraw_target(ADMIN, target))
+    _, public = recipient_key()
+    with pytest.raises(RegistryError) as exc:
+        run(reg.use("assist", "anna", account.id, public))
+    assert exc.value.code == "CONNECTIONS-TARGET-NOT-APPROVED"
+
+
+def test_the_master_key_rotates_while_values_stay_readable(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    account = run(
+        reg.add_account(ANNA, target, label="P", username="a", secret={"password": "pw-1"})
+    )
+    reg.keys.add("k2", activate=True)
+    assert run(reg.rotate_master()) == 1
+    reg.keys.retire("k1")
+    private, public = recipient_key()
+    handed = run(reg.use("assist", "anna", account.id, public))
+    assert open_sealed(handed.sealed, private, handed.reference, "assist")["password"] == "pw-1"
+
+
+def test_the_journal_is_a_chain(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    approved(reg)
+    entries = run(reg.journal())
+    assert [e.kind for e in entries] == ["target.proposed", "target.approved"]
+    assert entries[1].prev == entries[0].digest

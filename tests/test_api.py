@@ -191,3 +191,9 @@ def test_malformed_requests_are_refused(tmp_path: Path, body: dict[str, Any]) ->
 def test_the_installed_services_are_listed(tmp_path: Path) -> None:
     c = Client(tmp_path)
     assert c.call("GET", "/api/v1/services", "anna").json() == {"services": ["assist", "flow"]}
+
+
+def test_health_answers_without_sign_in(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    r = c.call("GET", "/healthz", None)
+    assert r.status_code == 200 and r.json() == {"status": "ok"}

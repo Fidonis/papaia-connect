@@ -40,6 +40,13 @@ class MasterKeys:
         (directory / ACTIVE).write_text(kid)
         return cls(directory)
 
+    @classmethod
+    def open_or_create(cls, directory: Path) -> MasterKeys:
+        """The keys in `directory`; on the very first start, a first key is made."""
+        if (directory / ACTIVE).is_file():
+            return cls(directory)
+        return cls.create(directory, kid="k1")
+
     @property
     def active(self) -> str:
         return (self.directory / ACTIVE).read_text().strip()

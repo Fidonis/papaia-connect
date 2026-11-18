@@ -128,6 +128,11 @@ def create_app(registry: Registry, verify: Verify) -> FastAPI:  # noqa: C901, PL
 
         return wrap
 
+    async def health() -> JSONResponse:
+        return JSONResponse({"status": "ok"})
+
+    app.add_api_route("/healthz", health, methods=["GET"])
+
     async def described(accounts: list[Account]) -> list[dict[str, Any]]:
         return [_account(a, await registry.store.target(a.target_id)) for a in accounts]
 

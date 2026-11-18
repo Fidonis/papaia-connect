@@ -34,7 +34,9 @@ def main() -> None:
         person_clients=set(filter(None, env.get("CONNECTIONS_PERSON_CLIENTS", "").split(","))),
         service_clients=services,
     )
-    keys = MasterKeys(Path(env.get("CONNECTIONS_KEY_DIR", "/run/keys/connections")))
+    keys = MasterKeys.open_or_create(
+        Path(env.get("CONNECTIONS_KEY_DIR", "/var/lib/connections/keys"))
+    )
 
     async def serve() -> None:
         store = await DbStore.connect(dsn)

@@ -244,3 +244,12 @@ def test_the_journal_is_a_chain(tmp_path: Path) -> None:
     entries = run(reg.journal())
     assert [e.kind for e in entries] == ["target.proposed", "target.approved"]
     assert entries[1].prev == entries[0].digest
+
+
+def test_the_first_start_creates_a_master_key_once(tmp_path: Path) -> None:
+    d = tmp_path / "keys"
+    d.mkdir()
+    first = MasterKeys.open_or_create(d)
+    kid = first.active
+    assert (d / f"{kid}.key").stat().st_mode & 0o077 == 0
+    assert MasterKeys.open_or_create(d).active == kid  # not a second time

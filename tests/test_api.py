@@ -197,3 +197,22 @@ def test_health_answers_without_sign_in(tmp_path: Path) -> None:
     c = Client(tmp_path)
     r = c.call("GET", "/healthz", None)
     assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+def test_the_path_of_an_account_is_listed(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    t = setup(c)
+    c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={
+            "target": t,
+            "label": "K",
+            "username": "anna",
+            "path": "/cal/anna/",
+            "secret": {"password": "pw-1"},
+        },
+    )
+    [acc] = c.call("GET", "/api/v1/use/accounts?person=anna", "assist").json()["accounts"]
+    assert acc["path"] == "/cal/anna/"

@@ -26,6 +26,8 @@ from papaia_connections.model import (
     GROUP,
     HOST,
     LABEL_MAX,
+    PATH,
+    PATH_MAX,
     PROTOCOLS,
     Account,
     JournalEntry,
@@ -161,6 +163,7 @@ class Registry:
         secret: dict[str, str],
         team: str | None = None,
         services: Sequence[str] | None = None,
+        path: str = "",
     ) -> Account:
         target = await self._target(target_id)
         if target.state != "approved" or not set(target.groups) & by.groups:
@@ -170,11 +173,15 @@ class Registry:
         label = " ".join(label.split())
         if not label or len(label) > LABEL_MAX or not username or len(username) > 254:  # noqa: PLR2004
             raise RegistryError("CONNECTIONS-INVALID", "label or user name")
+        if path and (len(path) > PATH_MAX or not PATH.fullmatch(path) or ".." in path.split("/")):
+            raise RegistryError("CONNECTIONS-INVALID", "path")
         if not secret or not set(secret) <= set(SECRET_FIELDS):
             raise RegistryError("CONNECTIONS-INVALID", "credential fields")
         chosen = self._services(services)
         owner = f"group:{team}" if team else f"person:{by.subject}"
-        account = Account(uuid.uuid4().hex, target.id, owner, label, username, chosen, by.subject)
+        account = Account(
+            uuid.uuid4().hex, target.id, owner, label, username, chosen, by.subject, path
+        )
         values = {**{k: str(v) for k, v in secret.items()}, "username": username}
         await self.store.put_account(account, seal_values(self.keys, account.id, values))
         await self._log(

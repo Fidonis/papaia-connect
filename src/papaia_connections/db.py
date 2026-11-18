@@ -63,6 +63,7 @@ def _account(r: Any) -> Account:
         r["username"],
         tuple(r["services"]),
         r["created_by"],
+        r["path"],
     )
 
 
@@ -113,7 +114,7 @@ class DbStore:
         async with self.pool.acquire() as con, con.transaction():
             await con.execute(
                 "INSERT INTO accounts (id, target_id, owner, label, username, services,"
-                " created_by) VALUES ($1,$2,$3,$4,$5,$6,$7)"
+                " created_by, path) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)"
                 " ON CONFLICT (id) DO UPDATE SET services = excluded.services,"
                 " label = excluded.label",
                 a.id,
@@ -123,6 +124,7 @@ class DbStore:
                 a.username,
                 list(a.services),
                 a.created_by,
+                a.path,
             )
             if envelope is not None:
                 await self._put_envelope(con, envelope)

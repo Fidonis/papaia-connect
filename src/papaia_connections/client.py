@@ -35,6 +35,7 @@ class AccountInfo:
     port: int
     tls: bool
     max_class: str
+    path: str = ""
 
     @classmethod
     def of(cls, body: dict[str, Any]) -> AccountInfo:
@@ -49,6 +50,7 @@ class AccountInfo:
             int(t["port"]),
             bool(t["tls"]),
             t["max_class"],
+            str(body.get("path", "")),
         )
 
 

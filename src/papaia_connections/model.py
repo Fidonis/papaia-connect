@@ -24,6 +24,9 @@ HOST = re.compile(
 )
 GROUP = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 LABEL_MAX = 80
+# Path of a collection on the target (a CalDAV calendar, a mail folder), no query.
+PATH = re.compile(r"^(/[A-Za-z0-9._~%@+-]+)*/?$")
+PATH_MAX = 512
 
 
 class RegistryError(Exception):
@@ -71,6 +74,7 @@ class Account:
     username: str
     services: tuple[str, ...]
     created_by: str
+    path: str = ""
 
 
 @dataclass(frozen=True)

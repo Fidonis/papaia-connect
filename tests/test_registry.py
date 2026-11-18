@@ -253,3 +253,27 @@ def test_the_first_start_creates_a_master_key_once(tmp_path: Path) -> None:
     kid = first.active
     assert (d / f"{kid}.key").stat().st_mode & 0o077 == 0
     assert MasterKeys.open_or_create(d).active == kid  # not a second time
+
+
+def test_a_calendar_account_names_the_path_of_its_collection(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg, protocol="caldav", port=443)
+    account = run(
+        reg.add_account(
+            ANNA,
+            target,
+            label="Kalender",
+            username="anna",
+            secret={"password": "p"},
+            path="/dav/calendars/anna/default/",
+        )
+    )
+    assert account.path == "/dav/calendars/anna/default/"
+    for bad in ("dav/no-slash", "/a/../b", "/a?x=1", "/" + "x" * 600):
+        with pytest.raises(RegistryError) as exc:
+            run(
+                reg.add_account(
+                    ANNA, target, label="K", username="a", secret={"password": "p"}, path=bad
+                )
+            )
+        assert exc.value.code == "CONNECTIONS-INVALID"

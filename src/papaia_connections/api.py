@@ -76,6 +76,7 @@ def _account(a: Account, target: Target | None) -> dict[str, Any]:
         "id": a.id,
         "label": a.label,
         "username": a.username,
+        "path": a.path,
         "owner": a.owner,
         "services": list(a.services),
         "target": None
@@ -183,6 +184,7 @@ def create_app(registry: Registry, verify: Verify) -> FastAPI:  # noqa: C901, PL
             secret={str(k): str(v) for k, v in secret.items()},
             team=str(body["team"]) if body.get("team") else None,
             services=[str(s) for s in services] if services is not None else None,
+            path=str(body.get("path", "")),
         )
         [out] = await described([account])
         return JSONResponse(out, 201)

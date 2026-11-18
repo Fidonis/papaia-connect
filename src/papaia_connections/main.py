@@ -1,0 +1,54 @@
+"""Entry point: `python -m papaia_connections.main` (the container runs it)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+
+import uvicorn
+
+from papaia_connections.api import create_app
+from papaia_connections.auth import TokenVerifier
+from papaia_connections.crypto import MasterKeys
+from papaia_connections.db import DbStore, migrate
+from papaia_connections.registry import Registry
+
+
+def _pairs(text: str) -> dict[str, str]:
+    """`client=service,client=service` from the environment."""
+    out = {}
+    for item in filter(None, (p.strip() for p in text.split(","))):
+        client, _, service = item.partition("=")
+        out[client] = service or client
+    return out
+
+
+def main() -> None:
+    env = os.environ
+    dsn = env["CONNECTIONS_DB_URL"]
+    asyncio.run(migrate(dsn))
+    services = _pairs(env.get("CONNECTIONS_SERVICE_CLIENTS", ""))
+    verifier = TokenVerifier.from_jwks(
+        env["CONNECTIONS_OIDC_ISSUER"],
+        person_clients=set(filter(None, env.get("CONNECTIONS_PERSON_CLIENTS", "").split(","))),
+        service_clients=services,
+    )
+    keys = MasterKeys(Path(env.get("CONNECTIONS_KEY_DIR", "/run/keys/connections")))
+
+    async def serve() -> None:
+        store = await DbStore.connect(dsn)
+        registry = Registry(store, keys, services=sorted(set(services.values())))
+        config = uvicorn.Config(
+            create_app(registry, verifier),
+            host="0.0.0.0",  # noqa: S104 - inside its container network
+            port=8080,
+            log_level="info",
+        )
+        await uvicorn.Server(config).serve()
+
+    asyncio.run(serve())
+
+
+if __name__ == "__main__":
+    main()

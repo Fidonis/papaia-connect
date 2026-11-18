@@ -1,0 +1,193 @@
+"""REST interface: persons with their sign-in, services with their service account."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from papaia_connections.api import Caller, create_app
+from papaia_connections.crypto import MasterKeys
+from papaia_connections.registry import Registry
+from papaia_connections.sealing import open_sealed, recipient_key
+from papaia_connections.store import MemoryStore
+
+CALLERS = {
+    "t-dora": Caller.person("dora", {"connections-admin", "staff"}),
+    "t-erik": Caller.person("erik", {"connections-admin", "staff"}),
+    "t-anna": Caller.person("anna", {"staff"}),
+    "t-ben": Caller.person("ben", {"staff"}),
+    "t-assist": Caller.service("assist"),
+    "t-flow": Caller.service("flow"),
+}
+
+
+class Client:
+    def __init__(self, tmp_path: Path) -> None:
+        reg = Registry(
+            MemoryStore(),
+            MasterKeys.create(tmp_path / "k", kid="k1"),
+            services=["assist", "flow"],
+        )
+        self.app = create_app(reg, CALLERS.get)
+
+    def call(self, method: str, url: str, who: str | None, **kw: Any) -> httpx.Response:
+        headers = {"Authorization": f"Bearer t-{who}"} if who else {}
+
+        async def go() -> httpx.Response:
+            transport = httpx.ASGITransport(app=self.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://r") as c:
+                return await c.request(method, url, headers=headers, **kw)
+
+        return asyncio.run(go())
+
+
+IMAP = {
+    "protocol": "imap",
+    "host": "mail.example.test",
+    "port": 993,
+    "max_class": "personal",
+    "groups": ["staff"],
+}
+
+
+def setup(c: Client) -> str:
+    t = c.call("POST", "/api/v1/targets", "dora", json=IMAP).json()["id"]
+    assert c.call("POST", f"/api/v1/targets/{t}/approve", "erik").status_code == 200
+    return str(t)
+
+
+def test_everything_needs_a_sign_in(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    for method, url in [
+        ("GET", "/api/v1/targets"),
+        ("GET", "/api/v1/me/accounts"),
+        ("POST", "/api/v1/use"),
+        ("GET", "/api/v1/use/accounts?person=anna"),
+    ]:
+        r = c.call(method, url, None)
+        assert r.status_code == 401 and r.json()["code"] == "CONNECTIONS-UNAUTHENTICATED"
+
+
+def test_a_person_adds_an_account_and_sees_it_without_the_password(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    t = setup(c)
+    r = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={"target": t, "label": "Post", "username": "anna", "secret": {"password": "pw-1"}},
+    )
+    assert r.status_code == 201
+    listed = c.call("GET", "/api/v1/me/accounts", "anna").json()
+    assert [a["label"] for a in listed["accounts"]] == ["Post"]
+    assert listed["accounts"][0]["services"] == ["assist", "flow"]
+    assert "pw-1" not in c.call("GET", "/api/v1/me/accounts", "anna").text
+    assert c.call("GET", "/api/v1/me/accounts", "ben").json()["accounts"] == []
+
+
+def test_a_service_uses_the_account_for_its_person(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    t = setup(c)
+    acc = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={"target": t, "label": "Post", "username": "anna", "secret": {"password": "pw-1"}},
+    ).json()["id"]
+    usable = c.call("GET", "/api/v1/use/accounts?person=anna&protocol=imap", "assist").json()
+    assert [a["id"] for a in usable["accounts"]] == [acc]
+    assert usable["accounts"][0]["target"]["host"] == "mail.example.test"
+    private, public = recipient_key()
+    r = c.call(
+        "POST",
+        "/api/v1/use",
+        "assist",
+        json={"person": "anna", "account": acc, "public_key": public},
+    )
+    assert r.status_code == 200 and "pw-1" not in r.text
+    body = r.json()
+    assert open_sealed(body["sealed"], private, body["reference"], "assist")["password"] == "pw-1"
+
+
+def test_a_person_token_cannot_fetch_credentials(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    t = setup(c)
+    acc = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={"target": t, "label": "Post", "username": "anna", "secret": {"password": "pw-1"}},
+    ).json()["id"]
+    _, public = recipient_key()
+    r = c.call(
+        "POST", "/api/v1/use", "anna", json={"person": "anna", "account": acc, "public_key": public}
+    )
+    assert r.status_code == 403
+
+
+def test_a_service_token_cannot_manage_accounts(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    assert c.call("GET", "/api/v1/me/accounts", "assist").status_code == 403
+    assert c.call("POST", "/api/v1/targets", "assist", json=IMAP).status_code == 403
+
+
+def test_the_person_limits_the_services(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    t = setup(c)
+    acc = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={"target": t, "label": "Post", "username": "anna", "secret": {"password": "pw-1"}},
+    ).json()["id"]
+    r = c.call("PATCH", f"/api/v1/me/accounts/{acc}", "anna", json={"services": ["assist"]})
+    assert r.status_code == 200
+    _, public = recipient_key()
+    r = c.call(
+        "POST", "/api/v1/use", "flow", json={"person": "anna", "account": acc, "public_key": public}
+    )
+    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-NOT-ALLOWED"
+
+
+def test_four_eyes_over_the_interface(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    t = c.call("POST", "/api/v1/targets", "dora", json=IMAP).json()["id"]
+    r = c.call("POST", f"/api/v1/targets/{t}/approve", "dora")
+    assert r.status_code == 409 and r.json()["code"] == "CONNECTIONS-FOUR-EYES"
+
+
+def test_the_person_deletes_an_account(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    t = setup(c)
+    acc = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={"target": t, "label": "Post", "username": "anna", "secret": {"password": "pw-1"}},
+    ).json()["id"]
+    assert c.call("DELETE", f"/api/v1/me/accounts/{acc}", "ben").status_code == 404
+    assert c.call("DELETE", f"/api/v1/me/accounts/{acc}", "anna").status_code == 204
+    assert c.call("GET", "/api/v1/me/accounts", "anna").json()["accounts"] == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"target": "x"},
+        {"target": "x", "label": "", "username": "a", "secret": {"password": "p"}},
+    ],
+)
+def test_malformed_requests_are_refused(tmp_path: Path, body: dict[str, Any]) -> None:
+    c = Client(tmp_path)
+    r = c.call("POST", "/api/v1/me/accounts", "anna", json=body)
+    assert r.status_code in (404, 422)
+
+
+def test_the_installed_services_are_listed(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    assert c.call("GET", "/api/v1/services", "anna").json() == {"services": ["assist", "flow"]}

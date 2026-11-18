@@ -1,0 +1,79 @@
+"""The registry against the development database (deploy/dev/compose.yaml)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import asyncpg
+import pytest
+
+from papaia_connections.crypto import MasterKeys
+from papaia_connections.db import DbStore, migrate
+from papaia_connections.model import Person, RegistryError
+from papaia_connections.registry import Registry
+from papaia_connections.sealing import open_sealed, recipient_key
+
+pytestmark = pytest.mark.live
+
+DSN = "postgresql://connections:dev-only-db@127.0.0.1:56732/connections"
+ADMIN = Person("dora", frozenset({"connections-admin", "staff"}))
+ADMIN2 = Person("erik", frozenset({"connections-admin", "staff"}))
+ANNA = Person("anna", frozenset({"staff"}))
+
+
+def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
+    async def run() -> None:
+        await migrate(DSN)
+        assert await migrate(DSN) == []  # idempotent
+        store = await DbStore.connect(DSN)
+        reg = Registry(store, MasterKeys.create(tmp_path / "k", kid="k1"), services=["assist"])
+        t = await reg.propose_target(
+            ADMIN,
+            {
+                "protocol": "imap",
+                "host": "mail.example.test",
+                "port": 993,
+                "max_class": "personal",
+                "groups": ["staff"],
+            },
+        )
+        await reg.approve_target(ADMIN2, t.id)
+        a = await reg.add_account(
+            ANNA, t.id, label="Post", username="anna", secret={"password": "pw-db"}
+        )
+        private, public = recipient_key()
+        handed = await reg.use("assist", "anna", a.id, public)
+        assert (
+            open_sealed(handed.sealed, private, handed.reference, "assist")["password"] == "pw-db"
+        )
+        raw = await store.pool.fetchval(
+            "SELECT ciphertext FROM envelopes WHERE account_id = $1", a.id
+        )
+        assert b"pw-db" not in bytes(raw)  # sealed at rest
+        await reg.delete_account(ANNA, a.id)
+        with pytest.raises(RegistryError):
+            await reg.use("assist", "anna", a.id, public)
+        before = len(await reg.journal())
+        await store.pool.execute("DELETE FROM journal")  # refused by the rule
+        assert len(await reg.journal()) == before
+        await store.pool.close()
+
+    asyncio.run(run())
+
+
+def test_the_database_refuses_an_approval_without_a_second_person() -> None:
+    async def run() -> None:
+        await migrate(DSN)
+        con = await asyncpg.connect(DSN)
+        try:
+            with pytest.raises(asyncpg.CheckViolationError):
+                await con.execute(
+                    "INSERT INTO targets (id, protocol, host, port, max_class, groups, state,"
+                    " proposed_by, approved_by) VALUES ('x1', 'imap', 'h', 993, 'internal',"
+                    " '{staff}', 'approved', 'dora', 'dora')"
+                )
+        finally:
+            await con.close()
+
+    asyncio.run(run())

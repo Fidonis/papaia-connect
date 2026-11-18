@@ -1,0 +1,235 @@
+"""REST interface of the registry.
+
+Two kinds of callers, both with a token of the platform's identity provider:
+
+- **Persons** manage their accounts and, as administrators, the targets. They
+  never get a credential back.
+- **Services** of the platform list the accounts a person lets them use and
+  fetch credentials sealed for one call. A service token never manages
+  accounts.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+
+from papaia_connections.model import Account, Person, RegistryError, Target
+from papaia_connections.registry import Registry
+
+STATUS = {
+    "CONNECTIONS-UNAUTHENTICATED": 401,
+    "CONNECTIONS-FORBIDDEN": 403,
+    "CONNECTIONS-NOT-ALLOWED": 403,
+    "CONNECTIONS-NOT-FOUND": 404,
+    "CONNECTIONS-FOUR-EYES": 409,
+    "CONNECTIONS-STATE": 409,
+    "CONNECTIONS-TARGET-NOT-APPROVED": 409,
+    "CONNECTIONS-INVALID": 422,
+    "CONNECTIONS-KEYS": 503,
+}
+
+
+@dataclass(frozen=True)
+class Caller:
+    """A person (subject, groups) or a service of the platform (its name)."""
+
+    kind: str
+    name: str
+    groups: frozenset[str] = frozenset()
+
+    @classmethod
+    def person(cls, subject: str, groups: set[str] | frozenset[str]) -> Caller:
+        return cls("person", subject, frozenset(groups))
+
+    @classmethod
+    def service(cls, name: str) -> Caller:
+        return cls("service", name)
+
+    def as_person(self) -> Person:
+        if self.kind != "person":
+            raise RegistryError("CONNECTIONS-FORBIDDEN")
+        return Person(self.name, self.groups)
+
+    def as_service(self) -> str:
+        if self.kind != "service":
+            raise RegistryError("CONNECTIONS-FORBIDDEN")
+        return self.name
+
+
+Verify = Callable[[str], Caller | None]
+Handler = Callable[[Request, Caller], Awaitable[Response]]
+
+
+def _target(t: Target) -> dict[str, Any]:
+    out = asdict(t)
+    out["groups"] = list(t.groups)
+    return out
+
+
+def _account(a: Account, target: Target | None) -> dict[str, Any]:
+    return {
+        "id": a.id,
+        "label": a.label,
+        "username": a.username,
+        "owner": a.owner,
+        "services": list(a.services),
+        "target": None
+        if target is None
+        else {
+            "id": target.id,
+            "protocol": target.protocol,
+            "host": target.host,
+            "port": target.port,
+            "tls": target.tls,
+            "max_class": target.max_class,
+            "state": target.state,
+        },
+    }
+
+
+def _error(code: str) -> JSONResponse:
+    return JSONResponse({"code": code}, STATUS.get(code, 400))
+
+
+async def _json(request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except ValueError:
+        raise RegistryError("CONNECTIONS-INVALID", "body is not JSON") from None
+    if not isinstance(body, dict):
+        raise RegistryError("CONNECTIONS-INVALID", "body must be an object")
+    return body
+
+
+def create_app(registry: Registry, verify: Verify) -> FastAPI:  # noqa: C901, PLR0915
+    app = FastAPI(title="papaia-connections", openapi_url=None, docs_url=None, redoc_url=None)
+
+    def route(method: str, path: str, status: int = 200) -> Callable[[Handler], Handler]:
+        def wrap(fn: Handler) -> Handler:
+            async def endpoint(request: Request) -> Response:
+                auth = request.headers.get("Authorization", "")
+                caller = (
+                    verify(auth.removeprefix("Bearer ")) if auth.startswith("Bearer ") else None
+                )
+                if caller is None:
+                    return _error("CONNECTIONS-UNAUTHENTICATED")
+                try:
+                    return await fn(request, caller)
+                except RegistryError as exc:
+                    return _error(exc.code)
+
+            app.add_api_route(path, endpoint, methods=[method], status_code=status)
+            return fn
+
+        return wrap
+
+    async def described(accounts: list[Account]) -> list[dict[str, Any]]:
+        return [_account(a, await registry.store.target(a.target_id)) for a in accounts]
+
+    @route("GET", "/api/v1/services")
+    async def services(request: Request, caller: Caller) -> Response:
+        return JSONResponse({"services": list(registry.services)})
+
+    @route("GET", "/api/v1/targets")
+    async def targets(request: Request, caller: Caller) -> Response:
+        found = await registry.targets_for(caller.as_person())
+        return JSONResponse({"targets": [_target(t) for t in found]})
+
+    @route("POST", "/api/v1/targets", 201)
+    async def propose(request: Request, caller: Caller) -> Response:
+        t = await registry.propose_target(caller.as_person(), await _json(request))
+        return JSONResponse(_target(t), 201)
+
+    @route("POST", "/api/v1/targets/{target_id}/approve")
+    async def approve(request: Request, caller: Caller) -> Response:
+        t = await registry.approve_target(caller.as_person(), request.path_params["target_id"])
+        return JSONResponse(_target(t))
+
+    @route("POST", "/api/v1/targets/{target_id}/withdraw")
+    async def withdraw(request: Request, caller: Caller) -> Response:
+        t = await registry.withdraw_target(caller.as_person(), request.path_params["target_id"])
+        return JSONResponse(_target(t))
+
+    @route("GET", "/api/v1/me/accounts")
+    async def mine(request: Request, caller: Caller) -> Response:
+        accounts = await registry.accounts_of(caller.as_person())
+        return JSONResponse({"accounts": await described(accounts)})
+
+    @route("POST", "/api/v1/me/accounts", 201)
+    async def add(request: Request, caller: Caller) -> Response:
+        person = caller.as_person()
+        body = await _json(request)
+        secret = body.get("secret")
+        services = body.get("services")
+        if not isinstance(secret, dict) or (
+            services is not None and not isinstance(services, list)
+        ):
+            raise RegistryError("CONNECTIONS-INVALID", "secret or services")
+        account = await registry.add_account(
+            person,
+            str(body.get("target", "")),
+            label=str(body.get("label", "")),
+            username=str(body.get("username", "")),
+            secret={str(k): str(v) for k, v in secret.items()},
+            team=str(body["team"]) if body.get("team") else None,
+            services=[str(s) for s in services] if services is not None else None,
+        )
+        [out] = await described([account])
+        return JSONResponse(out, 201)
+
+    @route("PATCH", "/api/v1/me/accounts/{account_id}")
+    async def change(request: Request, caller: Caller) -> Response:
+        body = await _json(request)
+        services = body.get("services")
+        if not isinstance(services, list):
+            raise RegistryError("CONNECTIONS-INVALID", "services")
+        account = await registry.set_services(
+            caller.as_person(), request.path_params["account_id"], [str(s) for s in services]
+        )
+        [out] = await described([account])
+        return JSONResponse(out)
+
+    @route("DELETE", "/api/v1/me/accounts/{account_id}", 204)
+    async def delete(request: Request, caller: Caller) -> Response:
+        await registry.delete_account(caller.as_person(), request.path_params["account_id"])
+        return Response(status_code=204)
+
+    @route("GET", "/api/v1/use/accounts")
+    async def usable(request: Request, caller: Caller) -> Response:
+        service = caller.as_service()
+        q = request.query_params
+        if not q.get("person"):
+            raise RegistryError("CONNECTIONS-INVALID", "person")
+        accounts = await registry.usable(
+            service, q["person"], protocol=q.get("protocol"), groups=q.getlist("group")
+        )
+        return JSONResponse({"accounts": await described(accounts)})
+
+    @route("POST", "/api/v1/use")
+    async def use(request: Request, caller: Caller) -> Response:
+        service = caller.as_service()
+        body = await _json(request)
+        groups = body.get("groups", [])
+        if not isinstance(groups, list):
+            raise RegistryError("CONNECTIONS-INVALID", "groups")
+        handed = await registry.use(
+            service,
+            str(body.get("person", "")),
+            str(body.get("account", "")),
+            str(body.get("public_key", "")),
+            groups=[str(g) for g in groups],
+        )
+        return JSONResponse(
+            {
+                "reference": handed.reference,
+                "sealed": handed.sealed,
+                **_account(handed.account, handed.target),
+            }
+        )
+
+    return app

@@ -1,0 +1,15 @@
+# Development database of the registry; fixed development values, local only.
+name: papaia-connections-dev
+services:
+  connections-db:
+    image: postgres:18.3
+    environment:
+      POSTGRES_DB: connections
+      POSTGRES_USER: connections
+      POSTGRES_PASSWORD: dev-only-db
+    ports:
+      - "127.0.0.1:56732:5432"
+    volumes:
+      - connections-db:/var/lib/postgresql
+volumes:
+  connections-db:

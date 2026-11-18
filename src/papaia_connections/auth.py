@@ -50,7 +50,8 @@ class TokenVerifier:
         if client in self.service_clients:
             return Caller.service(self.service_clients[client])
         if client in self.person_clients:
-            roles = claims.get("realm_access", {}).get("roles", [])
+            # Realm roles as Keycloak sets them, or flat when a client maps them to `roles`.
+            roles = [*claims.get("realm_access", {}).get("roles", []), *claims.get("roles", [])]
             groups = [str(g).rsplit("/", 1)[-1] for g in claims.get("groups", [])]
             return Caller.person(str(claims["sub"]), {*map(str, roles), *groups})
         return None

@@ -39,6 +39,11 @@ def test_a_person_from_an_allowed_client() -> None:
     assert c.groups == frozenset({"staff", "team-sales"})
 
 
+def test_roles_also_from_a_flat_roles_claim() -> None:
+    c = verifier()(token(sub="dora", azp="assist-web", roles=["connections-admin", "user"]))
+    assert c is not None and "connections-admin" in c.groups
+
+
 def test_a_service_by_its_client() -> None:
     c = verifier()(token(sub="sa-1", azp="assist-core"))
     assert c is not None and c.kind == "service" and c.name == "assist"

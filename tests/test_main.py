@@ -128,3 +128,52 @@ def test_mandates_and_person_tokens_follow_the_profile() -> None:
             person_rules({**strict, "CONNECTIONS_MANDATE_DAYS": weaker})
     named = person_rules({"CONNECTIONS_PERSON_TOKEN_SERVICES": "assist,flow"})
     assert named[1] == frozenset({"assist", "flow"})
+
+
+def _pkcs11_env(tmp_path: Path, **extra: str) -> dict[str, str]:
+    pin = tmp_path / "pin"
+    pin.write_text("pin-q7x\n")
+    pin.chmod(0o600)
+    return {
+        "CONNECTIONS_KEY_PROVIDER": "pkcs11",
+        "CONNECTIONS_PKCS11_MODULE": str(tmp_path / "no-such-module.so"),
+        "CONNECTIONS_PKCS11_TOKEN_LABEL": "registry",
+        "CONNECTIONS_PKCS11_PIN_FILE": str(pin),
+        **extra,
+    }
+
+
+def test_pkcs11_without_a_loadable_module_refuses_the_start(tmp_path: Path) -> None:
+    with pytest.raises(RegistryError) as exc:
+        run_keys(_pkcs11_env(tmp_path), MemoryStore())
+    assert exc.value.code == "CONNECTIONS-KEYS" and "does not open" in str(exc.value)
+
+
+def test_pkcs11_counts_as_a_key_service_in_critical_infrastructure(tmp_path: Path) -> None:
+    # Refused for the missing module, not for the profile.
+    with pytest.raises(RegistryError) as exc:
+        run_keys(_pkcs11_env(tmp_path, CONNECTIONS_PROFILE="kritis"), MemoryStore())
+    assert "needs a key service" not in str(exc.value)
+
+
+def test_pkcs11_pin_file_readable_by_others_refuses_the_start(tmp_path: Path) -> None:
+    env = _pkcs11_env(tmp_path)
+    Path(env["CONNECTIONS_PKCS11_PIN_FILE"]).chmod(0o644)
+    with pytest.raises(RegistryError) as exc:
+        run_keys(env, MemoryStore())
+    assert "readable by others" in str(exc.value) and "pin-q7x" not in str(exc.value)
+
+
+def test_pkcs11_needs_its_settings(tmp_path: Path) -> None:
+    env = _pkcs11_env(tmp_path)
+    del env["CONNECTIONS_PKCS11_PIN_FILE"]
+    with pytest.raises(RegistryError) as exc:
+        run_keys(env, MemoryStore())
+    assert "CONNECTIONS_PKCS11_PIN_FILE" in str(exc.value)
+
+
+def test_the_pkcs11_journal_signer_fails_closed_without_a_token(tmp_path: Path) -> None:
+    from papaia_connections.main import signer_from_env  # noqa: PLC0415
+
+    with pytest.raises(RegistryError):
+        asyncio.run(signer_from_env(_pkcs11_env(tmp_path), MemoryStore()))

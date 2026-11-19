@@ -12,8 +12,8 @@ rights.
   further approval. Team and company accounts belong to a group.
 - **Credentials** are write-only. At rest every account has its own AES-256-GCM
   data key, bound to account and target and wrapped by a key provider: key
-  files (RFC 5649 key wrap) or the Transit engine of OpenBao; an HSM fits the
-  same port. A service gets them only sealed with hybrid post-quantum HPKE
+  files (RFC 5649 key wrap), the Transit engine of OpenBao, or a hardware
+  security module over PKCS#11. A service gets them only sealed with hybrid post-quantum HPKE
   (ML-KEM-1024 with P-384, HKDF-SHA384, AES-256-GCM) to a key valid for one
   call, together with the destination, its nonce and a 60 s expiry.
 - **Limits.** Bodies up to 16 KiB, at most 8 secret fields of 4 KiB each;
@@ -43,8 +43,22 @@ rights.
   use an account; by default all of them. Every hand-over is recorded without
   its value.
 
+- **Hardware security module** (`CONNECTIONS_KEY_PROVIDER=pkcs11`, extra
+  `hsm`): an AES-256 master key generated in the token, never extractable,
+  wraps the data keys with RFC 5649 key wrap when the token shows on a
+  throw-away key that its mechanism produces exactly that, else with AES-GCM
+  bound to the account. The journal marks are HMAC-SHA384 in the token; a
+  token without that mechanism is refused. Settings `CONNECTIONS_PKCS11_*`
+  in `.env.example`; `make test-hsm` runs the tests against SoftHSM2 in a
+  container.
+
 The service runs as a core service of the platform. Development: `make lint
 test`.
+
+## Third-party components
+
+See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for components added
+with a license check at the source.
 
 ## License
 

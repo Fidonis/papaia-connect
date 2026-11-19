@@ -8,6 +8,7 @@ import os
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import httpx
 import uvicorn
@@ -21,6 +22,9 @@ from papaia_connections.model import RegistryError
 from papaia_connections.registry import Registry
 from papaia_connections.store import Store
 from papaia_connections.tls import openssl_conf_for, server_context
+
+if TYPE_CHECKING:
+    from papaia_connections.hsm import Pkcs11Token
 
 # Requests in flight may finish after SIGTERM before the process ends.
 GRACE_S = 20
@@ -88,6 +92,8 @@ async def keys_from_env(
             key=env.get("CONNECTIONS_OPENBAO_KEY", "papaia-connections"),
         )
         keys, missing = bao, in_use - {bao.active}
+    elif kind == "pkcs11":
+        keys, missing = await _pkcs11_keys(env, in_use, kritis=kritis)
     else:
         raise RegistryError("CONNECTIONS-KEYS", f"unknown key provider {kind}")
     if missing:
@@ -97,6 +103,8 @@ async def keys_from_env(
 
 async def signer_from_env(env: Mapping[str, str], store: Store) -> Signer:
     """The key of the journal marks, kept where the master keys are kept."""
+    if env.get("CONNECTIONS_KEY_PROVIDER", "file") == "pkcs11":
+        return await _pkcs11_signer(env, store)
     if env.get("CONNECTIONS_KEY_PROVIDER", "file") == "openbao":
         return OpenBaoSigner(
             httpx.AsyncClient(base_url=env.get("CONNECTIONS_OPENBAO_URL", "")),
@@ -133,6 +141,50 @@ def person_rules(env: Mapping[str, str]) -> tuple[int, frozenset[str], dict[str,
     if kritis:
         named |= frozenset(gates.values())
     return days, named, gates
+
+
+def _pkcs11_token(env: Mapping[str, str]) -> Pkcs11Token:
+    """The logged-in token of `CONNECTIONS_PKCS11_*`; the PIN only from a file."""
+    try:
+        from papaia_connections.hsm import Pkcs11Token  # noqa: PLC0415 - optional extra
+    except ImportError:
+        raise RegistryError(
+            "CONNECTIONS-KEYS", "the key provider pkcs11 needs the extra papaia-connections[hsm]"
+        ) from None
+    try:
+        module = env["CONNECTIONS_PKCS11_MODULE"]
+        label = env["CONNECTIONS_PKCS11_TOKEN_LABEL"]
+        pin_file = env["CONNECTIONS_PKCS11_PIN_FILE"]
+    except KeyError as missing:
+        raise RegistryError("CONNECTIONS-KEYS", f"{missing.args[0]} is not set") from None
+    return Pkcs11Token.open(module, label, _secret_file(pin_file))
+
+
+async def _pkcs11_keys(
+    env: Mapping[str, str], in_use: set[str], *, kritis: bool
+) -> tuple[KeyProvider, set[str]]:
+    from papaia_connections.hsm import Pkcs11Keys  # noqa: PLC0415 - optional extra
+
+    keys = await Pkcs11Keys.open(
+        _pkcs11_token(env),
+        env.get("CONNECTIONS_PKCS11_KEY_LABEL", "papaia-connections"),
+        # Generated in the token on a first start only; never in the profile
+        # kritis, where the key is made by the key custodians beforehand.
+        may_create=not in_use and not kritis,
+    )
+    return keys, {kid for kid in in_use if not await keys.has(kid)}
+
+
+async def _pkcs11_signer(env: Mapping[str, str], store: Store) -> Signer:
+    from papaia_connections.hsm import Pkcs11Signer  # noqa: PLC0415 - optional extra
+
+    kritis = env.get("CONNECTIONS_PROFILE", "standard") == "kritis"
+    marked = any(e.v == 2 for e in await store.journal())  # noqa: PLR2004
+    return await Pkcs11Signer.open(
+        _pkcs11_token(env),
+        env.get("CONNECTIONS_PKCS11_JOURNAL_KEY_LABEL", "papaia-connections-journal"),
+        may_create=not marked and not kritis,
+    )
 
 
 async def verify_command(env: Mapping[str, str]) -> int:

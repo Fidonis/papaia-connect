@@ -5,8 +5,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.28@sha256:0f36cb9361a3346885ca3677e3767016
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
-RUN uv sync --locked --no-dev --no-editable \
-    && uv export --locked --no-dev --format cyclonedx1.5 --output-file /app/sbom.cdx.json
+# The extra hsm brings the PKCS#11 binding; the token's module is mounted.
+RUN uv sync --locked --no-dev --no-editable --extra hsm \
+    && uv export --locked --no-dev --extra hsm --format cyclonedx1.5 --output-file /app/sbom.cdx.json
 
 FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
 # The runtime needs neither pip nor setuptools.

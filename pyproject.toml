@@ -15,10 +15,17 @@ dependencies = [
     "uvicorn>=0.35",
 ]
 
+[project.optional-dependencies]
+hsm = [
+    "python-pkcs11>=0.10.1",
+]
+
 [dependency-groups]
 dev = [
     "mypy>=1.17",
     "pytest>=8.4",
+    # The key provider `pkcs11` is type-checked and unit-tested in every run.
+    "python-pkcs11>=0.10.1",
     "ruff>=0.12",
 ]
 
@@ -57,5 +64,8 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]
-markers = ["live: needs the development database"]
-addopts = "-m 'not live'"
+markers = [
+    "live: needs the development database",
+    "hsm: needs SoftHSM2, runs in the container of `make test-hsm`",
+]
+addopts = "-m 'not live and not hsm'"

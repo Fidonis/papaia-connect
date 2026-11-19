@@ -12,8 +12,10 @@ wrapped by a key provider:
   wraps the data key; the key-encryption key never leaves it. The account id
   is the derivation context.
 
-A hardware security module (PKCS#11) fits the same `KeyProvider` port. A
-master key is rotated online by rewrapping the data keys only.
+- `Pkcs11Keys` (module `hsm`, extra `hsm`): an AES-256 key generated in a
+  PKCS#11 token (hardware security module) wraps the data key.
+
+A master key is rotated online by rewrapping the data keys only.
 """
 
 from __future__ import annotations

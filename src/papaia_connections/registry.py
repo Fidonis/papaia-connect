@@ -20,7 +20,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Concatenate
 
-from papaia_connections.crypto import MasterKeys, open_values, rewrap, seal_values
+from papaia_connections.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
 from papaia_connections.model import (
     DATA_CLASSES,
     GROUP,
@@ -40,6 +40,7 @@ from papaia_connections.sealing import SealingError, claims_for, new_reference, 
 from papaia_connections.store import Store
 
 NONCE_MAX = 128
+PROFILES = ("standard", "kritis")
 SECRET_FIELDS = ("password", "token", "client_secret", "api_key")
 
 
@@ -107,15 +108,19 @@ class Registry:
     def __init__(
         self,
         store: Store,
-        keys: MasterKeys,
+        keys: KeyProvider,
         *,
         services: Iterable[str],
         four_eyes: bool = False,
+        profile: str = "standard",
     ) -> None:
-        self.store, self.keys = store, keys
+        if profile not in PROFILES:
+            raise RegistryError("CONNECTIONS-INVALID", f"profile {profile}")
+        self.store, self.keys, self.profile = store, keys, profile
         # A second administrator approves a target; off by default, as an
-        # installation often has only one.
-        self.four_eyes = four_eyes
+        # installation often has only one. Critical infrastructure always
+        # needs it and never sends credentials without TLS.
+        self.four_eyes = four_eyes or profile == "kritis"
         # The services of this installation that may ask for credentials.
         self.services = tuple(services)
 
@@ -133,9 +138,10 @@ class Registry:
     async def propose_target(self, by: Person, spec: dict[str, Any]) -> Target:
         if not by.admin:
             raise RegistryError("CONNECTIONS-FORBIDDEN")
-        target = Target(
-            uuid.uuid4().hex, **_valid_target(spec), state="proposed", proposed_by=by.subject
-        )
+        fields = _valid_target(spec)
+        if self.profile == "kritis" and not fields["tls"]:
+            raise RegistryError("CONNECTIONS-INVALID", "a target without TLS")
+        target = Target(uuid.uuid4().hex, **fields, state="proposed", proposed_by=by.subject)
         await self.store.put_target(target)
         await self._log(
             "target.proposed",
@@ -219,7 +225,9 @@ class Registry:
             uuid.uuid4().hex, target.id, owner, label, username, chosen, by.subject, path
         )
         values = {**{k: str(v) for k, v in secret.items()}, "username": username}
-        await self.store.put_account(account, seal_values(self.keys, account.id, values))
+        await self.store.put_account(
+            account, await seal_values(self.keys, account.id, target.id, values)
+        )
         await self._log(
             "account.added",
             by.subject,
@@ -330,7 +338,7 @@ class Registry:
                 "tls": target.tls,
                 "path": account.path,
             },
-            values=open_values(self.keys, envelope),
+            values=await open_values(self.keys, envelope, target.id),
         )
         try:
             sealed = seal(claims, recipient, reference, service)
@@ -347,8 +355,17 @@ class Registry:
         changed = 0
         for env in await self.store.envelopes():
             if env.kid != self.keys.active:
-                await self.store.put_envelope(rewrap(self.keys, env))
+                await self.store.put_envelope(await rewrap(self.keys, env))
                 changed += 1
         if changed:
             await self._log("keys.rotated", "registry", {"kid": self.keys.active, "count": changed})
         return changed
+
+    async def retire_master(self, kid: str) -> None:
+        """Remove a master key file only when no stored credential still needs it."""
+        if not isinstance(self.keys, MasterKeys):
+            raise RegistryError("CONNECTIONS-KEYS", "keys of this provider are retired there")
+        if kid in await self.store.kids_in_use():
+            raise RegistryError("CONNECTIONS-KEYS", f"master key {kid} is still in use")
+        self.keys.retire(kid)
+        await self._log("keys.retired", "registry", {"kid": kid})

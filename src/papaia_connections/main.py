@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 import httpx
@@ -11,9 +12,11 @@ import uvicorn
 
 from papaia_connections.api import create_app
 from papaia_connections.auth import TokenVerifier
-from papaia_connections.crypto import MasterKeys
+from papaia_connections.crypto import KeyProvider, MasterKeys, OpenBaoTransit
 from papaia_connections.db import DbStore, migrate
+from papaia_connections.model import RegistryError
 from papaia_connections.registry import Registry
+from papaia_connections.store import Store
 
 # Requests in flight may finish after SIGTERM before the process ends.
 GRACE_S = 20
@@ -28,14 +31,58 @@ def _pairs(text: str) -> dict[str, str]:
     return out
 
 
+def _secret_file(path: str) -> str:
+    p = Path(path)
+    if p.stat().st_mode & 0o077:
+        raise RegistryError("CONNECTIONS-KEYS", f"{path} readable by others")
+    return p.read_text().strip()
+
+
+async def keys_from_env(
+    env: Mapping[str, str], store: Store, http: httpx.AsyncClient
+) -> KeyProvider:
+    """The key provider of this installation; refuses a start that would lose data.
+
+    - Key files are created only on a first start, never when credentials are
+      stored already (a lost key volume must not pass unnoticed), and never in
+      the profile for critical infrastructure.
+    - Every key id stored credentials need must be available.
+    """
+    kritis = env.get("CONNECTIONS_PROFILE", "standard") == "kritis"
+    in_use = await store.kids_in_use()
+    kind = env.get("CONNECTIONS_KEY_PROVIDER", "file")
+    keys: KeyProvider
+    if kind == "file":
+        if kritis:
+            raise RegistryError("CONNECTIONS-KEYS", "critical infrastructure needs a key service")
+        files = MasterKeys.open_or_create(
+            Path(env.get("CONNECTIONS_KEY_DIR", "/var/lib/connections/keys")),
+            may_create=not in_use,
+        )
+        keys, missing = files, in_use - set(files.kids())
+    elif kind == "openbao":
+        url = env.get("CONNECTIONS_OPENBAO_URL", "")
+        if kritis and not url.startswith("https://"):
+            raise RegistryError("CONNECTIONS-KEYS", "the key service needs https")
+        bao = OpenBaoTransit(
+            httpx.AsyncClient(base_url=url),
+            token=_secret_file(env["CONNECTIONS_OPENBAO_TOKEN_FILE"]),
+            key=env.get("CONNECTIONS_OPENBAO_KEY", "papaia-connections"),
+        )
+        keys, missing = bao, in_use - {bao.active}
+    else:
+        raise RegistryError("CONNECTIONS-KEYS", f"unknown key provider {kind}")
+    if missing:
+        raise RegistryError("CONNECTIONS-KEYS", f"keys missing: {', '.join(sorted(missing))}")
+    return keys
+
+
 def main() -> None:
     env = os.environ
     dsn = env["CONNECTIONS_DB_URL"]
     asyncio.run(migrate(dsn))
     services = _pairs(env.get("CONNECTIONS_SERVICE_CLIENTS", ""))
-    keys = MasterKeys.open_or_create(
-        Path(env.get("CONNECTIONS_KEY_DIR", "/var/lib/connections/keys"))
-    )
+    profile = env.get("CONNECTIONS_PROFILE", "standard")
 
     async def serve() -> None:
         http = httpx.AsyncClient()
@@ -47,11 +94,13 @@ def main() -> None:
             service_clients=services,
         )
         store = await DbStore.connect(dsn)
+        keys = await keys_from_env(env, store, http)
         registry = Registry(
             store,
             keys,
             services=sorted(set(services.values())),
             four_eyes=env.get("CONNECTIONS_FOUR_EYES", "false").lower() == "true",
+            profile=profile,
         )
         config = uvicorn.Config(
             create_app(registry, verifier),

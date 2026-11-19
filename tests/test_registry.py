@@ -259,9 +259,11 @@ def test_the_master_key_rotates_while_values_stay_readable(tmp_path: Path) -> No
     account = run(
         reg.add_account(ANNA, target, label="P", username="a", secret={"password": "pw-1"})
     )
-    reg.keys.add("k2", activate=True)
+    keys = reg.keys
+    assert isinstance(keys, MasterKeys)
+    keys.add("k2", activate=True)
     assert run(reg.rotate_master()) == 1
-    reg.keys.retire("k1")
+    run(reg.retire_master("k1"))
     private, public = recipient_key()
     handed = run(reg.use("assist", "anna", account.id, public, "n-1"))
     assert opened(handed, private)["values"]["password"] == "pw-1"
@@ -291,25 +293,18 @@ def test_credentials_are_bound_to_their_account(tmp_path: Path) -> None:
     assert exc.value.code == "CONNECTIONS-KEYS"
 
 
-def test_a_retired_master_key_no_longer_opens_what_it_alone_sealed(tmp_path: Path) -> None:
+def test_a_master_key_still_in_use_cannot_be_retired(tmp_path: Path) -> None:
     reg = registry(tmp_path)
     target = approved(reg)
     account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
-    reg.keys.add("k2", activate=True)
-    reg.keys.retire("k1")  # retired without rotating first
-    _, public = recipient_key()
+    keys = reg.keys
+    assert isinstance(keys, MasterKeys)
+    keys.add("k2", activate=True)
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("assist", "anna", account.id, public, "n-1"))
+        run(reg.retire_master("k1"))  # not rotated yet
     assert exc.value.code == "CONNECTIONS-KEYS"
-
-
-def test_the_first_start_creates_a_master_key_once(tmp_path: Path) -> None:
-    d = tmp_path / "keys"
-    d.mkdir()
-    first = MasterKeys.open_or_create(d)
-    kid = first.active
-    assert (d / f"{kid}.key").stat().st_mode & 0o077 == 0
-    assert MasterKeys.open_or_create(d).active == kid  # not a second time
+    _, public = recipient_key()
+    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
 
 
 def test_a_calendar_account_names_the_path_of_its_collection(tmp_path: Path) -> None:
@@ -371,3 +366,14 @@ def test_a_failed_change_leaves_no_journal_entry(tmp_path: Path) -> None:
     with pytest.raises(RegistryError):
         run(reg.add_account(ANNA, target, label="", username="a", secret={"password": "p"}))
     assert len(run(reg.journal())) == before
+
+
+def test_critical_infrastructure_needs_four_eyes_and_tls(tmp_path: Path) -> None:
+    keys = MasterKeys.create(tmp_path / "keys", kid="k1")
+    reg = Registry(MemoryStore(), keys, services=SERVICES, profile="kritis")
+    assert reg.four_eyes  # cannot be switched off in this profile
+    target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"]}))
+    assert target.state == "proposed"
+    with pytest.raises(RegistryError) as exc:
+        run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"], "tls": False}))
+    assert exc.value.code == "CONNECTIONS-INVALID"

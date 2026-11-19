@@ -9,7 +9,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
-from papaia_connections.model import Account, Envelope, JournalEntry, Target, chained
+from papaia_connections.crypto import Envelope
+from papaia_connections.model import Account, JournalEntry, Target, chained
 
 
 class Store(Protocol):
@@ -32,6 +33,8 @@ class Store(Protocol):
     async def envelopes(self) -> list[Envelope]: ...
 
     async def put_envelope(self, envelope: Envelope) -> None: ...
+
+    async def kids_in_use(self) -> set[str]: ...
 
     async def put_person(self, subject: str, groups: frozenset[str]) -> None: ...
 
@@ -128,6 +131,9 @@ class MemoryStore:
 
     async def ping(self) -> None:
         return None
+
+    async def kids_in_use(self) -> set[str]:
+        return {e.kid for e in self._envelopes.values()}
 
     async def put_person(self, subject: str, groups: frozenset[str]) -> None:
         self._persons[subject] = frozenset(groups)

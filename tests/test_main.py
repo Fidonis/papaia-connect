@@ -1,0 +1,78 @@
+"""Start-up: key provider, fail-closed rules and the profile for critical infrastructure."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import httpx
+import pytest
+
+from papaia_connections.crypto import MasterKeys, OpenBaoTransit, seal_values
+from papaia_connections.main import keys_from_env
+from papaia_connections.model import RegistryError
+from papaia_connections.store import MemoryStore
+
+
+def run_keys(env: dict[str, str], store: MemoryStore) -> object:
+    async def go() -> object:
+        async with httpx.AsyncClient() as http:
+            return await keys_from_env(env, store, http)
+
+    return asyncio.run(go())
+
+
+def test_the_first_start_with_files_creates_a_key(tmp_path: Path) -> None:
+    keys = run_keys({"CONNECTIONS_KEY_DIR": str(tmp_path)}, MemoryStore())
+    assert isinstance(keys, MasterKeys) and (tmp_path / "k1.kek").is_file()
+
+
+def test_lost_keys_with_stored_credentials_refuse_the_start(tmp_path: Path) -> None:
+    store = MemoryStore()
+    old = MasterKeys.create(tmp_path / "old", kid="k1")
+    env = asyncio.run(seal_values(old, "a1", "t1", {"password": "p"}))
+    store._envelopes["a1"] = env
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(RegistryError) as exc:
+        run_keys({"CONNECTIONS_KEY_DIR": str(empty)}, store)
+    assert exc.value.code == "CONNECTIONS-KEYS"
+
+
+def test_a_key_set_lacking_a_used_key_refuses_the_start(tmp_path: Path) -> None:
+    store = MemoryStore()
+    other = MasterKeys.create(tmp_path / "other", kid="k7")
+    store._envelopes["a1"] = asyncio.run(seal_values(other, "a1", "t1", {"password": "p"}))
+    MasterKeys.create(tmp_path / "keys", kid="k1")
+    with pytest.raises(RegistryError):
+        run_keys({"CONNECTIONS_KEY_DIR": str(tmp_path / "keys")}, store)
+
+
+def test_critical_infrastructure_refuses_key_files(tmp_path: Path) -> None:
+    with pytest.raises(RegistryError) as exc:
+        run_keys(
+            {"CONNECTIONS_KEY_DIR": str(tmp_path), "CONNECTIONS_PROFILE": "kritis"}, MemoryStore()
+        )
+    assert exc.value.code == "CONNECTIONS-KEYS"
+
+
+def test_openbao_is_chosen_with_its_token_from_a_file(tmp_path: Path) -> None:
+    token = tmp_path / "bao-token"
+    token.write_text("bao-token\n")
+    token.chmod(0o600)
+    keys = run_keys(
+        {
+            "CONNECTIONS_PROFILE": "kritis",
+            "CONNECTIONS_KEY_PROVIDER": "openbao",
+            "CONNECTIONS_OPENBAO_URL": "https://bao.example.test",
+            "CONNECTIONS_OPENBAO_TOKEN_FILE": str(token),
+            "CONNECTIONS_OPENBAO_KEY": "registry",
+        },
+        MemoryStore(),
+    )
+    assert isinstance(keys, OpenBaoTransit) and keys.active == "openbao:registry"
+
+
+def test_an_unknown_provider_refuses_the_start(tmp_path: Path) -> None:
+    with pytest.raises(RegistryError):
+        run_keys({"CONNECTIONS_KEY_PROVIDER": "nowhere"}, MemoryStore())

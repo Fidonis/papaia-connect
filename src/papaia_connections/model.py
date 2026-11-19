@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 PROTOCOLS = ("imap", "caldav", "carddav", "smtp", "sql", "rest", "mcp")
@@ -83,15 +83,6 @@ class Account:
     services: tuple[str, ...]
     created_by: str
     path: str = ""
-
-
-@dataclass(frozen=True)
-class Envelope:
-    """Credentials of one account as a Fernet token; `kid` names the sealing master key."""
-
-    account_id: str
-    kid: str
-    token: bytes = field(repr=False)
 
 
 @dataclass(frozen=True)

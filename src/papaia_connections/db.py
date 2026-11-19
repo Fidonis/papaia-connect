@@ -18,7 +18,8 @@ from typing import Any
 
 import asyncpg
 
-from papaia_connections.model import Account, Envelope, JournalEntry, Target, chained
+from papaia_connections.crypto import Envelope
+from papaia_connections.model import Account, JournalEntry, Target, chained
 
 MIGRATIONS = "papaia_connections.migrations"
 # Keys of the advisory locks (arbitrary, fixed constants of this service).
@@ -116,7 +117,14 @@ def _account(r: Any) -> Account:
 
 
 def _envelope(r: Any) -> Envelope:
-    return Envelope(r["account_id"], r["kid"], bytes(r["token"]))
+    return Envelope(
+        r["account_id"],
+        r["kid"],
+        bytes(r["wrapped"]),
+        bytes(r["nonce"]),
+        bytes(r["ciphertext"]),
+        r["alg"],
+    )
 
 
 class DbStore:
@@ -154,6 +162,9 @@ class DbStore:
 
     async def ping(self) -> None:
         await self.pool.fetchval("SELECT 1")
+
+    async def kids_in_use(self) -> set[str]:
+        return {r["kid"] for r in await self._db().fetch("SELECT DISTINCT kid FROM credentials")}
 
     async def put_person(self, subject: str, groups: frozenset[str]) -> None:
         await self._db().execute(
@@ -231,11 +242,16 @@ class DbStore:
 
     async def put_envelope(self, e: Envelope) -> None:
         await self._db().execute(
-            "INSERT INTO credentials (account_id, kid, token) VALUES ($1,$2,$3)"
-            " ON CONFLICT (account_id) DO UPDATE SET kid = excluded.kid, token = excluded.token",
+            "INSERT INTO credentials (account_id, kid, wrapped, nonce, ciphertext, alg)"
+            " VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (account_id) DO UPDATE SET"
+            " kid = excluded.kid, wrapped = excluded.wrapped, nonce = excluded.nonce,"
+            " ciphertext = excluded.ciphertext, alg = excluded.alg",
             e.account_id,
             e.kid,
-            e.token,
+            e.wrapped,
+            e.nonce,
+            e.ciphertext,
+            e.alg,
         )
 
     async def append(self, kind: str, actor: str, facts: dict[str, Any]) -> JournalEntry:

@@ -61,7 +61,9 @@ def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
             )["values"]["password"]
             == "pw-db"
         )
-        raw = await store.pool.fetchval("SELECT token FROM credentials WHERE account_id = $1", a.id)
+        raw = await store.pool.fetchval(
+            "SELECT ciphertext FROM credentials WHERE account_id = $1", a.id
+        )
         assert b"pw-db" not in bytes(raw)  # sealed at rest
         await reg.delete_account(ANNA, a.id)
         with pytest.raises(RegistryError):

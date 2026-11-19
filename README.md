@@ -10,10 +10,15 @@ rights.
   suffices; with `CONNECTIONS_FOUR_EYES=true` a second one approves it.
 - **Accounts.** A person adds an own account on an approved target without
   further approval. Team and company accounts belong to a group.
-- **Credentials** are write-only. At rest they are Fernet tokens
-  (`cryptography`, `MultiFernet` for online rotation of the master key). A
-  service gets them only sealed with HPKE (RFC 9180: X25519, HKDF-SHA256,
-  AES-256-GCM) to a key that is valid for one call.
+- **Credentials** are write-only. At rest every account has its own AES-256-GCM
+  data key, bound to account and target and wrapped by a key provider: key
+  files (RFC 5649 key wrap) or the Transit engine of OpenBao; an HSM fits the
+  same port. A service gets them only sealed with hybrid post-quantum HPKE
+  (ML-KEM-1024 with P-384, HKDF-SHA384, AES-256-GCM) to a key valid for one
+  call, together with the destination, its nonce and a 60 s expiry.
+- **Profile `kritis`** (`CONNECTIONS_PROFILE=kritis`) for critical
+  infrastructure: four eyes always, no target without TLS, a key service
+  instead of key files, no automatically created keys.
 - **Use per service.** The owner decides which services of the platform may
   use an account; by default all of them. Every hand-over is recorded without
   its value.

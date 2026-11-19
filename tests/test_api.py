@@ -16,8 +16,8 @@ from papaia_connections.sealing import open_sealed, recipient_key
 from papaia_connections.store import MemoryStore
 
 CALLERS = {
-    "t-dora": Caller.person("dora", {"connections-admin", "staff"}),
-    "t-erik": Caller.person("erik", {"connections-admin", "staff"}),
+    "t-dora": Caller.person("dora", {"staff"}, {"connections-admin"}),
+    "t-erik": Caller.person("erik", {"staff"}, {"connections-admin"}),
     "t-anna": Caller.person("anna", {"staff"}),
     "t-ben": Caller.person("ben", {"staff"}),
     "t-assist": Caller.service("assist"),

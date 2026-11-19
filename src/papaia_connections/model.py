@@ -41,14 +41,20 @@ class RegistryError(Exception):
 
 @dataclass(frozen=True)
 class Person:
-    """A signed-in person: subject of the identity provider and its groups."""
+    """A signed-in person: subject of the identity provider and its memberships.
+
+    `groups` are the realm roles and the full group paths a target or a team
+    account is matched against; `roles` are the realm roles alone, the only
+    source of the administrator right.
+    """
 
     subject: str
     groups: frozenset[str]
+    roles: frozenset[str] = frozenset()
 
     @property
     def admin(self) -> bool:
-        return ADMIN_ROLE in self.groups
+        return ADMIN_ROLE in self.roles
 
 
 @dataclass(frozen=True)

@@ -1,51 +1,84 @@
-"""Tokens of the identity provider: persons from allowed clients, services by name."""
+"""Tokens of the identity provider: audience, persons from allowed clients, services by name."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import time
 from typing import Any
 
+import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from papaia_connections.auth import TokenVerifier
+from papaia_connections.auth import Jwks, TokenVerifier
 
 ISSUER = "http://kc/realms/papaia"
+AUD = "papaia-connections"
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
-def token(**claims: Any) -> str:
-    body = {"iss": ISSUER, "exp": int(time.time()) + 300, "iat": int(time.time()), **claims}
-    return jwt.encode(body, KEY, algorithm="RS256", headers={"kid": "k"})
+def token(key: Any = KEY, kid: str = "k", alg: str = "RS256", **claims: Any) -> str:
+    body = {
+        "iss": ISSUER,
+        "aud": AUD,
+        "exp": int(time.time()) + 300,
+        "iat": int(time.time()),
+        **claims,
+    }
+    return jwt.encode(body, key, algorithm=alg, headers={"kid": kid})
+
+
+class StaticKeys:
+    async def key(self, kid: str) -> Any:
+        return KEY.public_key() if kid == "k" else None
 
 
 def verifier() -> TokenVerifier:
     return TokenVerifier(
         ISSUER,
-        key=lambda _: KEY.public_key(),
+        audience=AUD,
+        keys=StaticKeys(),
         person_clients={"assist-web", "flow-console"},
         service_clients={"assist-core": "assist", "flow-control": "flow"},
     )
 
 
+def check(tok: str) -> Any:
+    return asyncio.run(verifier()(tok))
+
+
 def test_a_person_from_an_allowed_client() -> None:
-    c = verifier()(
+    c = check(
         token(
-            sub="anna", azp="assist-web", realm_access={"roles": ["staff"]}, groups=["/team-sales"]
+            sub="anna",
+            azp="assist-web",
+            realm_access={"roles": ["staff"]},
+            groups=["/sales/team-sales"],
         )
     )
     assert c is not None and c.kind == "person" and c.name == "anna"
-    assert c.groups == frozenset({"staff", "team-sales"})
+    assert c.groups == frozenset({"staff", "/sales/team-sales"})  # groups keep their full path
+    assert not c.as_person().admin
 
 
-def test_roles_also_from_a_flat_roles_claim() -> None:
-    c = verifier()(token(sub="dora", azp="assist-web", roles=["connections-admin", "user"]))
-    assert c is not None and "connections-admin" in c.groups
+def test_the_administrator_comes_only_from_the_realm_role() -> None:
+    dora = check(token(sub="dora", azp="assist-web", realm_access={"roles": ["connections-admin"]}))
+    assert dora is not None and dora.as_person().admin
+    # a group or a flat claim of the same name does not make an administrator
+    extras: tuple[dict[str, Any], ...] = (
+        {"groups": ["/x/connections-admin"]},
+        {"groups": ["connections-admin"]},
+        {"roles": ["connections-admin"]},
+    )
+    for claims in extras:
+        c = check(token(KEY, "k", "RS256", sub="eve", azp="assist-web", **claims))
+        assert c is not None and not c.as_person().admin, claims
 
 
 def test_a_service_by_its_client() -> None:
-    c = verifier()(token(sub="sa-1", azp="assist-core"))
+    c = check(token(sub="sa-1", azp="assist-core"))
     assert c is not None and c.kind == "service" and c.name == "assist"
 
 
@@ -56,11 +89,55 @@ def test_a_service_by_its_client() -> None:
         {"sub": "anna"},  # no client
         {"sub": "anna", "azp": "assist-web", "iss": "http://evil/realms/papaia"},
         {"sub": "anna", "azp": "assist-web", "exp": int(time.time()) - 10},
+        {"sub": "anna", "azp": "assist-web", "aud": "assist-web"},  # meant for another service
+        {"sub": "anna", "azp": "assist-web", "aud": None},
     ],
 )
 def test_other_tokens_are_refused(claims: dict[str, Any]) -> None:
-    assert verifier()(token(**claims)) is None
+    claims = {k: v for k, v in claims.items()}
+    tok = token(**{k: v for k, v in claims.items() if v is not None})
+    if claims.get("aud", "") is None:
+        body = jwt.decode(tok, options={"verify_signature": False})
+        body.pop("aud")
+        tok = jwt.encode(body, KEY, algorithm="RS256", headers={"kid": "k"})
+    assert check(tok) is None
+
+
+def test_symmetric_and_unknown_keys_are_refused() -> None:
+    assert check(token(key="secret-of-32-bytes-long-enough!!", alg="HS256", sub="a")) is None
+    assert check(token(kid="other", sub="anna", azp="assist-web")) is None
 
 
 def test_garbage_is_refused() -> None:
-    assert verifier()("not-a-token") is None
+    assert check("not-a-token") is None
+
+
+def test_the_key_set_is_fetched_off_the_request_path_and_kept() -> None:
+    calls: list[str] = []
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key()))
+    up = {"ok": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if not up["ok"]:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"keys": [{**jwk, "kid": "k", "use": "sig"}]})
+
+    async def go() -> None:
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        keys = Jwks("http://kc/certs", http, min_refresh_s=60)
+        assert await keys.key("k") is not None
+        assert await keys.key("k") is not None
+        assert len(calls) == 1  # cached
+        assert await keys.key("unknown") is None  # no refetch within the interval
+        assert len(calls) == 1
+        keys.last_fetch = 0.0  # the interval has passed
+        assert await keys.key("unknown") is None
+        assert len(calls) == 2  # one refetch for an unknown key id
+        up["ok"] = False
+        keys.last_fetch = 0.0
+        assert await keys.key("rotated") is None  # identity provider down
+        assert await keys.key("k") is not None  # the last good set is kept
+        await http.aclose()
+
+    asyncio.run(go())

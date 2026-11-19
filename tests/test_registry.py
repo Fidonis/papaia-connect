@@ -15,8 +15,8 @@ from papaia_connections.registry import Registry, verify_chain
 from papaia_connections.sealing import open_sealed, recipient_key
 from papaia_connections.store import MemoryStore
 
-ADMIN = Person("dora", frozenset({"connections-admin", "staff"}))
-ADMIN2 = Person("erik", frozenset({"connections-admin", "staff"}))
+ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
+ADMIN2 = Person("erik", frozenset({"staff"}), frozenset({"connections-admin"}))
 ANNA = Person("anna", frozenset({"staff", "team-sales"}))
 BEN = Person("ben", frozenset({"staff"}))
 SERVICES = ("assist", "flow", "studio", "data")

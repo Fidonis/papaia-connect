@@ -15,7 +15,7 @@ from papaia_connections.model import Person
 from papaia_connections.registry import Registry
 from papaia_connections.store import MemoryStore
 
-ADMIN = Person("dora", frozenset({"connections-admin", "staff"}))
+ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
 ANNA = Person("anna", frozenset({"staff"}))
 
 

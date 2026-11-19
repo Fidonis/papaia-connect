@@ -1,20 +1,61 @@
 """Tokens of the platform's identity provider.
 
-A person token counts only from a client on the allow list (the pages of the
-services); a service token only from the client of a known service, mapped to
-the service's name. Groups of a person are its realm roles and its groups.
+- A token counts only with the registry as audience (`aud`), so a token a
+  person or service holds for another service cannot be replayed here.
+- A person token counts only from a client on the allow list (the pages of the
+  services); a service token only from the client of a known service, mapped
+  to the service's name.
+- The administrator right comes only from the realm role `connections-admin`
+  in `realm_access.roles`. Groups keep their full path, so `/a/x` and `/b/x`
+  stay apart and no group can pose as a role.
+- Signature keys come from a key set fetched asynchronously, at most once per
+  interval and with a short timeout; the last good set is kept when the
+  identity provider is down. Only asymmetric algorithms are accepted.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from typing import Any
+import time
+from collections.abc import Mapping
+from typing import Any, Protocol
 
+import httpx
 import jwt
 
 from papaia_connections.api import Caller
 
-KeyFor = Callable[[str], Any]
+ALGORITHMS = ["RS256", "PS256", "ES256", "ES384", "PS384", "EdDSA"]
+FETCH_TIMEOUT_S = 3.0
+
+
+class Keys(Protocol):
+    async def key(self, kid: str) -> Any: ...
+
+
+class Jwks:
+    """The identity provider's signing keys by key id."""
+
+    def __init__(self, url: str, http: httpx.AsyncClient, *, min_refresh_s: float = 60.0) -> None:
+        self.url, self.http, self.min_refresh_s = url, http, min_refresh_s
+        self.keys: dict[str, Any] = {}
+        self.last_fetch = 0.0
+
+    async def _refresh(self) -> None:
+        if time.monotonic() - self.last_fetch < self.min_refresh_s and self.keys:
+            return
+        self.last_fetch = time.monotonic()
+        try:
+            r = await self.http.get(self.url, timeout=FETCH_TIMEOUT_S)
+            r.raise_for_status()
+            found = jwt.PyJWKSet.from_dict(r.json())
+        except (httpx.HTTPError, ValueError, jwt.PyJWTError):
+            return  # keep the last good set
+        self.keys = {k.key_id: k.key for k in found.keys if k.key_id}
+
+    async def key(self, kid: str) -> Any:
+        if kid not in self.keys:
+            await self._refresh()
+        return self.keys.get(kid)
 
 
 class TokenVerifier:
@@ -22,27 +63,34 @@ class TokenVerifier:
         self,
         issuer: str,
         *,
-        key: KeyFor,
+        audience: str,
+        keys: Keys,
         person_clients: set[str] | frozenset[str],
         service_clients: Mapping[str, str],
     ) -> None:
-        self.issuer, self.key = issuer, key
+        self.issuer, self.audience, self.keys = issuer, audience, keys
         self.person_clients = frozenset(person_clients)
         self.service_clients = dict(service_clients)
 
     @classmethod
-    def from_jwks(cls, issuer: str, **kw: Any) -> TokenVerifier:
-        jwks = jwt.PyJWKClient(f"{issuer}/protocol/openid-connect/certs", cache_keys=True)
-        return cls(issuer, key=lambda token: jwks.get_signing_key_from_jwt(token).key, **kw)
+    def from_issuer(cls, issuer: str, http: httpx.AsyncClient, **kw: Any) -> TokenVerifier:
+        return cls(issuer, keys=Jwks(f"{issuer}/protocol/openid-connect/certs", http), **kw)
 
-    def __call__(self, token: str) -> Caller | None:
+    async def __call__(self, token: str) -> Caller | None:
         try:
+            header = jwt.get_unverified_header(token)
+            if header.get("alg") not in ALGORITHMS:
+                return None
+            key = await self.keys.key(str(header.get("kid", "")))
+            if key is None:
+                return None
             claims = jwt.decode(
                 token,
-                self.key(token),
-                algorithms=["RS256", "ES256"],
+                key,
+                algorithms=ALGORITHMS,
                 issuer=self.issuer,
-                options={"verify_aud": False, "require": ["exp", "iss", "sub"]},
+                audience=self.audience,
+                options={"require": ["exp", "iss", "sub", "aud"]},
             )
         except (jwt.PyJWTError, ValueError):
             return None
@@ -50,8 +98,12 @@ class TokenVerifier:
         if client in self.service_clients:
             return Caller.service(self.service_clients[client])
         if client in self.person_clients:
-            # Realm roles as Keycloak sets them, or flat when a client maps them to `roles`.
-            roles = [*claims.get("realm_access", {}).get("roles", []), *claims.get("roles", [])]
-            groups = [str(g).rsplit("/", 1)[-1] for g in claims.get("groups", [])]
-            return Caller.person(str(claims["sub"]), {*map(str, roles), *groups})
+            access = claims.get("realm_access")
+            roles = access.get("roles", []) if isinstance(access, dict) else []
+            groups = claims.get("groups", [])
+            if not isinstance(roles, list) or not isinstance(groups, list):
+                return None
+            return Caller.person(
+                str(claims["sub"]), {str(g) for g in groups}, {str(r) for r in roles}
+            )
         return None

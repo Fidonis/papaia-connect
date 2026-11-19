@@ -12,6 +12,7 @@ Two kinds of callers, both with a token of the platform's identity provider:
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -44,10 +45,16 @@ class Caller:
     kind: str
     name: str
     groups: frozenset[str] = frozenset()
+    roles: frozenset[str] = frozenset()
 
     @classmethod
-    def person(cls, subject: str, groups: set[str] | frozenset[str]) -> Caller:
-        return cls("person", subject, frozenset(groups))
+    def person(
+        cls,
+        subject: str,
+        groups: set[str] | frozenset[str],
+        roles: set[str] | frozenset[str] = frozenset(),
+    ) -> Caller:
+        return cls("person", subject, frozenset(groups) | frozenset(roles), frozenset(roles))
 
     @classmethod
     def service(cls, name: str) -> Caller:
@@ -56,7 +63,7 @@ class Caller:
     def as_person(self) -> Person:
         if self.kind != "person":
             raise RegistryError("CONNECTIONS-FORBIDDEN")
-        return Person(self.name, self.groups)
+        return Person(self.name, self.groups, self.roles)
 
     def as_service(self) -> str:
         if self.kind != "service":
@@ -64,7 +71,7 @@ class Caller:
         return self.name
 
 
-Verify = Callable[[str], Caller | None]
+Verify = Callable[[str], Awaitable[Caller | None] | Caller | None]
 Handler = Callable[[Request, Caller], Awaitable[Response]]
 
 
@@ -117,9 +124,10 @@ def create_app(registry: Registry, verify: Verify) -> FastAPI:  # noqa: C901, PL
         def wrap(fn: Handler) -> Handler:
             async def endpoint(request: Request) -> Response:
                 auth = request.headers.get("Authorization", "")
-                caller = (
-                    verify(auth.removeprefix("Bearer ")) if auth.startswith("Bearer ") else None
-                )
+                caller = None
+                if auth.startswith("Bearer "):
+                    found = verify(auth.removeprefix("Bearer "))
+                    caller = await found if inspect.isawaitable(found) else found
                 if caller is None:
                     return _error("CONNECTIONS-UNAUTHENTICATED")
                 try:

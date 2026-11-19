@@ -17,8 +17,8 @@ from papaia_connections.sealing import open_sealed, recipient_key
 pytestmark = pytest.mark.live
 
 DSN = "postgresql://connections:dev-only-db@127.0.0.1:56732/connections"
-ADMIN = Person("dora", frozenset({"connections-admin", "staff"}))
-ADMIN2 = Person("erik", frozenset({"connections-admin", "staff"}))
+ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
+ADMIN2 = Person("erik", frozenset({"staff"}), frozenset({"connections-admin"}))
 ANNA = Person("anna", frozenset({"staff"}))
 
 

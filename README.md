@@ -42,8 +42,14 @@ rights.
   bucket without object lock, or one that drops the retention, is refused.
   The position per target is kept in the database and only moves forward.
   `verify-export` reads every batch back and checks names, gap-free chain,
-  marks and that the database still holds the same entries. Run the export
-  periodically, for example as a job every few minutes.
+  marks and that the database still holds the same entries.
+  `export-journal --every 300` (or `CONNECTIONS_WORM_EVERY_S`) keeps the
+  export running: a run now and then every interval (varied by up to 10 %),
+  one exporter at a time across all replicas (advisory lock), a failed run is
+  logged (`journal export failed target=… reason=…`) and retried in the next
+  one. `CONNECTIONS_WORM_MAX_FAILURES` failed runs in a row end the process
+  with exit 1, so the service manager restarts it and the alert sees it.
+  SIGTERM ends it after the current run.
 - **Brake and transparency.** A service asking for credentials of more distinct
   persons within an hour than `CONNECTIONS_USE_PERSONS_PER_HOUR` (500) is held
   until an administrator releases it; every person can list when which service

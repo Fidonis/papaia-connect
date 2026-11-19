@@ -116,3 +116,97 @@ def test_the_database_keeps_the_cursor_moving_forward_only(dsn: str) -> None:
             await store.pool.close()
 
     asyncio.run(run())
+
+
+def _setup(dsn: str, tmp_path: Path) -> dict[str, str]:
+    (tmp_path / "keys").mkdir(mode=0o700, exist_ok=True)
+    asyncio.run(migrate(dsn))
+    return {
+        "CONNECTIONS_DB_URL": dsn,
+        "CONNECTIONS_KEY_DIR": str(tmp_path / "keys"),
+        "CONNECTIONS_WORM_DIR": str(tmp_path / "worm"),
+    }
+
+
+async def _append(dsn: str, keys: Path, n: int) -> None:
+    store = await DbStore.connect(dsn, max_size=2)
+    signer = FileSigner.open_or_create(keys)
+    for i in range(n):
+        await store.append("account.used", "svc", {"i": i, "person": "anna"}, signer)
+    await store.pool.close()
+
+
+def test_only_one_instance_exports_at_a_time(
+    dsn: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from papaia_connections.db import EXPORT_LOCK  # noqa: PLC0415
+
+    env = _setup(dsn, tmp_path)
+    asyncio.run(_append(dsn, tmp_path / "keys", 2))
+
+    async def while_held() -> int:
+        other = await asyncpg.connect(dsn)
+        try:
+            assert await other.fetchval("SELECT pg_try_advisory_lock($1)", EXPORT_LOCK)
+            return await export_command(env)
+        finally:
+            await other.close()
+
+    assert asyncio.run(while_held()) == 0
+    assert "another export runs, skipped" in capsys.readouterr().out
+    assert not (tmp_path / "worm").exists() or not any((tmp_path / "worm").iterdir())
+    assert asyncio.run(export_command(env)) == 0  # the lock went with the connection
+    assert len(list((tmp_path / "worm").iterdir())) == 1
+
+
+def test_the_export_runs_every_interval_until_stopped(dsn: str, tmp_path: Path) -> None:
+    env = _setup(dsn, tmp_path)
+    worm = tmp_path / "worm"
+
+    async def go() -> int:
+        stop = asyncio.Event()
+        task = asyncio.create_task(export_command(env, every=0.2, stop=stop))
+        for n in (2, 3):
+            await _append(dsn, tmp_path / "keys", n)
+            for _ in range(50):
+                await asyncio.sleep(0.1)
+                if worm.exists() and len(list(worm.iterdir())) == (1 if n == 2 else 2):  # noqa: PLR2004
+                    break
+        stop.set()
+        return await asyncio.wait_for(task, 5)
+
+    assert asyncio.run(go()) == 0
+    assert [f.name[:34] for f in sorted(worm.iterdir())] == [
+        "journal-000000000001-000000000002-",
+        "journal-000000000003-000000000005-",
+    ]
+
+
+def test_the_export_service_stops_cleanly_on_sigterm(dsn: str, tmp_path: Path) -> None:
+    import os  # noqa: PLC0415
+    import signal  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    env = _setup(dsn, tmp_path)
+    asyncio.run(_append(dsn, tmp_path / "keys", 2))
+    proc = subprocess.Popen(  # noqa: S603 - the same interpreter and module
+        [sys.executable, "-m", "papaia_connections.main", "export-journal", "--every", "1"],
+        env={**os.environ, **env},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        worm = tmp_path / "worm"
+        while time.monotonic() < deadline and not (worm.exists() and any(worm.iterdir())):
+            time.sleep(0.1)
+        assert worm.exists() and any(worm.iterdir()), "no batch within 20 s"
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=10)
+    finally:
+        proc.kill()
+    assert proc.returncode == 0, out
+    assert "journal export ok target=dir" in out and "journal export stopped" in out

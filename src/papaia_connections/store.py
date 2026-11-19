@@ -98,6 +98,10 @@ class Store(Protocol):
         """Sequence number and digest of the last entry copied to `target`."""
         ...
 
+    def export_lock(self) -> AbstractAsyncContextManager[bool]:
+        """True while this process is the only exporter."""
+        ...
+
     async def advance_export(
         self, target: str, old_seq: int, seq: int, digest: str, name: str
     ) -> None:
@@ -122,6 +126,7 @@ class MemoryStore:
     _holds: dict[str, str] = field(default_factory=dict)
     _mandates: dict[tuple[str, str], float | None] = field(default_factory=dict)
     _exports: dict[str, tuple[int, str, str]] = field(default_factory=dict)
+    _exporting: bool = False
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _inside: ContextVar[bool] = field(default_factory=lambda: ContextVar("inside", default=False))
 
@@ -250,6 +255,17 @@ class MemoryStore:
     async def export_cursor(self, target: str) -> tuple[int, str]:
         seq, digest, _ = self._exports.get(target, (0, GENESIS, ""))
         return seq, digest
+
+    @asynccontextmanager
+    async def export_lock(self) -> AsyncIterator[bool]:
+        if self._exporting:
+            yield False
+            return
+        self._exporting = True
+        try:
+            yield True
+        finally:
+            self._exporting = False
 
     async def advance_export(
         self, target: str, old_seq: int, seq: int, digest: str, name: str

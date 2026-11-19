@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 import pytest
@@ -92,5 +93,34 @@ def test_a_bucket_without_object_lock_is_refused() -> None:
                 await export_journal(store, target, signer)
             assert "object lock" in str(exc.value)
             assert await target.names() == []
+
+    asyncio.run(run())
+
+
+def test_the_scheduled_export_writes_to_a_locked_bucket(tmp_path: Path) -> None:
+    from papaia_connections.worm import export_loop  # noqa: PLC0415
+
+    async def run() -> None:
+        async with httpx.AsyncClient() as http:
+            bucket = await _bucket(http, lock=True)
+            target = _target(http, bucket)
+            signer = FileSigner.open_or_create(tmp_path)
+            store = MemoryStore()
+            stop = asyncio.Event()
+            written: list[str] = []
+
+            async def once() -> bool:
+                written.extend(await export_journal(store, target, signer))
+                return True
+
+            task = asyncio.create_task(export_loop(once, every=0.2, stop=stop))
+            for i in range(3):
+                await store.append("x", "svc", {"i": i}, signer)
+                await asyncio.sleep(0.5)
+            stop.set()
+            stats = await asyncio.wait_for(task, 10)
+            assert stats.failures == 0 and len(written) >= 2  # noqa: PLR2004
+            check = await verify_export(target, signer, await store.journal())
+            assert check.ok and check.entries == 3, check  # noqa: PLR2004
 
     asyncio.run(run())

@@ -203,3 +203,15 @@ def test_init_pkcs11_keys_needs_its_settings(
     )
     assert asyncio.run(init_keys_command(env)) == 1
     assert "differ" in capsys.readouterr().out
+
+
+def test_the_export_interval_comes_from_the_command_or_the_environment() -> None:
+    from papaia_connections.main import export_every  # noqa: PLC0415
+
+    assert export_every([], {}) is None
+    assert export_every(["--every", "300"], {}) == 300.0
+    assert export_every([], {"CONNECTIONS_WORM_EVERY_S": "60"}) == 60.0
+    assert export_every(["--every", "30"], {"CONNECTIONS_WORM_EVERY_S": "60"}) == 30.0
+    for bad in (["--every"], ["--every", "0"], ["--every", "x"], ["--other"]):
+        with pytest.raises(RegistryError):
+            export_every(bad, {})

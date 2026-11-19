@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -28,8 +29,11 @@ from papaia_connections.worm import (
     S3Target,
     WormTarget,
     export_journal,
+    export_loop,
     verify_export,
 )
+
+export_log = logging.getLogger("papaia_connections.export")
 
 if TYPE_CHECKING:
     from papaia_connections.hsm import Pkcs11Token
@@ -243,10 +247,53 @@ def worm_targets_from_env(env: Mapping[str, str], http: httpx.AsyncClient) -> li
     return targets
 
 
-async def export_command(env: Mapping[str, str]) -> int:
-    """`export-journal`: copy new entries to every write-once target; 1 on any failure."""
-    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
-    failed = False
+def export_every(args: list[str], env: Mapping[str, str]) -> float | None:
+    """Seconds between exports: `--every N` or `CONNECTIONS_WORM_EVERY_S`; None runs once."""
+    raw = env.get("CONNECTIONS_WORM_EVERY_S", "") or None
+    if args:
+        if len(args) != 2 or args[0] != "--every":  # noqa: PLR2004
+            raise RegistryError("CONNECTIONS-INVALID", "usage: export-journal [--every SECONDS]")
+        raw = args[1]
+    if raw is None:
+        return None
+    try:
+        every = float(raw)
+    except ValueError:
+        every = 0.0
+    if every <= 0:
+        raise RegistryError("CONNECTIONS-INVALID", "the export interval must be above 0 s")
+    return every
+
+
+async def _export_once(store: DbStore, targets: list[WormTarget], signer: Signer) -> list[str]:
+    """One export to every target; the lines of its outcome, failures start with `!`."""
+    lines: list[str] = []
+    async with store.export_lock() as mine:
+        if not mine:
+            return ["another export runs, skipped"]
+        for target in targets:
+            try:
+                names = await export_journal(store, target, signer)
+            except (RegistryError, OSError, httpx.HTTPError) as exc:
+                lines.append(f"!{target.name}: {exc}")
+                continue
+            seq, _ = await store.export_cursor(target.name)
+            lines.append(f"{target.name}: {len(names)} batches written, copied up to entry {seq}")
+    return lines
+
+
+async def export_command(
+    env: Mapping[str, str], *, every: float | None = None, stop: asyncio.Event | None = None
+) -> int:
+    """`export-journal [--every N]`: copy new entries to every write-once target.
+
+    Once: prints one line per target, exit 1 on any failure. With an
+    interval it runs until SIGTERM (or `stop`) and logs one line per target
+    and run (`journal export ok target=...` or `journal export failed
+    target=...`); `CONNECTIONS_WORM_MAX_FAILURES` failed runs in a row end it
+    with exit 1. Only one process exports at a time (advisory lock).
+    """
+    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=3)
     try:
         async with httpx.AsyncClient() as http:
             targets = worm_targets_from_env(env, http)
@@ -254,18 +301,45 @@ async def export_command(env: Mapping[str, str]) -> int:
                 print("no journal storage configured (CONNECTIONS_WORM_*)")  # noqa: T201
                 return 1
             signer = await signer_from_env(env, store)
-            for target in targets:
-                try:
-                    names = await export_journal(store, target, signer)
-                except RegistryError as exc:
-                    print(f"{target.name}: {exc}")  # noqa: T201
-                    failed = True
-                    continue
-                seq, _ = await store.export_cursor(target.name)
-                print(f"{target.name}: {len(names)} batches written, copied up to entry {seq}")  # noqa: T201
+            if every is None:
+                lines = await _export_once(store, targets, signer)
+                for line in lines:
+                    print(line.removeprefix("!"))  # noqa: T201
+                return 1 if any(x.startswith("!") for x in lines) else 0
+
+            async def once() -> bool:
+                lines = await _export_once(store, targets, signer)
+                for line in lines:
+                    name, _, rest = line.removeprefix("!").partition(": ")
+                    if line.startswith("!"):
+                        export_log.error("journal export failed target=%s reason=%s", name, rest)
+                    elif rest:
+                        export_log.info("journal export ok target=%s %s", name, rest)
+                    else:
+                        export_log.info("journal export %s", name)
+                return not any(x.startswith("!") for x in lines)
+
+            stats = await export_loop(
+                once,
+                every=every,
+                stop=stop or asyncio.Event(),
+                max_failures=int(env.get("CONNECTIONS_WORM_MAX_FAILURES", "0") or "0"),
+            )
+            export_log.info(
+                "journal export stopped runs=%d failures=%d", stats.runs, stats.failures
+            )
+            return 1 if stats.gave_up else 0
     finally:
         await store.pool.close()
-    return 1 if failed else 0
+
+
+async def export_service(env: Mapping[str, str], every: float) -> int:
+    """The export as a long-running process: SIGTERM and SIGINT end it after the current run."""
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    return await export_command(env, every=every, stop=stop)
 
 
 async def init_keys_command(env: Mapping[str, str]) -> int:
@@ -327,8 +401,11 @@ def main() -> None:
     dsn = env["CONNECTIONS_DB_URL"]
     if sys.argv[1:] == ["verify-journal"]:
         sys.exit(asyncio.run(verify_command(env)))
-    if sys.argv[1:] == ["export-journal"]:
-        sys.exit(asyncio.run(export_command(env)))
+    if sys.argv[1:2] == ["export-journal"]:
+        every = export_every(sys.argv[2:], env)
+        if every is None:
+            sys.exit(asyncio.run(export_command(env)))
+        sys.exit(asyncio.run(export_service(env, every)))
     if sys.argv[1:] == ["verify-export"]:
         sys.exit(asyncio.run(verify_export_command(env)))
     # Migrations run as the owner of the schema; the service itself as a

@@ -22,13 +22,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import os
+import random
 import re
 import stat
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -395,3 +399,60 @@ async def verify_export(
             if held.get(e.seq) != e.digest:
                 return ExportCheck(False, at=e.seq, reason="the database differs from the export")
     return ExportCheck(True, len(ordered), len(names))
+
+
+log = logging.getLogger("papaia_connections.export")
+JITTER = 0.1
+
+
+def next_wait(
+    every: float, jitter: float = JITTER, rand: Callable[[], float] = random.random
+) -> float:
+    """`every` seconds, varied by up to `jitter` either way: replicas do not run in step."""
+    return every * (1 - jitter + 2 * jitter * rand())
+
+
+@dataclass
+class ExportStats:
+    runs: int = 0
+    failures: int = 0
+    consecutive: int = 0
+    last_ok: float | None = None
+    gave_up: bool = False
+
+
+async def export_loop(
+    run_once: Callable[[], Awaitable[bool]],
+    *,
+    every: float,
+    stop: asyncio.Event,
+    max_failures: int = 0,
+    clock: Callable[[], float] = time.time,
+) -> ExportStats:
+    """Run the export now and then every `every` seconds until `stop` is set.
+
+    A failed run (False or an exception) is logged and counted; the loop goes
+    on, because the next run copies what this one missed. With
+    `max_failures` > 0 the loop ends after that many failed runs in a row, so
+    the service manager restarts it and the failure becomes visible.
+    """
+    stats = ExportStats()
+    while not stop.is_set():
+        stats.runs += 1
+        try:
+            ok = await run_once()
+        except Exception as exc:  # noqa: BLE001 - any failure of one run is retried
+            log.error("journal export failed reason=%s", type(exc).__name__)
+            ok = False
+        if ok:
+            stats.consecutive, stats.last_ok = 0, clock()
+        else:
+            stats.failures += 1
+            stats.consecutive += 1
+            if max_failures and stats.consecutive >= max_failures:
+                log.error("journal export gives up after %d failed runs", stats.consecutive)
+                stats.gave_up = True
+                return stats
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), next_wait(every))
+    return stats

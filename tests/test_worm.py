@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import stat
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -413,3 +414,72 @@ def test_targets_from_the_environment(tmp_path: Path) -> None:
         )
     with pytest.raises(RegistryError):
         worm_targets_from_env({**s3, "CONNECTIONS_WORM_RETENTION_DAYS": "0"}, http)
+
+
+def test_the_export_loop_keeps_running_after_a_failure_and_stops_on_request() -> None:
+    from papaia_connections.worm import ExportStats, export_loop  # noqa: PLC0415
+
+    async def go() -> ExportStats:
+        stop = asyncio.Event()
+        results: Iterator[Exception | bool] = iter(
+            [RuntimeError("storage down"), False, True, True]
+        )
+        calls = 0
+
+        async def once() -> bool:
+            nonlocal calls
+            calls += 1
+            r = next(results)
+            if isinstance(r, Exception):
+                raise r
+            if calls == 4:  # noqa: PLR2004
+                stop.set()
+            return r
+
+        stats = await asyncio.wait_for(export_loop(once, every=0.01, stop=stop), 5)
+        assert calls == 4  # noqa: PLR2004
+        return stats
+
+    stats = run(go())
+    assert (stats.runs, stats.failures, stats.consecutive) == (4, 2, 0)
+    assert stats.last_ok is not None
+
+
+def test_the_export_loop_ends_after_too_many_failures_in_a_row() -> None:
+    from papaia_connections.worm import export_loop  # noqa: PLC0415
+
+    async def once() -> bool:
+        return False
+
+    stats = run(
+        asyncio.wait_for(export_loop(once, every=0.01, stop=asyncio.Event(), max_failures=3), 5)
+    )
+    assert (stats.runs, stats.consecutive) == (3, 3)
+
+
+def test_a_stop_during_the_wait_ends_the_loop_at_once() -> None:
+    from papaia_connections.worm import export_loop  # noqa: PLC0415
+
+    async def go() -> float:
+        stop = asyncio.Event()
+
+        async def once() -> bool:
+            return True
+
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        task = asyncio.create_task(export_loop(once, every=3600, stop=stop))
+        await asyncio.sleep(0.05)
+        stop.set()
+        await asyncio.wait_for(task, 2)
+        return loop.time() - start
+
+    assert run(go()) < 1
+
+
+def test_the_wait_between_runs_varies_within_the_jitter() -> None:
+    from papaia_connections.worm import next_wait  # noqa: PLC0415
+
+    assert next_wait(100, 0.1, lambda: 0.0) == pytest.approx(90)
+    assert next_wait(100, 0.1, lambda: 1.0) == pytest.approx(110)
+    assert next_wait(100, 0.1, lambda: 0.5) == pytest.approx(100)

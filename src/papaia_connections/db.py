@@ -36,6 +36,7 @@ MIGRATIONS = "papaia_connections.migrations"
 # Keys of the advisory locks (arbitrary, fixed constants of this service).
 MIGRATE_LOCK = 0x7061_7061_6961_0001
 JOURNAL_LOCK = 0x7061_7061_6961_0002
+EXPORT_LOCK = 0x7061_7061_6961_0003
 SESSION = {
     "statement_timeout": "5000",
     "lock_timeout": "2000",
@@ -408,6 +409,21 @@ class DbStore:
             "SELECT * FROM journal WHERE seq > $1 ORDER BY seq LIMIT $2", seq, limit
         )
         return [_entry(r) for r in rows]
+
+    @asynccontextmanager
+    async def export_lock(self) -> AsyncIterator[bool]:
+        """True while this process may export; one exporter across all replicas.
+
+        A session lock on a connection of its own: it ends with the
+        connection, so an exporter that dies never blocks the next one.
+        """
+        async with self.pool.acquire() as con:
+            got = bool(await con.fetchval("SELECT pg_try_advisory_lock($1)", EXPORT_LOCK))
+            try:
+                yield got
+            finally:
+                if got:
+                    await con.execute("SELECT pg_advisory_unlock($1)", EXPORT_LOCK)
 
     async def export_cursor(self, target: str) -> tuple[int, str]:
         r = await self._db().fetchrow(

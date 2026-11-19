@@ -53,12 +53,14 @@ STATUS = {
 
 @dataclass(frozen=True)
 class Caller:
-    """A person (subject, groups) or a service of the platform (its name)."""
+    """A person (subject, groups), a service of the platform (its name), or a
+    service acting with the token of a person (`delegated`: name and person)."""
 
     kind: str
     name: str
     groups: frozenset[str] = frozenset()
     roles: frozenset[str] = frozenset()
+    on_behalf: str = ""
 
     @classmethod
     def person(
@@ -73,13 +75,17 @@ class Caller:
     def service(cls, name: str) -> Caller:
         return cls("service", name)
 
+    @classmethod
+    def delegated(cls, service: str, person: str) -> Caller:
+        return cls("delegated", service, on_behalf=person)
+
     def as_person(self) -> Person:
         if self.kind != "person":
             raise RegistryError("CONNECTIONS-FORBIDDEN")
         return Person(self.name, self.groups, self.roles)
 
     def as_service(self) -> str:
-        if self.kind != "service":
+        if self.kind not in ("service", "delegated"):
             raise RegistryError("CONNECTIONS-FORBIDDEN")
         return self.name
 
@@ -217,6 +223,17 @@ def create_app(  # noqa: C901, PLR0915
             raise RegistryError("CONNECTIONS-RATE")
         return service
 
+    def for_person(caller: Caller, body: dict[str, Any]) -> str:
+        """With the person's token the person comes from the token, never the body."""
+        named = body.get("person")
+        if caller.kind == "delegated":
+            if named not in (None, "", caller.on_behalf):
+                raise RegistryError("CONNECTIONS-FORBIDDEN")
+            return caller.on_behalf
+        if not isinstance(named, str) or not named:
+            raise RegistryError("CONNECTIONS-INVALID", "person")
+        return named
+
     metrics = Metrics()
     app = FastAPI(title="papaia-connections", openapi_url=None, docs_url=None, redoc_url=None)
 
@@ -279,6 +296,16 @@ def create_app(  # noqa: C901, PLR0915
     @route("GET", "/api/v1/me/uses")
     async def uses(request: Request, caller: Caller) -> Response:
         return JSONResponse({"uses": await registry.uses_of(caller.as_person())})
+
+    @route("GET", "/api/v1/me/mandates")
+    async def mandates(request: Request, caller: Caller) -> Response:
+        return JSONResponse({"mandates": await registry.mandates_of(caller.as_person())})
+
+    @route("DELETE", "/api/v1/me/mandates/{account}/{service}", 204)
+    async def end_mandate(request: Request, caller: Caller) -> Response:
+        p = request.path_params
+        await registry.end_mandate(caller.as_person(), p["account"], p["service"])
+        return Response(status_code=204)
 
     @route("GET", "/api/v1/services/held")
     async def held(request: Request, caller: Caller) -> Response:
@@ -358,12 +385,12 @@ def create_app(  # noqa: C901, PLR0915
     async def usable(request: Request, caller: Caller) -> Response:
         service = limited(caller)
         body = await _json(request)
-        person, protocol = body.get("person"), body.get("protocol")
-        if not isinstance(person, str) or not person:
-            raise RegistryError("CONNECTIONS-INVALID", "person")
+        person, protocol = for_person(caller, body), body.get("protocol")
         if protocol is not None and not isinstance(protocol, str):
             raise RegistryError("CONNECTIONS-INVALID", "protocol")
-        accounts = await registry.usable(service, person, protocol=protocol)
+        accounts = await registry.usable(
+            service, person, protocol=protocol, by_person=caller.kind == "delegated"
+        )
         return JSONResponse({"accounts": await described(accounts)})
 
     @route("POST", "/api/v1/use")
@@ -372,10 +399,11 @@ def create_app(  # noqa: C901, PLR0915
         body = await _json(request)
         handed = await registry.use(
             service,
-            str(body.get("person", "")),
+            for_person(caller, body),
             str(body.get("account", "")),
             str(body.get("public_key", "")),
             str(body.get("client_nonce", "")),
+            by_person=caller.kind == "delegated",
         )
         # Only the sealed claims count for the destination; the clear part is
         # for display and logs.

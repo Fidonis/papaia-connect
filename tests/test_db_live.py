@@ -288,3 +288,47 @@ def test_holds_and_uses_in_the_database() -> None:
             await store.pool.close()
 
     asyncio.run(run())
+
+
+def test_mandates_in_the_database(tmp_path: Path) -> None:
+    from papaia_connections.crypto import MasterKeys  # noqa: PLC0415
+    from papaia_connections.model import Person  # noqa: PLC0415
+    from papaia_connections.registry import Registry  # noqa: PLC0415
+
+    admin = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
+    anna = Person(f"anna-{uuid.uuid4().hex[:6]}", frozenset({"staff"}))
+
+    async def run() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        try:
+            reg = Registry(store, MasterKeys.create(tmp_path / "k", kid="k1"), services=["probe"])
+            target = await reg.propose_target(
+                admin,
+                {
+                    "protocol": "imap",
+                    "host": "m.example.test",
+                    "port": 993,
+                    "max_class": "personal",
+                    "groups": ["staff"],
+                },
+            )
+            await reg.seen(anna)
+            account = await reg.add_account(
+                anna, target.id, label="P", username="a", secret={"password": "p"}
+            )
+            aid = account.id
+            assert await store.mandate(aid, "probe") == (True, None)
+            await store.put_mandate(aid, "probe", 1000.0)
+            assert await store.mandate(aid, "probe") == (True, 1000.0)
+            await store.renew_mandates([aid], 2_000_000.0)
+            assert await store.mandate(aid, "probe") == (True, 2_000_000.0)
+            await store.renew_mandates([aid], 2_000_000.0 + 3600)  # within a day: unchanged
+            assert await store.mandate(aid, "probe") == (True, 2_000_000.0)
+            await store.drop_mandates(aid, ())
+            assert await store.mandate(aid, "probe") == (False, None)
+            await reg.delete_account(anna, aid)
+        finally:
+            await store.pool.close()
+
+    asyncio.run(run())

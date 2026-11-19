@@ -147,7 +147,12 @@ def test_a_service_gets_the_credentials_sealed_for_one_call(tmp_path: Path) -> N
     with pytest.raises(ValueError):
         opened(handed, other)
     [entry] = [e for e in run(reg.journal()) if e.kind == "account.used"]
-    assert entry.facts == {"account": account.id, "service": "assist", "person": "anna"}
+    assert entry.facts == {
+        "account": account.id,
+        "service": "assist",
+        "person": "anna",
+        "by": "service",
+    }
     assert all("pw-1" not in str(e) for e in run(reg.journal()))
 
 
@@ -445,3 +450,75 @@ def test_a_person_sees_which_service_used_their_accounts(tmp_path: Path) -> None
     ]
     assert all(u["at"] for u in uses)
     assert run(reg.uses_of(Person("ben", frozenset()))) == []
+
+
+def mandated(tmp_path: Path, **kw: Any) -> tuple[Registry, Any, list[float]]:
+    now = [1_000_000.0]
+    keys = MasterKeys.create(tmp_path / "keys", kid="k1")
+    reg = Registry(MemoryStore(), keys, services=SERVICES, wall=lambda: now[0], **kw)
+    target = approved(reg)
+    run(reg.seen(ANNA))
+    account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
+    return reg, account, now
+
+
+def test_with_the_persons_token_the_service_needs_no_standing_mandate(tmp_path: Path) -> None:
+    reg, account, now = mandated(tmp_path, mandate_days=30)
+    _, public = recipient_key()
+    now[0] += 31 * 86400  # the mandate for use without the person ran out
+    with pytest.raises(RegistryError) as alone:
+        run(reg.use("assist", "anna", account.id, public, "n-1"))
+    assert alone.value.code == "CONNECTIONS-NOT-ALLOWED"
+    assert run(reg.use("assist", "anna", account.id, public, "n-2", by_person=True)).reference
+    entry = run(reg.journal())[-1]
+    assert entry.kind == "account.used" and entry.facts["by"] == "person-token"
+    # using it with the person renews the mandate for later work without them
+    assert run(reg.use("assist", "anna", account.id, public, "n-3")).reference
+
+
+def test_a_mandate_runs_out_unless_the_person_is_active(tmp_path: Path) -> None:
+    reg, account, now = mandated(tmp_path, mandate_days=30)
+    _, public = recipient_key()
+    [m] = [m for m in run(reg.mandates_of(ANNA)) if m["service"] == "assist"]
+    assert m["account"] == account.id and m["expires_at"]
+    now[0] += 20 * 86400
+    run(reg.seen(ANNA))  # the person signs in: mandates renew
+    now[0] += 20 * 86400
+    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
+
+
+def test_without_a_limit_a_mandate_does_not_run_out(tmp_path: Path) -> None:
+    reg, account, now = mandated(tmp_path)
+    _, public = recipient_key()
+    now[0] += 3650 * 86400
+    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
+    assert all(m["expires_at"] == "" for m in run(reg.mandates_of(ANNA)))
+
+
+def test_the_person_ends_the_mandate_but_keeps_the_service(tmp_path: Path) -> None:
+    reg, account, _ = mandated(tmp_path)
+    _, public = recipient_key()
+    with pytest.raises(RegistryError):
+        run(reg.end_mandate(BEN, account.id, "assist"))
+    run(reg.end_mandate(ANNA, account.id, "assist"))
+    with pytest.raises(RegistryError):
+        run(reg.use("assist", "anna", account.id, public, "n-1"))
+    assert run(reg.use("assist", "anna", account.id, public, "n-2", by_person=True)).reference
+    assert "mandate.ended" in [e.kind for e in run(reg.journal())]
+
+
+def test_services_named_need_the_persons_token_always(tmp_path: Path) -> None:
+    reg, account, _ = mandated(tmp_path, person_token_services=frozenset({"assist"}))
+    _, public = recipient_key()
+    with pytest.raises(RegistryError):
+        run(reg.use("assist", "anna", account.id, public, "n-1"))
+    assert run(reg.usable("assist", "anna")) == []
+    assert [a.id for a in run(reg.usable("assist", "anna", by_person=True))] == [account.id]
+    assert run(reg.use("assist", "anna", account.id, public, "n-2", by_person=True)).reference
+    assert run(reg.use("flow", "anna", account.id, public, "n-3")).reference
+
+
+def test_removing_a_service_removes_its_mandate(tmp_path: Path) -> None:
+    reg, account, _ = mandated(tmp_path)
+    run(reg.set_services(ANNA, account.id, ["flow"]))
+    assert {m["service"] for m in run(reg.mandates_of(ANNA))} == {"flow"}

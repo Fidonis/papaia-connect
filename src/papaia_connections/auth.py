@@ -67,10 +67,14 @@ class TokenVerifier:
         keys: Keys,
         person_clients: set[str] | frozenset[str],
         service_clients: Mapping[str, str],
+        delegate_clients: Mapping[str, str] | None = None,
     ) -> None:
         self.issuer, self.audience, self.keys = issuer, audience, keys
         self.person_clients = frozenset(person_clients)
         self.service_clients = dict(service_clients)
+        # Gates of services that exchange a person's grant for a token meant
+        # only for this registry: the person is `sub`, the service the gate's.
+        self.delegate_clients = dict(delegate_clients or {})
 
     @classmethod
     def from_issuer(cls, issuer: str, http: httpx.AsyncClient, **kw: Any) -> TokenVerifier:
@@ -95,6 +99,11 @@ class TokenVerifier:
         except (jwt.PyJWTError, ValueError):
             return None
         client = str(claims.get("azp", ""))
+        if client in self.delegate_clients:
+            aud = claims["aud"]
+            if (aud if isinstance(aud, list) else [aud]) != [self.audience]:
+                return None
+            return Caller.delegated(self.delegate_clients[client], str(claims["sub"]))
         if client in self.service_clients:
             return Caller.service(self.service_clients[client])
         if client in self.person_clients:

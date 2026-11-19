@@ -111,6 +111,30 @@ async def signer_from_env(env: Mapping[str, str], store: Store) -> Signer:
     )
 
 
+KRITIS_MANDATE_DAYS = 30
+
+
+def person_rules(env: Mapping[str, str]) -> tuple[int, frozenset[str], dict[str, str]]:
+    """Mandate days, services that always need the person's token, and gates.
+
+    Under kritis a mandate ends after 30 days at most, and a service whose
+    gate can bring the person's token never works without it.
+    """
+    gates = _pairs(env.get("CONNECTIONS_DELEGATE_CLIENTS", ""))
+    named = frozenset(filter(None, env.get("CONNECTIONS_PERSON_TOKEN_SERVICES", "").split(",")))
+    kritis = env.get("CONNECTIONS_PROFILE") == "kritis"
+    raw = env.get("CONNECTIONS_MANDATE_DAYS", "")
+    try:
+        days = int(raw) if raw else (KRITIS_MANDATE_DAYS if kritis else 0)
+    except ValueError:
+        raise RegistryError("CONNECTIONS-INVALID", "mandate days") from None
+    if days < 0 or (kritis and not 0 < days <= KRITIS_MANDATE_DAYS):
+        raise RegistryError("CONNECTIONS-INVALID", "kritis: mandates end within 30 days")
+    if kritis:
+        named |= frozenset(gates.values())
+    return days, named, gates
+
+
 async def verify_command(env: Mapping[str, str]) -> int:
     """`verify-journal`: 0 when chain and marks hold, 1 with the first bad entry."""
     store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
@@ -149,6 +173,7 @@ def main() -> None:
     )
     asyncio.run(apply_settings(owner, four_eyes=four_eyes))
     services = _pairs(env.get("CONNECTIONS_SERVICE_CLIENTS", ""))
+    mandate_days, person_token_services, gates = person_rules(env)
     profile = env["CONNECTIONS_PROFILE"]
     tls = server_context(env)
 
@@ -160,6 +185,7 @@ def main() -> None:
             audience=env.get("CONNECTIONS_AUDIENCE", "papaia-connections"),
             person_clients=set(filter(None, env.get("CONNECTIONS_PERSON_CLIENTS", "").split(","))),
             service_clients=services,
+            delegate_clients=gates,
         )
         store = await DbStore.connect(dsn)
         keys = await keys_from_env(env, store, http)
@@ -167,11 +193,13 @@ def main() -> None:
         registry = Registry(
             store,
             keys,
-            services=sorted(set(services.values())),
+            services=sorted(set(services.values()) | set(gates.values())),
             four_eyes=env.get("CONNECTIONS_FOUR_EYES", "false").lower() == "true",
             profile=profile,
             signer=signer,
             persons_per_hour=int(env.get("CONNECTIONS_USE_PERSONS_PER_HOUR", "500")),
+            mandate_days=mandate_days,
+            person_token_services=person_token_services,
         )
         config = uvicorn.Config(
             create_app(registry, verifier),

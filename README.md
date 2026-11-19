@@ -24,6 +24,14 @@ rights.
   a key outside the database; triggers refuse UPDATE, DELETE and TRUNCATE;
   the service role may only read and append. `python -m
   papaia_connections.main verify-journal` checks chain and marks.
+- **The person's own token.** A service's gate exchanges the person's
+  standing grant for a token meant only for the registry
+  (`CONNECTIONS_DELEGATE_CLIENTS`); the person then comes from the token, not
+  from the request. Without it a service needs a mandate: choosing a service
+  creates one, it ends after `CONNECTIONS_MANDATE_DAYS` unless the person is
+  active, and the person can end it (`/api/v1/me/mandates`). Under `kritis`
+  mandates end within 30 days and a service with a gate never works without
+  the person's token.
 - **Brake and transparency.** A service asking for credentials of more distinct
   persons within an hour than `CONNECTIONS_USE_PERSONS_PER_HOUR` (500) is held
   until an administrator releases it; every person can list when which service

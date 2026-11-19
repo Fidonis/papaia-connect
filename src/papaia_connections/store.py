@@ -66,6 +66,22 @@ class Store(Protocol):
 
     async def holds(self) -> set[str]: ...
 
+    async def put_mandate(self, account_id: str, service: str, expires: float | None) -> None:
+        """A service may use the account without the person's token until `expires`."""
+        ...
+
+    async def drop_mandates(self, account_id: str, keep: Iterable[str]) -> None: ...
+
+    async def mandate(self, account_id: str, service: str) -> tuple[bool, float | None]:
+        """(exists, expiry as epoch seconds or None for no limit)."""
+        ...
+
+    async def mandates(self, account_ids: Iterable[str]) -> list[tuple[str, str, float | None]]: ...
+
+    async def renew_mandates(self, account_ids: Iterable[str], until: float) -> None:
+        """Move limited mandates of these accounts to `until` where they end sooner."""
+        ...
+
     async def put_hold(self, service: str, reason: str) -> None: ...
 
     async def drop_hold(self, service: str) -> None: ...
@@ -90,6 +106,7 @@ class MemoryStore:
     _journal: list[JournalEntry] = field(default_factory=list)
     _persons: dict[str, frozenset[str]] = field(default_factory=dict)
     _holds: dict[str, str] = field(default_factory=dict)
+    _mandates: dict[tuple[str, str], float | None] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _inside: ContextVar[bool] = field(default_factory=lambda: ContextVar("inside", default=False))
 
@@ -104,12 +121,19 @@ class MemoryStore:
                 dict(self._accounts),
                 dict(self._envelopes),
                 list(self._journal),
+                dict(self._mandates),
             )
             token = self._inside.set(True)
             try:
                 yield
             except BaseException:
-                self._targets, self._accounts, self._envelopes, self._journal = state
+                (
+                    self._targets,
+                    self._accounts,
+                    self._envelopes,
+                    self._journal,
+                    self._mandates,
+                ) = state
                 raise
             finally:
                 self._inside.reset(token)
@@ -143,6 +167,29 @@ class MemoryStore:
     async def delete_account(self, account_id: str) -> None:
         self._accounts.pop(account_id, None)
         self._envelopes.pop(account_id, None)
+        await self.drop_mandates(account_id, ())
+
+    async def put_mandate(self, account_id: str, service: str, expires: float | None) -> None:
+        self._mandates[(account_id, service)] = expires
+
+    async def drop_mandates(self, account_id: str, keep: Iterable[str]) -> None:
+        kept = set(keep)
+        for key in [k for k in self._mandates if k[0] == account_id and k[1] not in kept]:
+            del self._mandates[key]
+
+    async def mandate(self, account_id: str, service: str) -> tuple[bool, float | None]:
+        key = (account_id, service)
+        return (key in self._mandates, self._mandates.get(key))
+
+    async def mandates(self, account_ids: Iterable[str]) -> list[tuple[str, str, float | None]]:
+        ids = set(account_ids)
+        return sorted((a, s, e) for (a, s), e in self._mandates.items() if a in ids)
+
+    async def renew_mandates(self, account_ids: Iterable[str], until: float) -> None:
+        ids = set(account_ids)
+        for key, expires in self._mandates.items():
+            if key[0] in ids and expires is not None and expires < until:
+                self._mandates[key] = until
 
     async def envelope(self, account_id: str) -> Envelope | None:
         return self._envelopes.get(account_id)

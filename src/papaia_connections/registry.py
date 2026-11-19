@@ -20,6 +20,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import Any, Concatenate
 
 from papaia_connections.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
@@ -44,6 +45,7 @@ from papaia_connections.store import Store
 log = logging.getLogger("papaia_connections.journal")
 NONCE_MAX = 128
 HOUR_S = 3600.0
+DAY_S = 86400.0
 PROFILES = ("standard", "kritis")
 SECRET_FIELDS = ("password", "token", "client_secret", "api_key")
 
@@ -115,6 +117,9 @@ class Registry:
         signer: Signer | None = None,
         persons_per_hour: int = 0,
         clock: Callable[[], float] = time.monotonic,
+        mandate_days: int = 0,
+        person_token_services: frozenset[str] = frozenset(),
+        wall: Callable[[], float] = time.time,
     ) -> None:
         if profile not in PROFILES:
             raise RegistryError("CONNECTIONS-INVALID", f"profile {profile}")
@@ -130,6 +135,10 @@ class Registry:
         self.four_eyes = four_eyes or profile == "kritis"
         # The services of this installation that may ask for credentials.
         self.services = tuple(services)
+        # Use without the person's token needs a running mandate; 0 days: no
+        # end. Services named here never use an account without the person.
+        self.mandate_days, self.wall = mandate_days, wall
+        self.person_token_services = frozenset(person_token_services)
 
     # --- journal -----------------------------------------------------------
 
@@ -238,6 +247,7 @@ class Registry:
         await self.store.put_account(
             account, await seal_values(self.keys, account.id, target.id, values)
         )
+        await self._mandate(account, chosen)
         await self._log(
             "account.added",
             by.subject,
@@ -278,12 +288,41 @@ class Registry:
             await self._own_account(by, account_id), services=self._services(services)
         )
         await self.store.put_account(account, None)
+        await self.store.drop_mandates(account.id, account.services)
+        known = {service for _, service, _ in await self.store.mandates([account.id])}
+        await self._mandate(account, [x for x in account.services if x not in known])
         await self._log(
             "account.services",
             by.subject,
             {"account": account.id, "services": ",".join(account.services)},
         )
         return account
+
+    def _until(self) -> float | None:
+        return self.wall() + self.mandate_days * DAY_S if self.mandate_days else None
+
+    async def _mandate(self, account: Account, services: Iterable[str]) -> None:
+        for service in services:
+            await self.store.put_mandate(account.id, service, self._until())
+
+    async def mandates_of(self, person: Person) -> list[dict[str, str]]:
+        """The mandates on the person's accounts; `expires_at` empty: no end."""
+        ids = [a.id for a in await self.accounts_of(person)]
+        return [
+            {
+                "account": account,
+                "service": service,
+                "expires_at": "" if expires is None else _iso(expires),
+            }
+            for account, service, expires in await self.store.mandates(ids)
+        ]
+
+    @_atomic
+    async def end_mandate(self, by: Person, account_id: str, service: str) -> None:
+        """Without a mandate the service uses the account only with the person's token."""
+        account = await self._own_account(by, account_id)
+        await self.store.put_mandate(account.id, service, self.wall())
+        await self._log("mandate.ended", by.subject, {"account": account.id, "service": service})
 
     @_atomic
     async def delete_account(self, by: Person, account_id: str) -> None:
@@ -301,15 +340,35 @@ class Registry:
         """
         if await self.store.person_groups(person.subject) != person.groups:
             await self.store.put_person(person.subject, person.groups)
+        until = self._until()
+        if until is not None:
+            # An active person keeps the mandates on their accounts running.
+            ids = [a.id for a in await self.accounts_of(person)]
+            await self.store.renew_mandates(ids, until)
 
-    async def _may_use(self, service: str, person: str, account: Account) -> bool:
+    async def _may_use(
+        self, service: str, person: str, account: Account, *, by_person: bool = False
+    ) -> bool:
         if service not in self.services or service not in account.services:
             return False
         groups = await self.store.person_groups(person) or frozenset()
-        return self._owns(Person(person, groups), account)
+        if not self._owns(Person(person, groups), account):
+            return False
+        return by_person or await self._mandated(service, account)
+
+    async def _mandated(self, service: str, account: Account) -> bool:
+        if service in self.person_token_services:
+            return False
+        exists, expires = await self.store.mandate(account.id, service)
+        return exists and (expires is None or expires > self.wall())
 
     async def usable(
-        self, service: str, person: str, *, protocol: str | None = None
+        self,
+        service: str,
+        person: str,
+        *,
+        protocol: str | None = None,
+        by_person: bool = False,
     ) -> list[Account]:
         """The accounts a person lets this service use, on approved targets."""
         if service not in self.services:
@@ -318,6 +377,8 @@ class Registry:
         out = []
         for account in await self.store.accounts_owned(self._owners(Person(person, groups))):
             if service not in account.services:
+                continue
+            if not by_person and not await self._mandated(service, account):
                 continue
             target = await self.store.target(account.target_id)
             if target is None or target.state != "approved":
@@ -364,7 +425,14 @@ class Registry:
         ]
 
     async def use(
-        self, service: str, person: str, account_id: str, recipient: str, client_nonce: str
+        self,
+        service: str,
+        person: str,
+        account_id: str,
+        recipient: str,
+        client_nonce: str,
+        *,
+        by_person: bool = False,
     ) -> Handed:
         """Credentials sealed for one call, unless the service is held.
 
@@ -372,17 +440,28 @@ class Registry:
         sets stays when the call is refused.
         """
         await self._brake(service, person)
-        return await self._use(service, person, account_id, recipient, client_nonce)
+        return await self._use(
+            service, person, account_id, recipient, client_nonce, by_person=by_person
+        )
 
     @_atomic
     async def _use(
-        self, service: str, person: str, account_id: str, recipient: str, client_nonce: str
+        self,
+        service: str,
+        person: str,
+        account_id: str,
+        recipient: str,
+        client_nonce: str,
+        *,
+        by_person: bool = False,
     ) -> Handed:
         """Credentials sealed for one call; a missing and a foreign account look alike."""
         if not client_nonce or len(client_nonce) > NONCE_MAX:
             raise RegistryError("CONNECTIONS-INVALID", "client nonce")
         account = await self.store.account(account_id)
-        if account is None or not await self._may_use(service, person, account):
+        if account is None or not await self._may_use(
+            service, person, account, by_person=by_person
+        ):
             raise RegistryError("CONNECTIONS-NOT-ALLOWED")
         target = await self._target(account.target_id)
         if target.state != "approved":
@@ -409,8 +488,18 @@ class Registry:
             sealed = seal(claims, recipient, reference, service)
         except SealingError:
             raise RegistryError("CONNECTIONS-INVALID", "recipient key") from None
+        if by_person and self.mandate_days:
+            # Working with the person renews the mandate for work without them.
+            await self.store.renew_mandates([account.id], self._until() or 0.0)
         await self._log(
-            "account.used", service, {"account": account.id, "service": service, "person": person}
+            "account.used",
+            service,
+            {
+                "account": account.id,
+                "service": service,
+                "person": person,
+                "by": "person-token" if by_person else "service",
+            },
         )
         return Handed(reference, target, account, sealed)
 
@@ -434,3 +523,7 @@ class Registry:
             raise RegistryError("CONNECTIONS-KEYS", f"master key {kid} is still in use")
         self.keys.retire(kid)
         await self._log("keys.retired", "registry", {"kid": kid})
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, UTC).isoformat(timespec="seconds")

@@ -42,6 +42,7 @@ def verifier() -> TokenVerifier:
         keys=StaticKeys(),
         person_clients={"assist-web", "flow-console"},
         service_clients={"assist-core": "assist", "flow-control": "flow"},
+        delegate_clients={"assist-gate": "assist"},
     )
 
 
@@ -141,3 +142,10 @@ def test_the_key_set_is_fetched_off_the_request_path_and_kept() -> None:
         await http.aclose()
 
     asyncio.run(go())
+
+
+def test_a_service_acting_with_the_token_of_a_person() -> None:
+    c = check(token(sub="anna", azp="assist-gate"))
+    assert c is not None and (c.kind, c.name, c.on_behalf) == ("delegated", "assist", "anna")
+    # a token of the gate with more than the registry as audience is refused
+    assert check(token(sub="anna", azp="assist-gate", aud=[AUD, "mcp-wiki"])) is None

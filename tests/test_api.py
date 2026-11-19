@@ -22,6 +22,7 @@ CALLERS = {
     "t-ben": Caller.person("ben", {"staff"}),
     "t-assist": Caller.service("assist"),
     "t-flow": Caller.service("flow"),
+    "t-gate-anna": Caller.delegated("assist", "anna"),
 }
 
 
@@ -357,3 +358,43 @@ def test_metrics_count_requests_by_route_and_code_without_personal_data(tmp_path
     assert "connections_request_seconds_bucket" in text
     assert "connections_services_held 0" in text
     assert "anna" not in text and "dora" not in text
+
+
+def test_with_the_persons_token_the_person_comes_from_the_token(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    t = setup(c)
+    acc = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={"target": t, "label": "P", "username": "a", "secret": {"password": "p"}},
+    ).json()["id"]
+    _, public = recipient_key()
+    body = {"account": acc, "public_key": public, "client_nonce": "n"}
+    assert c.call("POST", "/api/v1/use", "gate-anna", json=body).status_code == 200
+    same = {**body, "person": "anna"}
+    assert c.call("POST", "/api/v1/use", "gate-anna", json=same).status_code == 200
+    other = {**body, "person": "ben"}
+    r = c.call("POST", "/api/v1/use", "gate-anna", json=other)
+    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-FORBIDDEN"
+    listed = c.call("POST", "/api/v1/use/accounts", "gate-anna", json={})
+    assert [a["id"] for a in listed.json()["accounts"]] == [acc]
+    # a person token is no administrator and no person session of its own
+    assert c.call("GET", "/api/v1/me/accounts", "gate-anna").status_code == 403
+
+
+def test_a_person_lists_and_ends_mandates(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    t = setup(c)
+    acc = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={"target": t, "label": "P", "username": "a", "secret": {"password": "p"}},
+    ).json()["id"]
+    mandates = c.call("GET", "/api/v1/me/mandates", "anna").json()["mandates"]
+    assert {(m["account"], m["service"]) for m in mandates} >= {(acc, "assist")}
+    r = c.call("DELETE", f"/api/v1/me/mandates/{acc}/assist", "anna")
+    assert r.status_code == 204
+    r = c.call("DELETE", f"/api/v1/me/mandates/{acc}/assist", "ben")
+    assert r.status_code == 404

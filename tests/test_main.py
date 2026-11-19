@@ -106,3 +106,25 @@ def test_the_platform_wide_profile_is_the_default_of_the_registry() -> None:
     assert profile_of({"CONNECTIONS_PROFILE": "kritis"}) == "kritis"
     with pytest.raises(RegistryError):
         profile_of({"PAPAIA_SECURITY_PROFILE": "kritis", "CONNECTIONS_PROFILE": "standard"})
+
+
+def test_mandates_and_person_tokens_follow_the_profile() -> None:
+    from papaia_connections.main import person_rules  # noqa: PLC0415
+
+    gates = "CONNECTIONS_DELEGATE_CLIENTS"
+    assert person_rules({}) == (0, frozenset(), {})
+    assert person_rules({gates: "assist-gate=assist", "CONNECTIONS_MANDATE_DAYS": "90"}) == (
+        90,
+        frozenset(),
+        {"assist-gate": "assist"},
+    )
+    strict = {"CONNECTIONS_PROFILE": "kritis", gates: "assist-gate=assist"}
+    # kritis: mandates end after 30 days at most; a service with a gate never
+    # works without the person's token
+    assert person_rules(strict) == (30, frozenset({"assist"}), {"assist-gate": "assist"})
+    assert person_rules({**strict, "CONNECTIONS_MANDATE_DAYS": "7"})[0] == 7
+    for weaker in ("0", "31"):
+        with pytest.raises(RegistryError):
+            person_rules({**strict, "CONNECTIONS_MANDATE_DAYS": weaker})
+    named = person_rules({"CONNECTIONS_PERSON_TOKEN_SERVICES": "assist,flow"})
+    assert named[1] == frozenset({"assist", "flow"})

@@ -335,6 +335,50 @@ class DbStore:
         )
         return [_entry(r) for r in rows]
 
+    async def put_mandate(self, account_id: str, service: str, expires: float | None) -> None:
+        await self._db().execute(
+            "INSERT INTO mandates (account_id, service, expires_at)"
+            " VALUES ($1, $2, to_timestamp($3))"
+            " ON CONFLICT (account_id, service) DO UPDATE SET expires_at = excluded.expires_at",
+            account_id,
+            service,
+            expires,
+        )
+
+    async def drop_mandates(self, account_id: str, keep: Iterable[str]) -> None:
+        await self._db().execute(
+            "DELETE FROM mandates WHERE account_id = $1 AND NOT service = ANY($2::text[])",
+            account_id,
+            list(keep),
+        )
+
+    async def mandate(self, account_id: str, service: str) -> tuple[bool, float | None]:
+        r = await self._db().fetchrow(
+            "SELECT extract(epoch FROM expires_at)::float8 AS e FROM mandates"
+            " WHERE account_id = $1 AND service = $2",
+            account_id,
+            service,
+        )
+        return (False, None) if r is None else (True, r["e"])
+
+    async def mandates(self, account_ids: Iterable[str]) -> list[tuple[str, str, float | None]]:
+        rows = await self._db().fetch(
+            "SELECT account_id, service, extract(epoch FROM expires_at)::float8 AS e"
+            " FROM mandates WHERE account_id = ANY($1::text[]) ORDER BY account_id, service",
+            list(account_ids),
+        )
+        return [(r["account_id"], r["service"], r["e"]) for r in rows]
+
+    async def renew_mandates(self, account_ids: Iterable[str], until: float) -> None:
+        # Only rows that end sooner: a person's every request does not rewrite them.
+        await self._db().execute(
+            "UPDATE mandates SET expires_at = to_timestamp($2)"
+            " WHERE account_id = ANY($1::text[])"
+            " AND expires_at < to_timestamp($2) - interval '1 day'",
+            list(account_ids),
+            until,
+        )
+
     async def holds(self) -> set[str]:
         return {r["service"] for r in await self._db().fetch("SELECT service FROM service_holds")}
 

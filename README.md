@@ -50,6 +50,9 @@ rights.
   one. `CONNECTIONS_WORM_MAX_FAILURES` failed runs in a row end the process
   with exit 1, so the service manager restarts it and the alert sees it.
   SIGTERM ends it after the current run.
+  Without any `CONNECTIONS_WORM_*` storage the interval copy is switched
+  off: it says so and ends with exit 0. Under `kritis` the copy is required
+  and the same case ends with exit 1.
 - **Brake and transparency.** A service asking for credentials of more distinct
   persons within an hour than `CONNECTIONS_USE_PERSONS_PER_HOUR` (500) is held
   until an administrator releases it; every person can list when which service

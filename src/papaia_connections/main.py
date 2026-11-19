@@ -293,13 +293,17 @@ async def export_command(
     target=...`); `CONNECTIONS_WORM_MAX_FAILURES` failed runs in a row end it
     with exit 1. Only one process exports at a time (advisory lock).
     """
+    async with httpx.AsyncClient() as probe:
+        configured = bool(worm_targets_from_env(env, probe))
+    if not configured:
+        print("no journal storage configured (CONNECTIONS_WORM_*)")  # noqa: T201
+        # As a service without a storage the copy is switched off and stops;
+        # kritis needs the copy, and a single run was asked for one.
+        return 0 if every is not None and profile_of(env) != "kritis" else 1
     store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=3)
     try:
         async with httpx.AsyncClient() as http:
             targets = worm_targets_from_env(env, http)
-            if not targets:
-                print("no journal storage configured (CONNECTIONS_WORM_*)")  # noqa: T201
-                return 1
             signer = await signer_from_env(env, store)
             if every is None:
                 lines = await _export_once(store, targets, signer)

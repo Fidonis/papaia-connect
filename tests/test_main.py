@@ -215,3 +215,14 @@ def test_the_export_interval_comes_from_the_command_or_the_environment() -> None
     for bad in (["--every"], ["--every", "0"], ["--every", "x"], ["--other"]):
         with pytest.raises(RegistryError):
             export_every(bad, {})
+
+
+def test_without_a_storage_the_interval_copy_is_off_except_under_kritis() -> None:
+    from papaia_connections.main import export_command  # noqa: PLC0415
+
+    # No database is reached: the targets are checked first.
+    env = {"CONNECTIONS_DB_URL": "postgresql://nobody@127.0.0.1:1/none"}
+    assert asyncio.run(export_command(env, every=60)) == 0  # switched off, the service stops
+    assert asyncio.run(export_command(env)) == 1  # asked once for a copy without a storage
+    kritis = {**env, "PAPAIA_SECURITY_PROFILE": "kritis"}
+    assert asyncio.run(export_command(kritis, every=60)) == 1  # kritis needs the copy

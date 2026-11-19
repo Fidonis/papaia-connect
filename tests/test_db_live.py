@@ -69,7 +69,8 @@ def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
         with pytest.raises(RegistryError):
             await reg.use("assist", "anna", a.id, public, "n-db")
         before = len(await reg.journal())
-        await store.pool.execute("DELETE FROM journal")  # refused by the rule
+        with pytest.raises(asyncpg.RaiseError):
+            await store.pool.execute("DELETE FROM journal")  # refused by the trigger
         assert len(await reg.journal()) == before
         await store.pool.close()
 
@@ -130,3 +131,53 @@ def test_replicas_migrate_at_the_same_time() -> None:
         assert all(r == [] for r in results)  # all applied already, no error
 
     asyncio.run(run())
+
+
+def test_the_database_refuses_to_change_or_empty_the_journal() -> None:
+    async def run() -> None:
+        await migrate(DSN)
+        con = await asyncpg.connect(DSN)
+        try:
+            for sql in (
+                "UPDATE journal SET actor = 'x'",
+                "DELETE FROM journal",
+                "TRUNCATE journal",
+            ):
+                with pytest.raises(asyncpg.RaiseError):
+                    await con.execute(sql)
+            role = await con.fetchval("SELECT 1 FROM pg_roles WHERE rolname = 'connections_app'")
+            assert role == 1
+            grants = {
+                r["privilege_type"]
+                for r in await con.fetch(
+                    "SELECT privilege_type FROM information_schema.role_table_grants"
+                    " WHERE grantee = 'connections_app' AND table_name = 'journal'"
+                )
+            }
+            assert grants == {"SELECT", "INSERT"}
+        finally:
+            await con.close()
+
+    asyncio.run(run())
+
+
+def test_verify_journal_checks_the_database(tmp_path: Path) -> None:
+    from papaia_connections.main import verify_command  # noqa: PLC0415
+
+    key_dir = tmp_path / "keys"
+    key_dir.mkdir()
+    env = {"CONNECTIONS_DB_URL": DSN, "CONNECTIONS_KEY_DIR": str(key_dir)}
+    # a key the existing marks were not made with: entries of version 2 fail
+    (key_dir / "journal.hmac").write_bytes(b"x" * 32)
+    (key_dir / "journal.hmac").chmod(0o600)
+    code = asyncio.run(verify_command(env))
+    con_marked = asyncio.run(_count_marked())
+    assert code == (1 if con_marked else 0)
+
+
+async def _count_marked() -> int:
+    con = await asyncpg.connect(DSN)
+    try:
+        return int(await con.fetchval("SELECT count(*) FROM journal WHERE v = 2"))
+    finally:
+        await con.close()

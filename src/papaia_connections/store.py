@@ -7,10 +7,14 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from typing import Any, Protocol
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Protocol
 
 from papaia_connections.crypto import Envelope
 from papaia_connections.model import Account, JournalEntry, Target, chained
+
+if TYPE_CHECKING:
+    from papaia_connections.journal import Signer
 
 
 class Store(Protocol):
@@ -44,8 +48,10 @@ class Store(Protocol):
         """Everything inside commits together or not at all, journal included."""
         ...
 
-    async def append(self, kind: str, actor: str, facts: dict[str, Any]) -> JournalEntry:
-        """Chain a new entry onto the last one; serialised across writers."""
+    async def append(
+        self, kind: str, actor: str, facts: dict[str, Any], signer: Signer
+    ) -> JournalEntry:
+        """Chain a new entry onto the last one, marked by `signer`; serialised across writers."""
         ...
 
     async def journal(self) -> list[JournalEntry]: ...
@@ -53,6 +59,11 @@ class Store(Protocol):
     async def ping(self) -> None:
         """Raises when the storage does not answer."""
         ...
+
+
+def now() -> str:
+    """Time of a journal entry, as it is hashed: UTC, microseconds, ISO 8601."""
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 @dataclass
@@ -121,8 +132,11 @@ class MemoryStore:
     async def put_envelope(self, envelope: Envelope) -> None:
         self._envelopes[envelope.account_id] = replace(envelope)
 
-    async def append(self, kind: str, actor: str, facts: dict[str, Any]) -> JournalEntry:
-        entry = chained(self._journal[-1] if self._journal else None, kind, actor, facts)
+    async def append(
+        self, kind: str, actor: str, facts: dict[str, Any], signer: Signer
+    ) -> JournalEntry:
+        entry = chained(self._journal[-1] if self._journal else None, kind, actor, facts, at=now())
+        entry = replace(entry, mac=await signer.mac(entry.digest))
         self._journal.append(entry)
         return entry
 

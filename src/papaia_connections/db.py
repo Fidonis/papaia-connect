@@ -13,13 +13,16 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from importlib import resources
 from typing import Any
 
 import asyncpg
 
 from papaia_connections.crypto import Envelope
+from papaia_connections.journal import Signer
 from papaia_connections.model import Account, JournalEntry, Target, chained
+from papaia_connections.store import now
 
 MIGRATIONS = "papaia_connections.migrations"
 # Keys of the advisory locks (arbitrary, fixed constants of this service).
@@ -254,21 +257,27 @@ class DbStore:
             e.alg,
         )
 
-    async def append(self, kind: str, actor: str, facts: dict[str, Any]) -> JournalEntry:
+    async def append(
+        self, kind: str, actor: str, facts: dict[str, Any], signer: Signer
+    ) -> JournalEntry:
         async with self.atomic():
             db = self._db()
             await db.execute("SELECT pg_advisory_xact_lock($1)", JOURNAL_LOCK)
             r = await db.fetchrow("SELECT * FROM journal ORDER BY seq DESC LIMIT 1")
-            e = chained(None if r is None else _entry(r), kind, actor, facts)
+            e = chained(None if r is None else _entry(r), kind, actor, facts, at=now())
+            e = replace(e, mac=await signer.mac(e.digest))
             await db.execute(
-                "INSERT INTO journal (seq, kind, actor, facts, prev, digest)"
-                " VALUES ($1,$2,$3,$4::jsonb,$5,$6)",
+                "INSERT INTO journal (seq, kind, actor, facts, prev, digest, at, at_text, mac, v)"
+                " VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7::text::timestamptz,$7,$8,$9)",
                 e.seq,
                 e.kind,
                 e.actor,
                 json.dumps(e.facts),
                 e.prev,
                 e.digest,
+                e.at,
+                e.mac,
+                e.v,
             )
             return e
 
@@ -278,5 +287,13 @@ class DbStore:
 
 def _entry(r: Any) -> JournalEntry:
     return JournalEntry(
-        r["seq"], r["kind"], r["actor"], json.loads(r["facts"]), r["prev"], r["digest"]
+        r["seq"],
+        r["kind"],
+        r["actor"],
+        json.loads(r["facts"]),
+        r["prev"],
+        r["digest"],
+        at=r["at_text"],
+        mac=r["mac"],
+        v=r["v"],
     )

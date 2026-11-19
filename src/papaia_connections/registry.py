@@ -15,12 +15,14 @@
 from __future__ import annotations
 
 import functools
+import logging
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Concatenate
 
 from papaia_connections.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
+from papaia_connections.journal import FileSigner, Signer, verify_structure
 from papaia_connections.model import (
     DATA_CLASSES,
     GROUP,
@@ -34,11 +36,11 @@ from papaia_connections.model import (
     Person,
     RegistryError,
     Target,
-    chained,
 )
 from papaia_connections.sealing import SealingError, claims_for, new_reference, seal
 from papaia_connections.store import Store
 
+log = logging.getLogger("papaia_connections.journal")
 NONCE_MAX = 128
 PROFILES = ("standard", "kritis")
 SECRET_FIELDS = ("password", "token", "client_secret", "api_key")
@@ -56,12 +58,7 @@ class Handed:
 
 def verify_chain(entries: Sequence[JournalEntry]) -> bool:
     """True when every entry follows the one before it and its digest holds."""
-    last: JournalEntry | None = None
-    for entry in entries:
-        if entry != chained(last, entry.kind, entry.actor, entry.facts):
-            return False
-        last = entry
-    return True
+    return verify_structure(entries) is None
 
 
 def _atomic[**P, R](
@@ -113,10 +110,12 @@ class Registry:
         services: Iterable[str],
         four_eyes: bool = False,
         profile: str = "standard",
+        signer: Signer | None = None,
     ) -> None:
         if profile not in PROFILES:
             raise RegistryError("CONNECTIONS-INVALID", f"profile {profile}")
         self.store, self.keys, self.profile = store, keys, profile
+        self.signer: Signer = signer or FileSigner.ephemeral()
         # A second administrator approves a target; off by default, as an
         # installation often has only one. Critical infrastructure always
         # needs it and never sends credentials without TLS.
@@ -127,7 +126,10 @@ class Registry:
     # --- journal -----------------------------------------------------------
 
     async def _log(self, kind: str, actor: str, facts: dict[str, Any]) -> None:
-        await self.store.append(kind, actor, facts)
+        entry = await self.store.append(kind, actor, facts, self.signer)
+        log.info(
+            "journal seq=%d kind=%s digest=%s mac=%s", entry.seq, kind, entry.digest, entry.mac
+        )
 
     async def journal(self) -> list[JournalEntry]:
         return await self.store.journal()

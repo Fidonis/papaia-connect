@@ -87,23 +87,41 @@ class Account:
 
 @dataclass(frozen=True)
 class JournalEntry:
+    """One entry of the chain; version 2 covers the time and carries a keyed mark."""
+
     seq: int
     kind: str
     actor: str
     facts: dict[str, Any]
     prev: str
     digest: str
+    at: str = ""
+    mac: str = ""
+    v: int = 1
 
 
 GENESIS = "0" * 64
 
 
 def chained(
-    last: JournalEntry | None, kind: str, actor: str, facts: dict[str, Any]
+    last: JournalEntry | None,
+    kind: str,
+    actor: str,
+    facts: dict[str, Any],
+    *,
+    at: str | None = None,
 ) -> JournalEntry:
-    """The entry that follows `last`: its digest covers the digest before it."""
+    """The entry that follows `last`: its digest covers the digest before it.
+
+    With `at` (version 2) the digest also covers the time; without it the
+    entry is of version 1, as written before marks existed.
+    """
     seq, prev = (1, GENESIS) if last is None else (last.seq + 1, last.digest)
-    body = json.dumps(
-        {"seq": seq, "kind": kind, "actor": actor, "facts": facts, "prev": prev}, sort_keys=True
-    )
-    return JournalEntry(seq, kind, actor, facts, prev, hashlib.sha256(body.encode()).hexdigest())
+    fields: dict[str, Any] = {"seq": seq, "kind": kind, "actor": actor, "facts": facts}
+    fields["prev"] = prev
+    if at is not None:
+        fields |= {"v": 2, "at": at}
+    digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+    if at is None:
+        return JournalEntry(seq, kind, actor, facts, prev, digest)
+    return JournalEntry(seq, kind, actor, facts, prev, digest, at=at, v=2)

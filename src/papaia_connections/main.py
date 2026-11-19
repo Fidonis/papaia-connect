@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from papaia_connections.api import create_app
 from papaia_connections.auth import TokenVerifier
 from papaia_connections.crypto import KeyProvider, MasterKeys, OpenBaoTransit
 from papaia_connections.db import DbStore, migrate
+from papaia_connections.journal import FileSigner, OpenBaoSigner, Signer, verify_journal
 from papaia_connections.model import RegistryError
 from papaia_connections.registry import Registry
 from papaia_connections.store import Store
@@ -77,10 +79,39 @@ async def keys_from_env(
     return keys
 
 
+async def signer_from_env(env: Mapping[str, str], store: Store) -> Signer:
+    """The key of the journal marks, kept where the master keys are kept."""
+    if env.get("CONNECTIONS_KEY_PROVIDER", "file") == "openbao":
+        return OpenBaoSigner(
+            httpx.AsyncClient(base_url=env.get("CONNECTIONS_OPENBAO_URL", "")),
+            token=_secret_file(env["CONNECTIONS_OPENBAO_TOKEN_FILE"]),
+            key=env.get("CONNECTIONS_OPENBAO_JOURNAL_KEY", "papaia-connections-journal"),
+        )
+    return FileSigner.open_or_create(
+        Path(env.get("CONNECTIONS_KEY_DIR", "/var/lib/connections/keys")),
+        may_create=not await store.journal(),
+    )
+
+
+async def verify_command(env: Mapping[str, str]) -> int:
+    """`verify-journal`: 0 when chain and marks hold, 1 with the first bad entry."""
+    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
+    try:
+        ok, at = await verify_journal(await store.journal(), await signer_from_env(env, store))
+    finally:
+        await store.pool.close()
+    print(f"journal ok, {at} entries" if ok else f"journal broken at entry {at}")  # noqa: T201
+    return 0 if ok else 1
+
+
 def main() -> None:
     env = os.environ
     dsn = env["CONNECTIONS_DB_URL"]
-    asyncio.run(migrate(dsn))
+    if sys.argv[1:] == ["verify-journal"]:
+        sys.exit(asyncio.run(verify_command(env)))
+    # Migrations run as the owner of the schema; the service itself as a
+    # member of connections_app, which cannot change the journal's triggers.
+    asyncio.run(migrate(env.get("CONNECTIONS_MIGRATE_DB_URL", dsn)))
     services = _pairs(env.get("CONNECTIONS_SERVICE_CLIENTS", ""))
     profile = env.get("CONNECTIONS_PROFILE", "standard")
 
@@ -95,12 +126,14 @@ def main() -> None:
         )
         store = await DbStore.connect(dsn)
         keys = await keys_from_env(env, store, http)
+        signer = await signer_from_env(env, store)
         registry = Registry(
             store,
             keys,
             services=sorted(set(services.values())),
             four_eyes=env.get("CONNECTIONS_FOUR_EYES", "false").lower() == "true",
             profile=profile,
+            signer=signer,
         )
         config = uvicorn.Config(
             create_app(registry, verifier),

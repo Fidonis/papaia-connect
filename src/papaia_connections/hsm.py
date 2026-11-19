@@ -357,3 +357,31 @@ class Pkcs11Signer:
             return bool(key.verify(digest.encode(), raw, mechanism=Mechanism.SHA384_HMAC))
 
         return await self.token.run(go)
+
+
+async def create_keys(token: Pkcs11Token, key_label: str, journal_label: str) -> list[str]:
+    """Generate the master key and the journal key in the token: the key ceremony.
+
+    Both keys are made in the token, sensitive, never extractable and kept as
+    token objects. If an object with either label exists already, nothing is
+    created: a key is never replaced. Returns the key ids it created.
+    """
+    _label(key_label)
+    _label(journal_label)
+    if key_label == journal_label:
+        raise _error("the master key and the journal key must differ in their labels")
+    if Mechanism.SHA384_HMAC not in token.mechanisms:
+        raise _error("the token offers no HMAC-SHA384 for the journal marks")
+
+    def go(s: Session) -> None:
+        for label in (key_label, journal_label):
+            if list(s.get_objects({Attribute.LABEL: label})):
+                raise _error(f"a key {label} exists already in the token, nothing created")
+        Pkcs11Keys._kek(s, key_label, may_create=True)
+        Pkcs11Signer(token, journal_label)._key(s, may_create=True)
+
+    await token.run(go)
+    # Both open as the service will open them: held, right size, usable.
+    keys = await Pkcs11Keys.open(token, key_label, may_create=False)
+    await Pkcs11Signer.open(token, journal_label, may_create=False)
+    return [keys.active, f"{PREFIX}{journal_label}"]

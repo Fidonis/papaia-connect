@@ -305,3 +305,66 @@ def test_a_wrong_pin_refuses_the_start(softhsm: Path) -> None:
     )
     assert out.returncode == 3, out.stderr
     assert "does not open (PinIncorrect)" in out.stdout and "not-the-pin" not in out.stdout
+
+
+def test_the_key_ceremony_command_creates_both_keys_once(
+    softhsm: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pkcs11.constants import Attribute  # noqa: PLC0415
+
+    from papaia_connections.hsm import Pkcs11Keys, Pkcs11Signer  # noqa: PLC0415
+    from papaia_connections.main import init_keys_command  # noqa: PLC0415
+
+    label, journal = _label(), _label()
+    kritis = _env(
+        softhsm,
+        CONNECTIONS_PROFILE="kritis",
+        CONNECTIONS_PKCS11_KEY_LABEL=label,
+        CONNECTIONS_PKCS11_JOURNAL_KEY_LABEL=journal,
+    )
+    assert asyncio.run(init_keys_command(kritis)) == 0
+    out = capsys.readouterr().out
+    assert f"pkcs11:{label}" in out and journal in out and PIN not in out
+
+    def count(s: Any, name: str) -> int:
+        return len(list(s.get_objects({Attribute.LABEL: name})))
+
+    token = _token(softhsm)
+    # a second run creates nothing and overwrites nothing
+    assert asyncio.run(init_keys_command(kritis)) == 1
+    assert "exists already" in capsys.readouterr().out
+    assert asyncio.run(token.run(lambda s: (count(s, label), count(s, journal)))) == (1, 1)
+    # the registry then starts under kritis with these keys
+    store = MemoryStore()
+
+    async def start() -> tuple[Any, Any]:
+        import httpx  # noqa: PLC0415
+
+        async with httpx.AsyncClient() as http:
+            return await keys_from_env(kritis, store, http), await signer_from_env(kritis, store)
+
+    keys, signer = asyncio.run(start())
+    assert isinstance(keys, Pkcs11Keys) and keys.active == f"pkcs11:{label}"
+    assert isinstance(signer, Pkcs11Signer)
+    env = asyncio.run(seal_values(keys, "a1", "t1", {"password": "p"}))
+    assert asyncio.run(open_values(keys, env, "t1")) == {"password": "p"}
+
+
+def test_the_key_ceremony_creates_nothing_if_one_key_exists(
+    softhsm: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pkcs11.constants import Attribute  # noqa: PLC0415
+
+    from papaia_connections.hsm import Pkcs11Signer  # noqa: PLC0415
+    from papaia_connections.main import init_keys_command  # noqa: PLC0415
+
+    label, journal = _label(), _label()
+    token = _token(softhsm)
+    asyncio.run(Pkcs11Signer.open(token, journal, may_create=True))
+    env = _env(
+        softhsm, CONNECTIONS_PKCS11_KEY_LABEL=label, CONNECTIONS_PKCS11_JOURNAL_KEY_LABEL=journal
+    )
+    assert asyncio.run(init_keys_command(env)) == 1
+    assert "exists already" in capsys.readouterr().out
+    found = asyncio.run(token.run(lambda s: list(s.get_objects({Attribute.LABEL: label}))))
+    assert found == []

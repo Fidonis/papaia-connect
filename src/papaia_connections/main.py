@@ -268,6 +268,28 @@ async def export_command(env: Mapping[str, str]) -> int:
     return 1 if failed else 0
 
 
+async def init_keys_command(env: Mapping[str, str]) -> int:
+    """`init-pkcs11-keys`: one step of the key ceremony; makes both keys in the token.
+
+    Prints key labels and ids only. Refuses when either key exists already.
+    """
+    key = env.get("CONNECTIONS_PKCS11_KEY_LABEL", "papaia-connections")
+    journal = env.get("CONNECTIONS_PKCS11_JOURNAL_KEY_LABEL", "papaia-connections-journal")
+    if key == journal:
+        print("no keys created: the master key and the journal key must differ in their labels")  # noqa: T201
+        return 1
+    try:
+        from papaia_connections.hsm import create_keys  # noqa: PLC0415 - optional extra
+
+        kids = await create_keys(_pkcs11_token(env), key, journal)
+    except (RegistryError, ImportError) as exc:
+        print(f"no keys created: {exc}")  # noqa: T201
+        return 1
+    for kid in kids:
+        print(f"created in the token: {kid}")  # noqa: T201
+    return 0
+
+
 async def verify_export_command(env: Mapping[str, str]) -> int:
     """`verify-export`: read every copy back and compare it with the database."""
     store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
@@ -300,6 +322,8 @@ def main() -> None:
         )
     # The journal lines go to the service log for a collector outside the host.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    if sys.argv[1:] == ["init-pkcs11-keys"]:
+        sys.exit(asyncio.run(init_keys_command(env)))
     dsn = env["CONNECTIONS_DB_URL"]
     if sys.argv[1:] == ["verify-journal"]:
         sys.exit(asyncio.run(verify_command(env)))

@@ -177,3 +177,29 @@ def test_the_pkcs11_journal_signer_fails_closed_without_a_token(tmp_path: Path) 
 
     with pytest.raises(RegistryError):
         asyncio.run(signer_from_env(_pkcs11_env(tmp_path), MemoryStore()))
+
+
+def test_init_pkcs11_keys_without_a_token_fails_and_names_no_pin(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from papaia_connections.main import init_keys_command  # noqa: PLC0415
+
+    assert asyncio.run(init_keys_command(_pkcs11_env(tmp_path))) == 1
+    out = capsys.readouterr().out
+    assert "does not open" in out and "pin-q7x" not in out
+
+
+def test_init_pkcs11_keys_needs_its_settings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from papaia_connections.main import init_keys_command  # noqa: PLC0415
+
+    env = _pkcs11_env(tmp_path)
+    del env["CONNECTIONS_PKCS11_TOKEN_LABEL"]
+    assert asyncio.run(init_keys_command(env)) == 1
+    assert "CONNECTIONS_PKCS11_TOKEN_LABEL" in capsys.readouterr().out
+    env = _pkcs11_env(
+        tmp_path, CONNECTIONS_PKCS11_JOURNAL_KEY_LABEL="same", CONNECTIONS_PKCS11_KEY_LABEL="same"
+    )
+    assert asyncio.run(init_keys_command(env)) == 1
+    assert "differ" in capsys.readouterr().out

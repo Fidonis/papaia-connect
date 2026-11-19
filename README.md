@@ -63,6 +63,19 @@ rights.
   token without that mechanism is refused. Settings `CONNECTIONS_PKCS11_*`
   in `.env.example`; `make test-hsm` runs the tests against SoftHSM2 in a
   container.
+- **Key ceremony for the token.** `python -m papaia_connections.main
+  init-pkcs11-keys` generates the master key and the journal key in the
+  token named by `CONNECTIONS_PKCS11_*` (sensitive, never extractable, token
+  objects) and prints only their labels and key ids. If either label exists
+  in the token, nothing is created; a key is never replaced. In the profile
+  `kritis` the service never creates keys itself, so this command is the step
+  of the ceremony that makes them. The ceremony around it is organisational:
+  the token is initialised and its security officer PIN split M-of-N among
+  key custodians (for example with the token's own tooling or a vault of
+  sealed envelopes); M custodians are present to log in, run this command
+  once and witness its output; the user PIN goes to the PIN file of the
+  service (mode 0600) and is changed afterwards; the record of the ceremony
+  lists who was present, the token serial and the key ids printed.
 
 The service runs as a core service of the platform. Development: `make lint
 test`; against the development database `make test-live`, against SoftHSM2

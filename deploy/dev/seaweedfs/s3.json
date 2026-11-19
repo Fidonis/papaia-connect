@@ -1,0 +1,11 @@
+{
+  "identities": [
+    {
+      "name": "journal-export",
+      "credentials": [
+        {"accessKey": "dev-only-worm", "secretKey": "dev-only-worm-secret"}
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

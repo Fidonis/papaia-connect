@@ -67,5 +67,6 @@ pythonpath = ["src", "tests"]
 markers = [
     "live: needs the development database",
     "hsm: needs SoftHSM2, runs in the container of `make test-hsm`",
+    "s3: needs the S3 server with object lock started by `make test-s3`",
 ]
-addopts = "-m 'not live and not hsm'"
+addopts = "-m 'not live and not hsm and not s3'"

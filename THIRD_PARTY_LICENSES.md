@@ -19,3 +19,4 @@ GPL, AGPL and LGPL are excluded.
 |---|---|---|---|---|
 | `softhsm2` (Debian package) | 2.6.1-3 | BSD-2-Clause | `/usr/share/doc/softhsm2/copyright` in the test image | PKCS#11 token of `make test-hsm` |
 | `python` | 3.13-slim (by digest) | PSF-2.0 | as in the service image | base of the test image |
+| `chrislusf/seaweedfs` | 4.50 (by digest) | Apache-2.0 | `LICENSE` of github.com/seaweedfs/seaweedfs and its license in the GitHub API (`Apache-2.0`) | S3 server with object lock of `make test-s3` |

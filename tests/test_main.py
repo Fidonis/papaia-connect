@@ -76,3 +76,18 @@ def test_openbao_is_chosen_with_its_token_from_a_file(tmp_path: Path) -> None:
 def test_an_unknown_provider_refuses_the_start(tmp_path: Path) -> None:
     with pytest.raises(RegistryError):
         run_keys({"CONNECTIONS_KEY_PROVIDER": "nowhere"}, MemoryStore())
+
+
+def test_a_lost_journal_key_with_marked_entries_refuses_the_start(tmp_path: Path) -> None:
+    from papaia_connections.journal import FileSigner  # noqa: PLC0415
+    from papaia_connections.main import signer_from_env  # noqa: PLC0415
+
+    store = MemoryStore()
+    asyncio.run(store.append("x", "a", {}, FileSigner.ephemeral()))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(RegistryError):
+        asyncio.run(signer_from_env({"CONNECTIONS_KEY_DIR": str(empty)}, store))
+    first = tmp_path / "first"
+    first.mkdir()
+    assert asyncio.run(signer_from_env({"CONNECTIONS_KEY_DIR": str(first)}, MemoryStore()))

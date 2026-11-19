@@ -11,5 +11,6 @@ services:
       - "127.0.0.1:56732:5432"
     volumes:
       - connections-db:/var/lib/postgresql
+      - ./initdb:/docker-entrypoint-initdb.d:ro
 volumes:
   connections-db:

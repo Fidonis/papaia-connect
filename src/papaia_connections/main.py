@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import sys
 from collections.abc import Mapping
@@ -89,7 +90,9 @@ async def signer_from_env(env: Mapping[str, str], store: Store) -> Signer:
         )
     return FileSigner.open_or_create(
         Path(env.get("CONNECTIONS_KEY_DIR", "/var/lib/connections/keys")),
-        may_create=not await store.journal(),
+        # Entries written before marks existed need no key; once one entry is
+        # marked, a lost key must stop the start.
+        may_create=not any(e.v == 2 for e in await store.journal()),  # noqa: PLR2004
     )
 
 
@@ -106,6 +109,8 @@ async def verify_command(env: Mapping[str, str]) -> int:
 
 def main() -> None:
     env = os.environ
+    # The journal lines go to the service log for a collector outside the host.
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     dsn = env["CONNECTIONS_DB_URL"]
     if sys.argv[1:] == ["verify-journal"]:
         sys.exit(asyncio.run(verify_command(env)))

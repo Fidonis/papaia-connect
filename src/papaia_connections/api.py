@@ -120,6 +120,44 @@ def _error(code: str) -> JSONResponse:
     return JSONResponse({"code": code}, STATUS.get(code, 400))
 
 
+BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0)
+
+
+class Metrics:
+    """Request counts and latency per route template and status, in the text format
+    scrapers read. Route templates only: no person, account or token appears."""
+
+    def __init__(self) -> None:
+        self.counts: dict[tuple[str, int], int] = {}
+        self.latency: dict[str, list[int]] = {}
+        self.sums: dict[str, float] = {}
+
+    def observe(self, route: str, code: int, seconds: float) -> None:
+        self.counts[(route, code)] = self.counts.get((route, code), 0) + 1
+        buckets = self.latency.setdefault(route, [0] * (len(BUCKETS) + 1))
+        for i, bound in enumerate(BUCKETS):
+            if seconds <= bound:
+                buckets[i] += 1
+        buckets[-1] += 1
+        self.sums[route] = self.sums.get(route, 0.0) + seconds
+
+    def render(self, held: int) -> str:
+        out = ["# TYPE connections_requests_total counter"]
+        for (route, code), n in sorted(self.counts.items()):
+            out.append(f'connections_requests_total{{route="{route}",code="{code}"}} {n}')
+        out.append("# TYPE connections_request_seconds histogram")
+        for route, buckets in sorted(self.latency.items()):
+            for bound, n in zip((*BUCKETS, "+Inf"), buckets, strict=True):
+                out.append(
+                    f'connections_request_seconds_bucket{{route="{route}",le="{bound}"}} {n}'
+                )
+            out.append(f'connections_request_seconds_sum{{route="{route}"}} {self.sums[route]:.6f}')
+            out.append(f'connections_request_seconds_count{{route="{route}"}} {buckets[-1]}')
+        out.append("# TYPE connections_services_held gauge")
+        out.append(f"connections_services_held {held}")
+        return "\n".join(out) + "\n"
+
+
 class Bucket:
     """Token bucket per key: `burst` calls at once, `rate` new calls per second."""
 
@@ -179,11 +217,18 @@ def create_app(  # noqa: C901, PLR0915
             raise RegistryError("CONNECTIONS-RATE")
         return service
 
+    metrics = Metrics()
     app = FastAPI(title="papaia-connections", openapi_url=None, docs_url=None, redoc_url=None)
 
     def route(method: str, path: str, status: int = 200) -> Callable[[Handler], Handler]:
         def wrap(fn: Handler) -> Handler:
             async def endpoint(request: Request) -> Response:
+                started = time.monotonic()
+                response = await handle(request)
+                metrics.observe(path, response.status_code, time.monotonic() - started)
+                return response
+
+            async def handle(request: Request) -> Response:
                 auth = request.headers.get("Authorization", "")
                 caller = None
                 if auth.startswith("Bearer "):
@@ -217,6 +262,12 @@ def create_app(  # noqa: C901, PLR0915
         return JSONResponse({"status": "ready"})
 
     app.add_api_route("/readyz", ready, methods=["GET"])
+
+    async def scrape() -> Response:
+        held = len(await registry.store.holds())
+        return Response(metrics.render(held), media_type="text/plain; version=0.0.4")
+
+    app.add_api_route("/metrics", scrape, methods=["GET"])
 
     async def described(accounts: list[Account]) -> list[dict[str, Any]]:
         return [_account(a, await registry.store.target(a.target_id)) for a in accounts]

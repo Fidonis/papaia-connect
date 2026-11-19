@@ -344,3 +344,16 @@ def test_only_an_administrator_releases_a_held_service(tmp_path: Path) -> None:
     assert c.call("POST", "/api/v1/services/assist/release", "anna").status_code == 403
     assert c.call("POST", "/api/v1/services/assist/release", "dora").status_code == 204
     assert c.call("GET", "/api/v1/services/held", "dora").json()["held"] == []
+
+
+def test_metrics_count_requests_by_route_and_code_without_personal_data(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    setup(c)
+    c.call("GET", "/api/v1/me/accounts", "anna")
+    c.call("GET", "/api/v1/me/accounts", None)
+    text = c.call("GET", "/metrics", None).text
+    assert 'connections_requests_total{route="/api/v1/me/accounts",code="200"} 1' in text
+    assert 'connections_requests_total{route="/api/v1/me/accounts",code="401"} 1' in text
+    assert "connections_request_seconds_bucket" in text
+    assert "connections_services_held 0" in text
+    assert "anna" not in text and "dora" not in text

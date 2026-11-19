@@ -377,3 +377,26 @@ def test_critical_infrastructure_needs_four_eyes_and_tls(tmp_path: Path) -> None
     with pytest.raises(RegistryError) as exc:
         run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"], "tls": False}))
     assert exc.value.code == "CONNECTIONS-INVALID"
+
+
+class NoFullScan(MemoryStore):
+    """A store that refuses to hand out every account at once."""
+
+    async def accounts(self) -> list[Any]:
+        raise AssertionError("full scan of all accounts")
+
+
+def test_listings_ask_only_for_the_accounts_of_the_person(tmp_path: Path) -> None:
+    keys = MasterKeys.create(tmp_path / "keys", kid="k1")
+    reg = Registry(NoFullScan(), keys, services=SERVICES)
+    target = approved(reg)
+    run(reg.seen(ANNA))
+    run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
+    run(
+        reg.add_account(
+            ANNA, target, label="T", username="t", secret={"password": "p"}, team="team-sales"
+        )
+    )
+    assert len(run(reg.accounts_of(ANNA))) == 2  # noqa: PLR2004
+    assert len(run(reg.usable("assist", "anna"))) == 2  # noqa: PLR2004
+    assert run(reg.usable("assist", "ben")) == []

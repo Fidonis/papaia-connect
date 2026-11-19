@@ -15,7 +15,7 @@ import uvicorn
 from papaia_connections.api import create_app
 from papaia_connections.auth import TokenVerifier
 from papaia_connections.crypto import KeyProvider, MasterKeys, OpenBaoTransit
-from papaia_connections.db import DbStore, grant_service, migrate
+from papaia_connections.db import DbStore, apply_settings, grant_service, migrate
 from papaia_connections.journal import FileSigner, OpenBaoSigner, Signer, verify_journal
 from papaia_connections.model import RegistryError
 from papaia_connections.registry import Registry
@@ -40,6 +40,20 @@ def _secret_file(path: str) -> str:
     if p.stat().st_mode & 0o077:
         raise RegistryError("CONNECTIONS-KEYS", f"{path} readable by others")
     return p.read_text().strip()
+
+
+PROFILES = ("standard", "kritis")
+
+
+def profile_of(env: Mapping[str, str]) -> str:
+    """The registry's profile: the platform-wide one unless the registry is stricter."""
+    platform = env.get("PAPAIA_SECURITY_PROFILE", "standard") or "standard"
+    own = env.get("CONNECTIONS_PROFILE", "") or platform
+    if platform not in PROFILES or own not in PROFILES:
+        raise RegistryError("CONNECTIONS-INVALID", "unknown security profile")
+    if platform == "kritis" and own != "kritis":
+        raise RegistryError("CONNECTIONS-INVALID", "the platform runs kritis, the registry too")
+    return own
 
 
 async def keys_from_env(
@@ -109,7 +123,8 @@ async def verify_command(env: Mapping[str, str]) -> int:
 
 
 def main() -> None:
-    env = os.environ
+    env = {**os.environ}
+    env["CONNECTIONS_PROFILE"] = profile_of(env)
     # The journal lines go to the service log for a collector outside the host.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     dsn = env["CONNECTIONS_DB_URL"]
@@ -120,8 +135,12 @@ def main() -> None:
     owner = env.get("CONNECTIONS_MIGRATE_DB_URL", dsn)
     asyncio.run(migrate(owner))
     asyncio.run(grant_service(owner, dsn))
+    four_eyes = env["CONNECTIONS_PROFILE"] == "kritis" or (
+        env.get("CONNECTIONS_FOUR_EYES", "false").lower() == "true"
+    )
+    asyncio.run(apply_settings(owner, four_eyes=four_eyes))
     services = _pairs(env.get("CONNECTIONS_SERVICE_CLIENTS", ""))
-    profile = env.get("CONNECTIONS_PROFILE", "standard")
+    profile = env["CONNECTIONS_PROFILE"]
     tls = server_context(env)
 
     async def serve() -> None:

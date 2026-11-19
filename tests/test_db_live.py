@@ -222,3 +222,36 @@ def test_the_owner_as_service_needs_no_grant() -> None:
     from papaia_connections.db import grant_service  # noqa: PLC0415
 
     asyncio.run(grant_service(DSN, DSN))
+
+
+def test_the_database_holds_four_eyes_when_the_setting_says_so() -> None:
+    from papaia_connections.db import apply_settings  # noqa: PLC0415
+
+    async def run() -> None:
+        await migrate(DSN)
+        con = await asyncpg.connect(DSN)
+        try:
+            await con.execute("DELETE FROM accounts WHERE target_id = 'fe-1'")
+            await con.execute("DELETE FROM targets WHERE id = 'fe-1'")
+            await con.execute(
+                "INSERT INTO targets (id, protocol, host, port, max_class, groups, state,"
+                " proposed_by) VALUES ('fe-1','imap','h',993,'personal','{}','proposed','dora')"
+            )
+            await apply_settings(DSN, four_eyes=True)
+            with pytest.raises(asyncpg.RaiseError):
+                await con.execute(
+                    "UPDATE targets SET state='approved', approved_by='dora' WHERE id='fe-1'"
+                )
+            await con.execute(
+                "UPDATE targets SET state='approved', approved_by='erik' WHERE id='fe-1'"
+            )
+            await apply_settings(DSN, four_eyes=False)
+            await con.execute("UPDATE targets SET state='proposed', approved_by='' WHERE id='fe-1'")
+            await con.execute(
+                "UPDATE targets SET state='approved', approved_by='dora' WHERE id='fe-1'"
+            )
+            await con.execute("DELETE FROM targets WHERE id = 'fe-1'")
+        finally:
+            await con.close()
+
+    asyncio.run(run())

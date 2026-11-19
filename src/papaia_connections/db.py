@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -39,6 +39,24 @@ COMMAND_TIMEOUT_S = 10.0
 
 class MigrationError(RuntimeError):
     """An applied migration was changed afterwards."""
+
+
+async def apply_settings(owner_dsn: str, *, four_eyes: bool) -> None:
+    """Settings the database itself enforces, written by the owner at the start.
+
+    With four eyes on, a trigger refuses an approval by the proposer, also
+    for a direct write. The service login can read the settings, not change
+    them.
+    """
+    con = await asyncpg.connect(owner_dsn)
+    try:
+        await con.execute(
+            "INSERT INTO settings (id, four_eyes) VALUES (true, $1)"
+            " ON CONFLICT (id) DO UPDATE SET four_eyes = excluded.four_eyes",
+            four_eyes,
+        )
+    finally:
+        await con.close()
 
 
 async def grant_service(owner_dsn: str, service_dsn: str) -> None:
@@ -249,6 +267,12 @@ class DbStore:
     async def account(self, account_id: str) -> Account | None:
         r = await self._db().fetchrow("SELECT * FROM accounts WHERE id = $1", account_id)
         return None if r is None else _account(r)
+
+    async def accounts_owned(self, owners: Iterable[str]) -> list[Account]:
+        rows = await self._db().fetch(
+            "SELECT * FROM accounts WHERE owner = ANY($1::text[]) ORDER BY label", list(owners)
+        )
+        return [_account(r) for r in rows]
 
     async def accounts(self) -> list[Account]:
         rows = await self._db().fetch("SELECT * FROM accounts ORDER BY label")

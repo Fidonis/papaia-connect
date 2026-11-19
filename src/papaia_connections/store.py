@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -29,6 +29,10 @@ class Store(Protocol):
     async def account(self, account_id: str) -> Account | None: ...
 
     async def accounts(self) -> list[Account]: ...
+
+    async def accounts_owned(self, owners: Iterable[str]) -> list[Account]:
+        """Only the accounts of these owners (`person:<subject>`, `group:<path>`)."""
+        ...
 
     async def delete_account(self, account_id: str) -> None: ...
 
@@ -115,6 +119,12 @@ class MemoryStore:
 
     async def account(self, account_id: str) -> Account | None:
         return self._accounts.get(account_id)
+
+    async def accounts_owned(self, owners: Iterable[str]) -> list[Account]:
+        wanted = set(owners)
+        return sorted(
+            (a for a in self._accounts.values() if a.owner in wanted), key=lambda a: a.label
+        )
 
     async def accounts(self) -> list[Account]:
         return list(self._accounts.values())

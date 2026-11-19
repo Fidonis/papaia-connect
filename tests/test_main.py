@@ -91,3 +91,18 @@ def test_a_lost_journal_key_with_marked_entries_refuses_the_start(tmp_path: Path
     first = tmp_path / "first"
     first.mkdir()
     assert asyncio.run(signer_from_env({"CONNECTIONS_KEY_DIR": str(first)}, MemoryStore()))
+
+
+def test_the_platform_wide_profile_is_the_default_of_the_registry() -> None:
+    from papaia_connections.main import profile_of  # noqa: PLC0415
+
+    assert profile_of({}) == "standard"
+    assert profile_of({"PAPAIA_SECURITY_PROFILE": "kritis"}) == "kritis"
+    assert (
+        profile_of({"PAPAIA_SECURITY_PROFILE": "kritis", "CONNECTIONS_PROFILE": "kritis"})
+        == "kritis"
+    )
+    # the registry may be stricter than the platform, never weaker
+    assert profile_of({"CONNECTIONS_PROFILE": "kritis"}) == "kritis"
+    with pytest.raises(RegistryError):
+        profile_of({"PAPAIA_SECURITY_PROFILE": "kritis", "CONNECTIONS_PROFILE": "standard"})

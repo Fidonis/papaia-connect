@@ -257,8 +257,12 @@ class Registry:
             raise RegistryError("CONNECTIONS-NOT-FOUND")
         return account
 
+    @staticmethod
+    def _owners(person: Person) -> list[str]:
+        return [f"person:{person.subject}", *(f"group:{g}" for g in sorted(person.groups))]
+
     async def accounts_of(self, person: Person) -> list[Account]:
-        return [a for a in await self.store.accounts() if self._owns(person, a)]
+        return await self.store.accounts_owned(self._owners(person))
 
     @_atomic
     async def set_services(self, by: Person, account_id: str, services: Sequence[str]) -> Account:
@@ -300,9 +304,12 @@ class Registry:
         self, service: str, person: str, *, protocol: str | None = None
     ) -> list[Account]:
         """The accounts a person lets this service use, on approved targets."""
+        if service not in self.services:
+            return []
+        groups = await self.store.person_groups(person) or frozenset()
         out = []
-        for account in await self.store.accounts():
-            if not await self._may_use(service, person, account):
+        for account in await self.store.accounts_owned(self._owners(Person(person, groups))):
+            if service not in account.services:
                 continue
             target = await self.store.target(account.target_id)
             if target is None or target.state != "approved":

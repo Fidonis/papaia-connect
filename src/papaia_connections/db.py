@@ -22,7 +22,14 @@ import asyncpg
 
 from papaia_connections.crypto import Envelope
 from papaia_connections.journal import Signer
-from papaia_connections.model import Account, JournalEntry, Target, chained
+from papaia_connections.model import (
+    GENESIS,
+    Account,
+    JournalEntry,
+    RegistryError,
+    Target,
+    chained,
+)
 from papaia_connections.store import now
 
 MIGRATIONS = "papaia_connections.migrations"
@@ -395,6 +402,46 @@ class DbStore:
 
     async def journal(self) -> list[JournalEntry]:
         return [_entry(r) for r in await self._db().fetch("SELECT * FROM journal ORDER BY seq")]
+
+    async def journal_after(self, seq: int, limit: int) -> list[JournalEntry]:
+        rows = await self._db().fetch(
+            "SELECT * FROM journal WHERE seq > $1 ORDER BY seq LIMIT $2", seq, limit
+        )
+        return [_entry(r) for r in rows]
+
+    async def export_cursor(self, target: str) -> tuple[int, str]:
+        r = await self._db().fetchrow(
+            "SELECT seq, digest FROM journal_exports WHERE target = $1", target
+        )
+        return (0, GENESIS) if r is None else (r["seq"], r["digest"])
+
+    async def advance_export(
+        self, target: str, old_seq: int, seq: int, digest: str, name: str
+    ) -> None:
+        if seq <= old_seq:
+            raise RegistryError("CONNECTIONS-JOURNAL", "the export cursor only moves forward")
+        # Conditional on the old position, so two exporters cannot both move it.
+        if old_seq == 0:
+            moved = await self._db().fetchval(
+                "INSERT INTO journal_exports (target, seq, digest, name) VALUES ($1,$2,$3,$4)"
+                " ON CONFLICT (target) DO NOTHING RETURNING seq",
+                target,
+                seq,
+                digest,
+                name,
+            )
+        else:
+            moved = await self._db().fetchval(
+                "UPDATE journal_exports SET seq = $3, digest = $4, name = $5, at = now()"
+                " WHERE target = $1 AND seq = $2 RETURNING seq",
+                target,
+                old_seq,
+                seq,
+                digest,
+                name,
+            )
+        if moved is None:
+            raise RegistryError("CONNECTIONS-JOURNAL", "the export cursor moved meanwhile")
 
 
 def _entry(r: Any) -> JournalEntry:

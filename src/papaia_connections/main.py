@@ -22,6 +22,14 @@ from papaia_connections.model import RegistryError
 from papaia_connections.registry import Registry
 from papaia_connections.store import Store
 from papaia_connections.tls import openssl_conf_for, server_context
+from papaia_connections.worm import (
+    RETENTION_DAYS,
+    DirTarget,
+    S3Target,
+    WormTarget,
+    export_journal,
+    verify_export,
+)
 
 if TYPE_CHECKING:
     from papaia_connections.hsm import Pkcs11Token
@@ -198,6 +206,86 @@ async def verify_command(env: Mapping[str, str]) -> int:
     return 0 if ok else 1
 
 
+def worm_targets_from_env(env: Mapping[str, str], http: httpx.AsyncClient) -> list[WormTarget]:
+    """The write-once targets of the journal copy: a directory, a bucket, or both."""
+    targets: list[WormTarget] = []
+    if env.get("CONNECTIONS_WORM_DIR"):
+        targets.append(DirTarget(Path(env["CONNECTIONS_WORM_DIR"])))
+    if env.get("CONNECTIONS_WORM_S3_URL"):
+        url = env["CONNECTIONS_WORM_S3_URL"]
+        if env.get("CONNECTIONS_PROFILE", "standard") == "kritis" and not url.startswith(
+            "https://"
+        ):
+            raise RegistryError("CONNECTIONS-INVALID", "the journal storage needs https")
+        try:
+            days = int(env.get("CONNECTIONS_WORM_RETENTION_DAYS", str(RETENTION_DAYS)))
+            bucket = env["CONNECTIONS_WORM_S3_BUCKET"]
+            access = _secret_file(env["CONNECTIONS_WORM_S3_ACCESS_KEY_FILE"])
+            secret = _secret_file(env["CONNECTIONS_WORM_S3_SECRET_KEY_FILE"])
+        except KeyError as missing:
+            raise RegistryError("CONNECTIONS-INVALID", f"{missing.args[0]} is not set") from None
+        except ValueError:
+            days = 0
+        if days < 1:
+            raise RegistryError("CONNECTIONS-INVALID", "retention of the journal copy in days")
+        targets.append(
+            S3Target(
+                http,
+                endpoint=url,
+                bucket=bucket,
+                region=env.get("CONNECTIONS_WORM_S3_REGION", "us-east-1"),
+                access_key=access,
+                secret_key=secret,
+                prefix=env.get("CONNECTIONS_WORM_S3_PREFIX", "journal/"),
+                retention_days=days,
+            )
+        )
+    return targets
+
+
+async def export_command(env: Mapping[str, str]) -> int:
+    """`export-journal`: copy new entries to every write-once target; 1 on any failure."""
+    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
+    failed = False
+    try:
+        async with httpx.AsyncClient() as http:
+            targets = worm_targets_from_env(env, http)
+            if not targets:
+                print("no journal storage configured (CONNECTIONS_WORM_*)")  # noqa: T201
+                return 1
+            signer = await signer_from_env(env, store)
+            for target in targets:
+                try:
+                    names = await export_journal(store, target, signer)
+                except RegistryError as exc:
+                    print(f"{target.name}: {exc}")  # noqa: T201
+                    failed = True
+                    continue
+                seq, _ = await store.export_cursor(target.name)
+                print(f"{target.name}: {len(names)} batches written, copied up to entry {seq}")  # noqa: T201
+    finally:
+        await store.pool.close()
+    return 1 if failed else 0
+
+
+async def verify_export_command(env: Mapping[str, str]) -> int:
+    """`verify-export`: read every copy back and compare it with the database."""
+    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
+    failed = False
+    try:
+        async with httpx.AsyncClient() as http:
+            targets = worm_targets_from_env(env, http)
+            signer = await signer_from_env(env, store)
+            journal = await store.journal()
+            for target in targets:
+                result = await verify_export(target, signer, journal)
+                print(f"{target.name}: {result}")  # noqa: T201
+                failed = failed or not result.ok
+    finally:
+        await store.pool.close()
+    return 1 if failed or not targets else 0
+
+
 def main() -> None:
     env = {**os.environ}
     env["CONNECTIONS_PROFILE"] = profile_of(env)
@@ -215,6 +303,10 @@ def main() -> None:
     dsn = env["CONNECTIONS_DB_URL"]
     if sys.argv[1:] == ["verify-journal"]:
         sys.exit(asyncio.run(verify_command(env)))
+    if sys.argv[1:] == ["export-journal"]:
+        sys.exit(asyncio.run(export_command(env)))
+    if sys.argv[1:] == ["verify-export"]:
+        sys.exit(asyncio.run(verify_export_command(env)))
     # Migrations run as the owner of the schema; the service itself as a
     # member of connections_app, which cannot change the journal's triggers.
     owner = env.get("CONNECTIONS_MIGRATE_DB_URL", dsn)

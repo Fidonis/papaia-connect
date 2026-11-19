@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 from papaia_connections.crypto import Envelope
-from papaia_connections.model import Account, JournalEntry, Target, chained
+from papaia_connections.model import GENESIS, Account, JournalEntry, RegistryError, Target, chained
 
 if TYPE_CHECKING:
     from papaia_connections.journal import Signer
@@ -90,6 +90,20 @@ class Store(Protocol):
         """Raises when the storage does not answer."""
         ...
 
+    async def journal_after(self, seq: int, limit: int) -> list[JournalEntry]:
+        """Up to `limit` entries after `seq`, in order."""
+        ...
+
+    async def export_cursor(self, target: str) -> tuple[int, str]:
+        """Sequence number and digest of the last entry copied to `target`."""
+        ...
+
+    async def advance_export(
+        self, target: str, old_seq: int, seq: int, digest: str, name: str
+    ) -> None:
+        """Move the cursor of `target` from `old_seq` forward to `seq`; never backward."""
+        ...
+
 
 def now() -> str:
     """Time of a journal entry, as it is hashed: UTC, microseconds, ISO 8601."""
@@ -107,6 +121,7 @@ class MemoryStore:
     _persons: dict[str, frozenset[str]] = field(default_factory=dict)
     _holds: dict[str, str] = field(default_factory=dict)
     _mandates: dict[tuple[str, str], float | None] = field(default_factory=dict)
+    _exports: dict[str, tuple[int, str, str]] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _inside: ContextVar[bool] = field(default_factory=lambda: ContextVar("inside", default=False))
 
@@ -228,6 +243,22 @@ class MemoryStore:
 
     async def ping(self) -> None:
         return None
+
+    async def journal_after(self, seq: int, limit: int) -> list[JournalEntry]:
+        return [e for e in self._journal if e.seq > seq][:limit]
+
+    async def export_cursor(self, target: str) -> tuple[int, str]:
+        seq, digest, _ = self._exports.get(target, (0, GENESIS, ""))
+        return seq, digest
+
+    async def advance_export(
+        self, target: str, old_seq: int, seq: int, digest: str, name: str
+    ) -> None:
+        if seq <= old_seq:
+            raise RegistryError("CONNECTIONS-JOURNAL", "the export cursor only moves forward")
+        if (await self.export_cursor(target))[0] != old_seq:
+            raise RegistryError("CONNECTIONS-JOURNAL", "the export cursor moved meanwhile")
+        self._exports[target] = (seq, digest, name)
 
     async def kids_in_use(self) -> set[str]:
         return {e.kid for e in self._envelopes.values()}

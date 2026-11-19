@@ -5,7 +5,8 @@ access to the database could recompute it. Each entry of version 2 therefore
 carries an HMAC-SHA384 of its digest under a key the database does not hold:
 a file next to the master keys, or the Transit engine of OpenBao. Every
 append is also written to the service log (sequence, digest, mark), so a
-copy lives outside the database, for a log collector or SIEM.
+copy lives outside the database, for a log collector or SIEM; `worm` copies
+the entries to write-once storage.
 """
 
 from __future__ import annotations
@@ -96,9 +97,17 @@ class OpenBaoSigner:
         return data.get("valid") is True
 
 
-def verify_structure(entries: Sequence[JournalEntry]) -> int | None:
-    """The sequence number of the first entry that breaks the chain, else None."""
+def verify_structure(
+    entries: Sequence[JournalEntry], *, after: tuple[int, str] | None = None
+) -> int | None:
+    """The sequence number of the first entry that breaks the chain, else None.
+
+    `after` is the sequence number and digest of the entry before the first
+    one, for a part of the journal; without it the chain starts at the beginning.
+    """
     last: JournalEntry | None = None
+    if after is not None and after[0] > 0:
+        last = JournalEntry(after[0], "", "", {}, "", after[1])
     for entry in entries:
         at = entry.at if entry.v == 2 else None  # noqa: PLR2004
         expected = chained(last, entry.kind, entry.actor, entry.facts, at=at)

@@ -32,6 +32,18 @@ rights.
   active, and the person can end it (`/api/v1/me/mandates`). Under `kritis`
   mandates end within 30 days and a service with a gate never works without
   the person's token.
+- **Write-once copy of the journal.** `python -m papaia_connections.main
+  export-journal` copies the entries after the last copied one as a batch
+  (one JSON object per line) to an S3-compatible bucket with object lock
+  (retention COMPLIANCE, `CONNECTIONS_WORM_RETENTION_DAYS`, default 3650) and
+  to a directory (`CONNECTIONS_WORM_DIR`, files read-only, never replaced).
+  A batch is named after its first and last sequence number and the digest
+  of its last entry. Only a journal whose chain and marks hold is copied; a
+  bucket without object lock, or one that drops the retention, is refused.
+  The position per target is kept in the database and only moves forward.
+  `verify-export` reads every batch back and checks names, gap-free chain,
+  marks and that the database still holds the same entries. Run the export
+  periodically, for example as a job every few minutes.
 - **Brake and transparency.** A service asking for credentials of more distinct
   persons within an hour than `CONNECTIONS_USE_PERSONS_PER_HOUR` (500) is held
   until an administrator releases it; every person can list when which service
@@ -53,7 +65,9 @@ rights.
   container.
 
 The service runs as a core service of the platform. Development: `make lint
-test`.
+test`; against the development database `make test-live`, against SoftHSM2
+`make test-hsm`, against an S3 server with object lock `make test-s3` (both
+in containers).
 
 ## Third-party components
 

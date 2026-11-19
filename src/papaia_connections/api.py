@@ -11,6 +11,7 @@ Two kinds of callers, both with a token of the platform's identity provider:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -20,6 +21,8 @@ from fastapi.responses import JSONResponse, Response
 
 from papaia_connections.model import Account, Person, RegistryError, Target
 from papaia_connections.registry import Registry
+
+READY_TIMEOUT_S = 2.0
 
 STATUS = {
     "CONNECTIONS-UNAUTHENTICATED": 401,
@@ -133,6 +136,16 @@ def create_app(registry: Registry, verify: Verify) -> FastAPI:  # noqa: C901, PL
         return JSONResponse({"status": "ok"})
 
     app.add_api_route("/healthz", health, methods=["GET"])
+
+    async def ready() -> JSONResponse:
+        """Ready only when the storage answers; liveness above stays independent."""
+        try:
+            await asyncio.wait_for(registry.store.ping(), READY_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 - any failure means not ready
+            return JSONResponse({"status": "not ready"}, 503)
+        return JSONResponse({"status": "ready"})
+
+    app.add_api_route("/readyz", ready, methods=["GET"])
 
     async def described(accounts: list[Account]) -> list[dict[str, Any]]:
         return [_account(a, await registry.store.target(a.target_id)) for a in accounts]

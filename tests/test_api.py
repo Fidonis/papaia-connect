@@ -33,6 +33,7 @@ class Client:
             services=["assist", "flow"],
             four_eyes=four_eyes,
         )
+        self.registry = reg
         self.app = create_app(reg, CALLERS.get)
 
     def call(self, method: str, url: str, who: str | None, **kw: Any) -> httpx.Response:
@@ -219,3 +220,21 @@ def test_the_path_of_an_account_is_listed(tmp_path: Path) -> None:
     )
     [acc] = c.call("GET", "/api/v1/use/accounts?person=anna", "assist").json()["accounts"]
     assert acc["path"] == "/cal/anna/"
+
+
+def test_readiness_checks_the_store(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    r = c.call("GET", "/readyz", None)
+    assert r.status_code == 200 and r.json() == {"status": "ready"}
+
+
+def test_readiness_fails_when_the_store_does_not_answer(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+
+    async def down() -> None:
+        raise OSError("database down")
+
+    c.registry.store.ping = down  # type: ignore[method-assign]
+    r = c.call("GET", "/readyz", None)
+    assert r.status_code == 503 and r.json() == {"status": "not ready"}
+    assert c.call("GET", "/healthz", None).status_code == 200  # liveness stays up

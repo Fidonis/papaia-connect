@@ -14,12 +14,11 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
+import functools
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Concatenate
 
 from papaia_connections.crypto import MasterKeys, open_values, rewrap, seal_values
 from papaia_connections.model import (
@@ -35,11 +34,11 @@ from papaia_connections.model import (
     Person,
     RegistryError,
     Target,
+    chained,
 )
 from papaia_connections.sealing import SealingError, new_reference, seal
 from papaia_connections.store import Store
 
-GENESIS = "0" * 64
 SECRET_FIELDS = ("password", "token", "client_secret", "api_key")
 
 
@@ -51,6 +50,30 @@ class Handed:
     target: Target
     account: Account
     sealed: dict[str, str] = field(repr=False)
+
+
+def verify_chain(entries: Sequence[JournalEntry]) -> bool:
+    """True when every entry follows the one before it and its digest holds."""
+    last: JournalEntry | None = None
+    for entry in entries:
+        if entry != chained(last, entry.kind, entry.actor, entry.facts):
+            return False
+        last = entry
+    return True
+
+
+def _atomic[**P, R](
+    fn: Callable[Concatenate[Registry, P], Awaitable[R]],
+) -> Callable[Concatenate[Registry, P], Coroutine[Any, Any, R]]:
+    """The change and its journal entry commit together (one transaction)."""
+
+    async def wrapper(registry: Registry, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        async with registry.store.atomic():
+            return await fn(registry, *args, **kwargs)
+
+    functools.update_wrapper(wrapper, fn)
+
+    return wrapper
 
 
 def _valid_target(spec: dict[str, Any]) -> dict[str, Any]:
@@ -98,21 +121,14 @@ class Registry:
     # --- journal -----------------------------------------------------------
 
     async def _log(self, kind: str, actor: str, facts: dict[str, Any]) -> None:
-        entries = await self.store.journal()
-        prev = entries[-1].digest if entries else GENESIS
-        seq = len(entries) + 1
-        body = json.dumps(
-            {"seq": seq, "kind": kind, "actor": actor, "facts": facts, "prev": prev},
-            sort_keys=True,
-        )
-        digest = hashlib.sha256(body.encode()).hexdigest()
-        await self.store.append(JournalEntry(seq, kind, actor, facts, prev, digest))
+        await self.store.append(kind, actor, facts)
 
     async def journal(self) -> list[JournalEntry]:
         return await self.store.journal()
 
     # --- targets -----------------------------------------------------------
 
+    @_atomic
     async def propose_target(self, by: Person, spec: dict[str, Any]) -> Target:
         if not by.admin:
             raise RegistryError("CONNECTIONS-FORBIDDEN")
@@ -135,6 +151,7 @@ class Registry:
             raise RegistryError("CONNECTIONS-NOT-FOUND")
         return target
 
+    @_atomic
     async def approve_target(self, by: Person, target_id: str) -> Target:
         if not by.admin:
             raise RegistryError("CONNECTIONS-FORBIDDEN")
@@ -151,6 +168,7 @@ class Registry:
         await self._log("target.approved", by.subject, {"target": target.id})
         return target
 
+    @_atomic
     async def withdraw_target(self, by: Person, target_id: str) -> Target:
         """Withdrawing needs one administrator: it only takes rights away."""
         if not by.admin:
@@ -169,6 +187,7 @@ class Registry:
 
     # --- accounts ----------------------------------------------------------
 
+    @_atomic
     async def add_account(
         self,
         by: Person,
@@ -230,6 +249,7 @@ class Registry:
     async def accounts_of(self, person: Person) -> list[Account]:
         return [a for a in await self.store.accounts() if self._owns(person, a)]
 
+    @_atomic
     async def set_services(self, by: Person, account_id: str, services: Sequence[str]) -> Account:
         account = replace(
             await self._own_account(by, account_id), services=self._services(services)
@@ -242,6 +262,7 @@ class Registry:
         )
         return account
 
+    @_atomic
     async def delete_account(self, by: Person, account_id: str) -> None:
         account = await self._own_account(by, account_id)
         await self.store.delete_account(account.id)
@@ -275,6 +296,7 @@ class Registry:
                 out.append(account)
         return out
 
+    @_atomic
     async def use(
         self,
         service: str,
@@ -305,6 +327,7 @@ class Registry:
         )
         return Handed(reference, target, account, sealed)
 
+    @_atomic
     async def rotate_master(self) -> int:
         """Wrap every data key with the active master key; returns how many changed."""
         changed = 0

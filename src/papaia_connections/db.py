@@ -1,26 +1,58 @@
-"""The registry in PostgreSQL (migrations under `migrations/`)."""
+"""The registry in PostgreSQL (migrations under `migrations/`).
+
+Every change and its journal entry commit in one transaction; journal appends
+are serialised with a transaction-scoped advisory lock, so several replicas
+keep one gap-free chain. Sessions carry statement, lock and idle timeouts so a
+stuck lock fails a request instead of stalling the service.
+"""
 
 from __future__ import annotations
 
+import hashlib
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from importlib import resources
 from typing import Any
 
 import asyncpg
 
-from papaia_connections.model import Account, Envelope, JournalEntry, Target
+from papaia_connections.model import Account, Envelope, JournalEntry, Target, chained
 
 MIGRATIONS = "papaia_connections.migrations"
+# Keys of the advisory locks (arbitrary, fixed constants of this service).
+MIGRATE_LOCK = 0x7061_7061_6961_0001
+JOURNAL_LOCK = 0x7061_7061_6961_0002
+SESSION = {
+    "statement_timeout": "5000",
+    "lock_timeout": "2000",
+    "idle_in_transaction_session_timeout": "10000",
+}
+COMMAND_TIMEOUT_S = 10.0
+
+
+class MigrationError(RuntimeError):
+    """An applied migration was changed afterwards."""
 
 
 async def migrate(dsn: str) -> list[int]:
-    """Apply the migrations not yet applied, each in its own transaction."""
+    """Apply the migrations not yet applied, each in its own transaction.
+
+    Replicas starting together wait for each other on an advisory lock; an
+    applied migration whose file changed afterwards stops the start.
+    """
     con = await asyncpg.connect(dsn)
     try:
+        await con.execute("SELECT pg_advisory_lock($1)", MIGRATE_LOCK)
         await con.execute(
             "CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)"
         )
-        done = {r["version"] for r in await con.fetch("SELECT version FROM schema_migrations")}
+        await con.execute("ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text")
+        done = {
+            r["version"]: r["checksum"]
+            for r in await con.fetch("SELECT version, checksum FROM schema_migrations")
+        }
         applied = []
         files = sorted(
             (f for f in resources.files(MIGRATIONS).iterdir() if f.name.endswith(".sql")),
@@ -28,14 +60,30 @@ async def migrate(dsn: str) -> list[int]:
         )
         for f in files:
             version = int(f.name.split("_", 1)[0])
+            text = f.read_text()
+            checksum = hashlib.sha256(text.encode()).hexdigest()
             if version in done:
+                if done[version] is None:
+                    await con.execute(
+                        "UPDATE schema_migrations SET checksum = $2 WHERE version = $1",
+                        version,
+                        checksum,
+                    )
+                elif done[version] != checksum:
+                    raise MigrationError(f"migration {f.name} changed after it was applied")
                 continue
             async with con.transaction():
-                await con.execute(f.read_text())
-                await con.execute("INSERT INTO schema_migrations VALUES ($1)", version)
+                await con.execute(f"SET LOCAL lock_timeout = '{SESSION['lock_timeout']}'")
+                await con.execute(text)
+                await con.execute(
+                    "INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)",
+                    version,
+                    checksum,
+                )
             applied.append(version)
         return applied
     finally:
+        await con.execute("SELECT pg_advisory_unlock($1)", MIGRATE_LOCK)
         await con.close()
 
 
@@ -74,13 +122,41 @@ def _envelope(r: Any) -> Envelope:
 class DbStore:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self.pool = pool
+        self._tx: ContextVar[Any] = ContextVar("tx", default=None)
 
     @classmethod
-    async def connect(cls, dsn: str) -> DbStore:
-        return cls(await asyncpg.create_pool(dsn, min_size=1, max_size=5))
+    async def connect(cls, dsn: str, *, max_size: int = 10) -> DbStore:
+        pool = await asyncpg.create_pool(
+            dsn,
+            min_size=1,
+            max_size=max_size,
+            command_timeout=COMMAND_TIMEOUT_S,
+            server_settings=SESSION,
+        )
+        return cls(pool)
+
+    def _db(self) -> Any:
+        """The connection of the open transaction, else the pool."""
+        con = self._tx.get()
+        return self.pool if con is None else con
+
+    @asynccontextmanager
+    async def atomic(self) -> AsyncIterator[None]:
+        if self._tx.get() is not None:
+            yield
+            return
+        async with self.pool.acquire() as con, con.transaction():
+            token = self._tx.set(con)
+            try:
+                yield
+            finally:
+                self._tx.reset(token)
+
+    async def ping(self) -> None:
+        await self.pool.fetchval("SELECT 1")
 
     async def put_target(self, t: Target) -> None:
-        await self.pool.execute(
+        await self._db().execute(
             "INSERT INTO targets (id, protocol, host, port, max_class, groups, tls, state,"
             " proposed_by, approved_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
             " ON CONFLICT (id) DO UPDATE SET state = excluded.state,"
@@ -98,15 +174,15 @@ class DbStore:
         )
 
     async def target(self, target_id: str) -> Target | None:
-        r = await self.pool.fetchrow("SELECT * FROM targets WHERE id = $1", target_id)
+        r = await self._db().fetchrow("SELECT * FROM targets WHERE id = $1", target_id)
         return None if r is None else _target(r)
 
     async def targets(self) -> list[Target]:
-        return [_target(r) for r in await self.pool.fetch("SELECT * FROM targets ORDER BY host")]
+        return [_target(r) for r in await self._db().fetch("SELECT * FROM targets ORDER BY host")]
 
     async def put_account(self, a: Account, envelope: Envelope | None) -> None:
-        async with self.pool.acquire() as con, con.transaction():
-            await con.execute(
+        async with self.atomic():
+            await self._db().execute(
                 "INSERT INTO accounts (id, target_id, owner, label, username, services,"
                 " created_by, path) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)"
                 " ON CONFLICT (id) DO UPDATE SET services = excluded.services,"
@@ -121,32 +197,28 @@ class DbStore:
                 a.path,
             )
             if envelope is not None:
-                await self._put_envelope(con, envelope)
+                await self.put_envelope(envelope)
 
     async def account(self, account_id: str) -> Account | None:
-        r = await self.pool.fetchrow("SELECT * FROM accounts WHERE id = $1", account_id)
+        r = await self._db().fetchrow("SELECT * FROM accounts WHERE id = $1", account_id)
         return None if r is None else _account(r)
 
     async def accounts(self) -> list[Account]:
-        return [_account(r) for r in await self.pool.fetch("SELECT * FROM accounts ORDER BY label")]
+        rows = await self._db().fetch("SELECT * FROM accounts ORDER BY label")
+        return [_account(r) for r in rows]
 
     async def delete_account(self, account_id: str) -> None:
-        await self.pool.execute("DELETE FROM accounts WHERE id = $1", account_id)
+        await self._db().execute("DELETE FROM accounts WHERE id = $1", account_id)
 
     async def envelope(self, account_id: str) -> Envelope | None:
-        r = await self.pool.fetchrow("SELECT * FROM credentials WHERE account_id = $1", account_id)
+        r = await self._db().fetchrow("SELECT * FROM credentials WHERE account_id = $1", account_id)
         return None if r is None else _envelope(r)
 
     async def envelopes(self) -> list[Envelope]:
-        return [_envelope(r) for r in await self.pool.fetch("SELECT * FROM credentials")]
+        return [_envelope(r) for r in await self._db().fetch("SELECT * FROM credentials")]
 
-    async def put_envelope(self, envelope: Envelope) -> None:
-        async with self.pool.acquire() as con:
-            await self._put_envelope(con, envelope)
-
-    @staticmethod
-    async def _put_envelope(con: Any, e: Envelope) -> None:
-        await con.execute(
+    async def put_envelope(self, e: Envelope) -> None:
+        await self._db().execute(
             "INSERT INTO credentials (account_id, kid, token) VALUES ($1,$2,$3)"
             " ON CONFLICT (account_id) DO UPDATE SET kid = excluded.kid, token = excluded.token",
             e.account_id,
@@ -154,23 +226,29 @@ class DbStore:
             e.token,
         )
 
-    async def append(self, e: JournalEntry) -> None:
-        await self.pool.execute(
-            "INSERT INTO journal (seq, kind, actor, facts, prev, digest)"
-            " VALUES ($1,$2,$3,$4::jsonb,$5,$6)",
-            e.seq,
-            e.kind,
-            e.actor,
-            json.dumps(e.facts),
-            e.prev,
-            e.digest,
-        )
+    async def append(self, kind: str, actor: str, facts: dict[str, Any]) -> JournalEntry:
+        async with self.atomic():
+            db = self._db()
+            await db.execute("SELECT pg_advisory_xact_lock($1)", JOURNAL_LOCK)
+            r = await db.fetchrow("SELECT * FROM journal ORDER BY seq DESC LIMIT 1")
+            e = chained(None if r is None else _entry(r), kind, actor, facts)
+            await db.execute(
+                "INSERT INTO journal (seq, kind, actor, facts, prev, digest)"
+                " VALUES ($1,$2,$3,$4::jsonb,$5,$6)",
+                e.seq,
+                e.kind,
+                e.actor,
+                json.dumps(e.facts),
+                e.prev,
+                e.digest,
+            )
+            return e
 
     async def journal(self) -> list[JournalEntry]:
-        rows = await self.pool.fetch("SELECT * FROM journal ORDER BY seq")
-        return [
-            JournalEntry(
-                r["seq"], r["kind"], r["actor"], json.loads(r["facts"]), r["prev"], r["digest"]
-            )
-            for r in rows
-        ]
+        return [_entry(r) for r in await self._db().fetch("SELECT * FROM journal ORDER BY seq")]
+
+
+def _entry(r: Any) -> JournalEntry:
+    return JournalEntry(
+        r["seq"], r["kind"], r["actor"], json.loads(r["facts"]), r["prev"], r["digest"]
+    )

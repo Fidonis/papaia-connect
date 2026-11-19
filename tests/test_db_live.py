@@ -11,7 +11,7 @@ import pytest
 from papaia_connections.crypto import MasterKeys
 from papaia_connections.db import DbStore, migrate
 from papaia_connections.model import Person, RegistryError
-from papaia_connections.registry import Registry
+from papaia_connections.registry import Registry, verify_chain
 from papaia_connections.sealing import open_sealed, recipient_key
 
 pytestmark = pytest.mark.live
@@ -78,5 +78,44 @@ def test_the_database_refuses_an_approval_without_an_approver() -> None:
                 )
         finally:
             await con.close()
+
+    asyncio.run(run())
+
+
+def test_concurrent_writers_keep_one_chain_in_the_database(tmp_path: Path) -> None:
+    async def run() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        reg = Registry(store, MasterKeys.create(tmp_path / "k", kid="k1"), services=["assist"])
+        t = await reg.propose_target(
+            ADMIN,
+            {
+                "protocol": "imap",
+                "host": "chain.example.test",
+                "port": 993,
+                "max_class": "personal",
+                "groups": ["staff"],
+            },
+        )
+        await asyncio.gather(
+            *(
+                reg.add_account(ANNA, t.id, label=f"C{i}", username="a", secret={"password": "p"})
+                for i in range(40)
+            )
+        )
+        entries = await reg.journal()
+        assert [e.seq for e in entries] == list(range(1, len(entries) + 1))
+        assert verify_chain(entries)
+        for a in await reg.accounts_of(ANNA):
+            await reg.delete_account(ANNA, a.id)
+        await store.pool.close()
+
+    asyncio.run(run())
+
+
+def test_replicas_migrate_at_the_same_time() -> None:
+    async def run() -> None:
+        results = await asyncio.gather(migrate(DSN), migrate(DSN), migrate(DSN))
+        assert all(r == [] for r in results)  # all applied already, no error
 
     asyncio.run(run())

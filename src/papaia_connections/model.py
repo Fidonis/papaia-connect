@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -94,3 +96,17 @@ class JournalEntry:
     facts: dict[str, Any]
     prev: str
     digest: str
+
+
+GENESIS = "0" * 64
+
+
+def chained(
+    last: JournalEntry | None, kind: str, actor: str, facts: dict[str, Any]
+) -> JournalEntry:
+    """The entry that follows `last`: its digest covers the digest before it."""
+    seq, prev = (1, GENESIS) if last is None else (last.seq + 1, last.digest)
+    body = json.dumps(
+        {"seq": seq, "kind": kind, "actor": actor, "facts": facts, "prev": prev}, sort_keys=True
+    )
+    return JournalEntry(seq, kind, actor, facts, prev, hashlib.sha256(body.encode()).hexdigest())

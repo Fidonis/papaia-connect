@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from typing import Protocol
+from typing import Any, Protocol
 
-from papaia_connections.model import Account, Envelope, JournalEntry, Target
+from papaia_connections.model import Account, Envelope, JournalEntry, Target, chained
 
 
 class Store(Protocol):
@@ -29,9 +33,19 @@ class Store(Protocol):
 
     async def put_envelope(self, envelope: Envelope) -> None: ...
 
-    async def append(self, entry: JournalEntry) -> None: ...
+    def atomic(self) -> AbstractAsyncContextManager[None]:
+        """Everything inside commits together or not at all, journal included."""
+        ...
+
+    async def append(self, kind: str, actor: str, facts: dict[str, Any]) -> JournalEntry:
+        """Chain a new entry onto the last one; serialised across writers."""
+        ...
 
     async def journal(self) -> list[JournalEntry]: ...
+
+    async def ping(self) -> None:
+        """Raises when the storage does not answer."""
+        ...
 
 
 @dataclass
@@ -42,6 +56,29 @@ class MemoryStore:
     _accounts: dict[str, Account] = field(default_factory=dict)
     _envelopes: dict[str, Envelope] = field(default_factory=dict)
     _journal: list[JournalEntry] = field(default_factory=list)
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _inside: ContextVar[bool] = field(default_factory=lambda: ContextVar("inside", default=False))
+
+    @asynccontextmanager
+    async def atomic(self) -> AsyncIterator[None]:
+        if self._inside.get():
+            yield
+            return
+        async with self._lock:
+            state = (
+                dict(self._targets),
+                dict(self._accounts),
+                dict(self._envelopes),
+                list(self._journal),
+            )
+            token = self._inside.set(True)
+            try:
+                yield
+            except BaseException:
+                self._targets, self._accounts, self._envelopes, self._journal = state
+                raise
+            finally:
+                self._inside.reset(token)
 
     async def put_target(self, target: Target) -> None:
         self._targets[target.id] = target
@@ -76,8 +113,13 @@ class MemoryStore:
     async def put_envelope(self, envelope: Envelope) -> None:
         self._envelopes[envelope.account_id] = replace(envelope)
 
-    async def append(self, entry: JournalEntry) -> None:
+    async def append(self, kind: str, actor: str, facts: dict[str, Any]) -> JournalEntry:
+        entry = chained(self._journal[-1] if self._journal else None, kind, actor, facts)
         self._journal.append(entry)
+        return entry
 
     async def journal(self) -> list[JournalEntry]:
         return list(self._journal)
+
+    async def ping(self) -> None:
+        return None

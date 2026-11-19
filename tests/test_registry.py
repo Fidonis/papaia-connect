@@ -11,7 +11,7 @@ import pytest
 
 from papaia_connections.crypto import MasterKeys
 from papaia_connections.model import Person, RegistryError
-from papaia_connections.registry import Registry
+from papaia_connections.registry import Registry, verify_chain
 from papaia_connections.sealing import open_sealed, recipient_key
 from papaia_connections.store import MemoryStore
 
@@ -316,3 +316,40 @@ def test_a_calendar_account_names_the_path_of_its_collection(tmp_path: Path) -> 
                 )
             )
         assert exc.value.code == "CONNECTIONS-INVALID"
+
+
+def test_the_chain_of_the_journal_can_be_checked(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
+    entries = run(reg.journal())
+    assert verify_chain(entries)
+    forged = [*entries[:1], replace(entries[1], actor="mallory"), *entries[2:]]
+    assert not verify_chain(forged)
+
+
+def test_concurrent_changes_keep_one_gap_free_chain(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+
+    async def many() -> None:
+        await asyncio.gather(
+            *(
+                reg.add_account(ANNA, target, label=f"P{i}", username="a", secret={"password": "p"})
+                for i in range(30)
+            )
+        )
+
+    run(many())
+    entries = run(reg.journal())
+    assert [e.seq for e in entries] == list(range(1, len(entries) + 1))
+    assert verify_chain(entries)
+
+
+def test_a_failed_change_leaves_no_journal_entry(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    before = len(run(reg.journal()))
+    with pytest.raises(RegistryError):
+        run(reg.add_account(ANNA, target, label="", username="a", secret={"password": "p"}))
+    assert len(run(reg.journal())) == before

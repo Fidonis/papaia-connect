@@ -85,3 +85,16 @@ def test_critical_infrastructure_requires_client_certificates(tmp_path: Path) ->
                 "CONNECTIONS_TLS_KEY": str(key),
             }
         )
+
+
+def test_critical_infrastructure_offers_only_hybrid_post_quantum_groups(tmp_path: Path) -> None:
+    from papaia_connections.tls import openssl_conf_for  # noqa: PLC0415
+
+    strict = tmp_path / "kritis.cnf"
+    strict.write_text("Groups = SecP384r1MLKEM1024:X25519MLKEM768\n")
+    env = {"CONNECTIONS_PROFILE": "kritis", "CONNECTIONS_OPENSSL_KRITIS_CONF": str(strict)}
+    assert openssl_conf_for(env) == str(strict)
+    assert openssl_conf_for({**env, "OPENSSL_CONF": str(strict)}) is None  # already in force
+    assert openssl_conf_for({"CONNECTIONS_PROFILE": "standard"}) is None
+    with pytest.raises(RegistryError):
+        openssl_conf_for({**env, "CONNECTIONS_OPENSSL_KRITIS_CONF": str(tmp_path / "missing")})

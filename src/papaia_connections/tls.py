@@ -4,9 +4,11 @@ TLS 1.3 only. With `CONNECTIONS_TLS_CLIENT_CA` every caller needs a client
 certificate of that CA (mutual TLS); bearer tokens are checked on top. The
 profile `kritis` refuses plain HTTP and one-sided TLS.
 
-Hybrid post-quantum key exchange (X25519MLKEM768) is the default group of
-OpenSSL 3.5 and later; the image must ship such a build. Python 3.13 offers
-no call to set the groups, so this module cannot enforce them.
+Hybrid post-quantum key exchange needs OpenSSL 3.5 or later (the image ships
+3.5). Python 3.13 cannot set the groups, so the image sets them through
+OPENSSL_CONF: SecP384r1MLKEM1024 and X25519MLKEM768 first, classical groups
+after them; in the profile kritis the registry restarts itself with a
+configuration that offers only the hybrid groups.
 """
 
 from __future__ import annotations
@@ -48,3 +50,18 @@ def server_context(env: Mapping[str, str]) -> ssl.SSLContext | None:
         ctx.load_verify_locations(client_ca)
         ctx.verify_mode = ssl.CERT_REQUIRED
     return ctx
+
+
+KRITIS_CONF = "/app/openssl-connections-kritis.cnf"
+
+
+def openssl_conf_for(env: Mapping[str, str]) -> str | None:
+    """The OpenSSL configuration the process must be restarted with, or None."""
+    if env.get("CONNECTIONS_PROFILE") != "kritis":
+        return None
+    wanted = env.get("CONNECTIONS_OPENSSL_KRITIS_CONF", KRITIS_CONF)
+    if env.get("OPENSSL_CONF") == wanted:
+        return None
+    if not Path(wanted).is_file():
+        raise RegistryError("CONNECTIONS-TLS", "the OpenSSL configuration for kritis is missing")
+    return wanted

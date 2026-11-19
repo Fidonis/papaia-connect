@@ -1,0 +1,15 @@
+# TLS of the registry: hybrid post-quantum key exchange first (ML-KEM-1024
+# with P-384, then ML-KEM-768 with X25519), TLS 1.3 only. Classical groups
+# stay for clients without ML-KEM; the profile kritis drops them
+# (openssl-connections-kritis.cnf).
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+MinProtocol = TLSv1.3
+Groups = SecP384r1MLKEM1024:X25519MLKEM768:secp384r1:X25519

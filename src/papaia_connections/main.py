@@ -20,7 +20,7 @@ from papaia_connections.journal import FileSigner, OpenBaoSigner, Signer, verify
 from papaia_connections.model import RegistryError
 from papaia_connections.registry import Registry
 from papaia_connections.store import Store
-from papaia_connections.tls import server_context
+from papaia_connections.tls import openssl_conf_for, server_context
 
 # Requests in flight may finish after SIGTERM before the process ends.
 GRACE_S = 20
@@ -125,6 +125,15 @@ async def verify_command(env: Mapping[str, str]) -> int:
 def main() -> None:
     env = {**os.environ}
     env["CONNECTIONS_PROFILE"] = profile_of(env)
+    strict = openssl_conf_for(env)
+    if strict is not None:
+        # OpenSSL reads its configuration once at start; only hybrid
+        # post-quantum groups in the profile kritis.
+        os.execve(  # noqa: S606 - the same interpreter and module
+            sys.executable,
+            [sys.executable, "-m", "papaia_connections.main", *sys.argv[1:]],
+            {**os.environ, "OPENSSL_CONF": strict},
+        )
     # The journal lines go to the service log for a collector outside the host.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     dsn = env["CONNECTIONS_DB_URL"]

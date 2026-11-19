@@ -68,13 +68,7 @@ def _account(r: Any) -> Account:
 
 
 def _envelope(r: Any) -> Envelope:
-    return Envelope(
-        r["account_id"],
-        r["kid"],
-        bytes(r["wrapped_key"]),
-        bytes(r["nonce"]),
-        bytes(r["ciphertext"]),
-    )
+    return Envelope(r["account_id"], r["kid"], bytes(r["token"]))
 
 
 class DbStore:
@@ -140,11 +134,11 @@ class DbStore:
         await self.pool.execute("DELETE FROM accounts WHERE id = $1", account_id)
 
     async def envelope(self, account_id: str) -> Envelope | None:
-        r = await self.pool.fetchrow("SELECT * FROM envelopes WHERE account_id = $1", account_id)
+        r = await self.pool.fetchrow("SELECT * FROM credentials WHERE account_id = $1", account_id)
         return None if r is None else _envelope(r)
 
     async def envelopes(self) -> list[Envelope]:
-        return [_envelope(r) for r in await self.pool.fetch("SELECT * FROM envelopes")]
+        return [_envelope(r) for r in await self.pool.fetch("SELECT * FROM credentials")]
 
     async def put_envelope(self, envelope: Envelope) -> None:
         async with self.pool.acquire() as con:
@@ -153,15 +147,11 @@ class DbStore:
     @staticmethod
     async def _put_envelope(con: Any, e: Envelope) -> None:
         await con.execute(
-            "INSERT INTO envelopes (account_id, kid, wrapped_key, nonce, ciphertext)"
-            " VALUES ($1,$2,$3,$4,$5) ON CONFLICT (account_id) DO UPDATE SET kid = excluded.kid,"
-            " wrapped_key = excluded.wrapped_key, nonce = excluded.nonce,"
-            " ciphertext = excluded.ciphertext",
+            "INSERT INTO credentials (account_id, kid, token) VALUES ($1,$2,$3)"
+            " ON CONFLICT (account_id) DO UPDATE SET kid = excluded.kid, token = excluded.token",
             e.account_id,
             e.kid,
-            e.wrapped_key,
-            e.nonce,
-            e.ciphertext,
+            e.token,
         )
 
     async def append(self, e: JournalEntry) -> None:

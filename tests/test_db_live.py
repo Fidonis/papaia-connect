@@ -27,7 +27,12 @@ def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
         await migrate(DSN)
         assert await migrate(DSN) == []  # idempotent
         store = await DbStore.connect(DSN)
-        reg = Registry(store, MasterKeys.create(tmp_path / "k", kid="k1"), services=["assist"])
+        reg = Registry(
+            store,
+            MasterKeys.create(tmp_path / "k", kid="k1"),
+            services=["assist"],
+            four_eyes=True,
+        )
         t = await reg.propose_target(
             ADMIN,
             {
@@ -47,9 +52,7 @@ def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
         assert (
             open_sealed(handed.sealed, private, handed.reference, "assist")["password"] == "pw-db"
         )
-        raw = await store.pool.fetchval(
-            "SELECT ciphertext FROM envelopes WHERE account_id = $1", a.id
-        )
+        raw = await store.pool.fetchval("SELECT token FROM credentials WHERE account_id = $1", a.id)
         assert b"pw-db" not in bytes(raw)  # sealed at rest
         await reg.delete_account(ANNA, a.id)
         with pytest.raises(RegistryError):
@@ -62,7 +65,7 @@ def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
-def test_the_database_refuses_an_approval_without_a_second_person() -> None:
+def test_the_database_refuses_an_approval_without_an_approver() -> None:
     async def run() -> None:
         await migrate(DSN)
         con = await asyncpg.connect(DSN)
@@ -71,7 +74,7 @@ def test_the_database_refuses_an_approval_without_a_second_person() -> None:
                 await con.execute(
                     "INSERT INTO targets (id, protocol, host, port, max_class, groups, state,"
                     " proposed_by, approved_by) VALUES ('x1', 'imap', 'h', 993, 'internal',"
-                    " '{staff}', 'approved', 'dora', 'dora')"
+                    " '{staff}', 'approved', 'dora', '')"
                 )
         finally:
             await con.close()

@@ -1,6 +1,7 @@
 """Rules of the registry.
 
-- A target is proposed by an administrator and approved by another one.
+- A target is set up by an administrator. One administrator suffices by
+  default; with four eyes switched on, another one approves it.
 - A person adds an own account on an approved target of one of its groups,
   with no further approval. A team account belongs to a group the person is
   a member of; every member may let it be used.
@@ -79,8 +80,18 @@ def _valid_target(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 class Registry:
-    def __init__(self, store: Store, keys: MasterKeys, *, services: Iterable[str]) -> None:
+    def __init__(
+        self,
+        store: Store,
+        keys: MasterKeys,
+        *,
+        services: Iterable[str],
+        four_eyes: bool = False,
+    ) -> None:
         self.store, self.keys = store, keys
+        # A second administrator approves a target; off by default, as an
+        # installation often has only one.
+        self.four_eyes = four_eyes
         # The services of this installation that may ask for credentials.
         self.services = tuple(services)
 
@@ -114,7 +125,9 @@ class Registry:
             by.subject,
             {"target": target.id, "protocol": target.protocol, "host": target.host},
         )
-        return target
+        if self.four_eyes:
+            return target
+        return await self._approve(by, target)
 
     async def _target(self, target_id: str) -> Target:
         target = await self.store.target(target_id)
@@ -128,8 +141,11 @@ class Registry:
         target = await self._target(target_id)
         if target.state != "proposed":
             raise RegistryError("CONNECTIONS-STATE")
-        if target.proposed_by == by.subject:
+        if self.four_eyes and target.proposed_by == by.subject:
             raise RegistryError("CONNECTIONS-FOUR-EYES")
+        return await self._approve(by, target)
+
+    async def _approve(self, by: Person, target: Target) -> Target:
         target = replace(target, state="approved", approved_by=by.subject)
         await self.store.put_target(target)
         await self._log("target.approved", by.subject, {"target": target.id})

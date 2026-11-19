@@ -79,13 +79,11 @@ class Account:
 
 @dataclass(frozen=True)
 class Envelope:
-    """Credentials of one account, sealed with its data key (envelope encryption)."""
+    """Credentials of one account as a Fernet token; `kid` names the sealing master key."""
 
     account_id: str
     kid: str
-    wrapped_key: bytes = field(repr=False)
-    nonce: bytes = field(repr=False)
-    ciphertext: bytes = field(repr=False)
+    token: bytes = field(repr=False)
 
 
 @dataclass(frozen=True)

@@ -40,7 +40,12 @@ def main() -> None:
 
     async def serve() -> None:
         store = await DbStore.connect(dsn)
-        registry = Registry(store, keys, services=sorted(set(services.values())))
+        registry = Registry(
+            store,
+            keys,
+            services=sorted(set(services.values())),
+            four_eyes=env.get("CONNECTIONS_FOUR_EYES", "false").lower() == "true",
+        )
         config = uvicorn.Config(
             create_app(registry, verifier),
             host="0.0.0.0",  # noqa: S104 - inside its container network

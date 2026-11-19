@@ -26,11 +26,12 @@ CALLERS = {
 
 
 class Client:
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, *, four_eyes: bool = False) -> None:
         reg = Registry(
             MemoryStore(),
             MasterKeys.create(tmp_path / "k", kid="k1"),
             services=["assist", "flow"],
+            four_eyes=four_eyes,
         )
         self.app = create_app(reg, CALLERS.get)
 
@@ -55,9 +56,9 @@ IMAP = {
 
 
 def setup(c: Client) -> str:
-    t = c.call("POST", "/api/v1/targets", "dora", json=IMAP).json()["id"]
-    assert c.call("POST", f"/api/v1/targets/{t}/approve", "erik").status_code == 200
-    return str(t)
+    r = c.call("POST", "/api/v1/targets", "dora", json=IMAP)
+    assert r.status_code == 201 and r.json()["state"] == "approved"
+    return str(r.json()["id"])
 
 
 def test_everything_needs_a_sign_in(tmp_path: Path) -> None:
@@ -153,11 +154,13 @@ def test_the_person_limits_the_services(tmp_path: Path) -> None:
     assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-NOT-ALLOWED"
 
 
-def test_four_eyes_over_the_interface(tmp_path: Path) -> None:
-    c = Client(tmp_path)
+def test_four_eyes_over_the_interface_when_configured(tmp_path: Path) -> None:
+    c = Client(tmp_path, four_eyes=True)
     t = c.call("POST", "/api/v1/targets", "dora", json=IMAP).json()["id"]
     r = c.call("POST", f"/api/v1/targets/{t}/approve", "dora")
     assert r.status_code == 409 and r.json()["code"] == "CONNECTIONS-FOUR-EYES"
+    r = c.call("POST", f"/api/v1/targets/{t}/approve", "erik")
+    assert r.status_code == 200 and r.json()["state"] == "approved"
 
 
 def test_the_person_deletes_an_account(tmp_path: Path) -> None:

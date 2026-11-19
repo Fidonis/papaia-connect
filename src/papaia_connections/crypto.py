@@ -1,11 +1,12 @@
-"""Envelope encryption of credentials (after papaia Flow ADR 0051).
+"""Credentials at rest, sealed with Fernet of `cryptography`.
 
-Every account has its own data key (AES-256-GCM); its credentials are
-encrypted with it, bound to the account. The data key is stored wrapped by a
-master key, bound to account and key id. Master keys are files `<kid>.key` of
-32 bytes outside the database; several are valid at once, one is active. A
-master key is rotated online: every data key is wrapped again, then the old
-file can go.
+The master keys are Fernet keys in files `<kid>.key` outside the database;
+several are valid at once, one is active. `MultiFernet` seals with the
+active key, opens with any of them and re-seals with the active one
+(`rotate`), so a master key is replaced online: rotate every account, then
+retire the old file. The account id is sealed with the values and checked
+when they are opened, so credentials copied to another account do not open
+there.
 """
 
 from __future__ import annotations
@@ -16,15 +17,13 @@ import re
 import stat
 from pathlib import Path
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from papaia_connections.model import Envelope, RegistryError
 
-KEY_BYTES = 32
-NONCE_BYTES = 12
 KID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 ACTIVE = "active"
+SUFFIX = ".key"
 
 
 class MasterKeys:
@@ -59,71 +58,59 @@ class MasterKeys:
     def retire(self, kid: str) -> None:
         if kid == self.active:
             raise RegistryError("CONNECTIONS-KEYS", "the active key cannot be retired")
-        (self.directory / f"{kid}.key").unlink()
+        (self.directory / f"{kid}{SUFFIX}").unlink()
 
-    def key(self, kid: str) -> bytes:
+    def _fernet(self, kid: str) -> Fernet:
         if not KID.fullmatch(kid):
             raise RegistryError("CONNECTIONS-KEYS", "invalid key id")
-        path = self.directory / f"{kid}.key"
+        path = self.directory / f"{kid}{SUFFIX}"
         if not path.is_file():
             raise RegistryError("CONNECTIONS-KEYS", f"master key {kid} missing")
         if path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
             raise RegistryError("CONNECTIONS-KEYS", f"master key {kid} readable by others")
-        raw = path.read_bytes()
-        if len(raw) != KEY_BYTES:
-            raise RegistryError("CONNECTIONS-KEYS", f"master key {kid} has the wrong size")
-        return raw
+        try:
+            return Fernet(path.read_bytes().strip())
+        except ValueError:
+            raise RegistryError("CONNECTIONS-KEYS", f"master key {kid} is malformed") from None
+
+    def fernet(self) -> MultiFernet:
+        """The active key first, then every other key still on file."""
+        active = self.active
+        others = sorted(
+            p.name.removesuffix(SUFFIX)
+            for p in self.directory.glob(f"*{SUFFIX}")
+            if p.name != f"{active}{SUFFIX}"
+        )
+        return MultiFernet([self._fernet(kid) for kid in (active, *others)])
 
 
 def _write_key(directory: Path, kid: str) -> None:
     if not KID.fullmatch(kid):
         raise RegistryError("CONNECTIONS-KEYS", "invalid key id")
-    path = directory / f"{kid}.key"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = os.open(directory / f"{kid}{SUFFIX}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as f:
-        f.write(AESGCM.generate_key(bit_length=256))
-
-
-def _aad(*parts: str) -> bytes:
-    return b"papaia-connections/v1\x00" + b"\x00".join(p.encode() for p in parts)
+        f.write(Fernet.generate_key())
 
 
 def seal_values(keys: MasterKeys, account_id: str, values: dict[str, str]) -> Envelope:
-    data_key = AESGCM.generate_key(bit_length=256)
-    kid = keys.active
-    wrap_nonce, nonce = os.urandom(NONCE_BYTES), os.urandom(NONCE_BYTES)
-    wrapped = wrap_nonce + AESGCM(keys.key(kid)).encrypt(
-        wrap_nonce, data_key, _aad("wrap", account_id, kid)
-    )
-    plain = json.dumps(values, sort_keys=True).encode()
-    ciphertext = AESGCM(data_key).encrypt(nonce, plain, _aad("values", account_id))
-    return Envelope(account_id, kid, wrapped, nonce, ciphertext)
-
-
-def _data_key(keys: MasterKeys, env: Envelope) -> bytes:
-    nonce, body = env.wrapped_key[:NONCE_BYTES], env.wrapped_key[NONCE_BYTES:]
-    try:
-        return AESGCM(keys.key(env.kid)).decrypt(nonce, body, _aad("wrap", env.account_id, env.kid))
-    except InvalidTag:
-        raise RegistryError("CONNECTIONS-KEYS", "data key does not open") from None
+    plain = json.dumps({"account": account_id, "values": values}, sort_keys=True).encode()
+    return Envelope(account_id, keys.active, keys.fernet().encrypt(plain))
 
 
 def open_values(keys: MasterKeys, env: Envelope) -> dict[str, str]:
     try:
-        plain = AESGCM(_data_key(keys, env)).decrypt(
-            env.nonce, env.ciphertext, _aad("values", env.account_id)
-        )
-    except InvalidTag:
+        body = json.loads(keys.fernet().decrypt(env.token))
+    except InvalidToken:
         raise RegistryError("CONNECTIONS-KEYS", "credentials do not open") from None
-    values = json.loads(plain)
-    return {str(k): str(v) for k, v in values.items()}
+    if not isinstance(body, dict) or body.get("account") != env.account_id:
+        raise RegistryError("CONNECTIONS-KEYS", "credentials of another account")
+    return {str(k): str(v) for k, v in body["values"].items()}
 
 
 def rewrap(keys: MasterKeys, env: Envelope) -> Envelope:
-    """The same data key, wrapped by the active master key."""
-    data_key, kid = _data_key(keys, env), keys.active
-    wrap_nonce = os.urandom(NONCE_BYTES)
-    wrapped = wrap_nonce + AESGCM(keys.key(kid)).encrypt(
-        wrap_nonce, data_key, _aad("wrap", env.account_id, kid)
-    )
-    return Envelope(env.account_id, kid, wrapped, env.nonce, env.ciphertext)
+    """The same credentials, sealed with the active master key."""
+    try:
+        token = keys.fernet().rotate(env.token)
+    except InvalidToken:
+        raise RegistryError("CONNECTIONS-KEYS", "credentials do not open") from None
+    return Envelope(env.account_id, keys.active, token)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -22,9 +23,9 @@ SERVICES = ("assist", "flow", "studio", "data")
 IMAP = {"protocol": "imap", "host": "mail.example.test", "port": 993, "max_class": "personal"}
 
 
-def registry(tmp_path: Path) -> Registry:
+def registry(tmp_path: Path, *, four_eyes: bool = False) -> Registry:
     keys = MasterKeys.create(tmp_path / "keys", kid="k1")
-    return Registry(MemoryStore(), keys, services=SERVICES)
+    return Registry(MemoryStore(), keys, services=SERVICES, four_eyes=four_eyes)
 
 
 def run(coro: Any) -> Any:
@@ -33,12 +34,22 @@ def run(coro: Any) -> Any:
 
 def approved(reg: Registry, **over: Any) -> str:
     target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"], **over}))
-    run(reg.approve_target(ADMIN2, target.id))
+    assert target.state == "approved"
     return str(target.id)
 
 
-def test_a_target_needs_a_second_administrator(tmp_path: Path) -> None:
+def test_one_administrator_suffices_by_default(tmp_path: Path) -> None:
     reg = registry(tmp_path)
+    target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"]}))
+    assert (target.state, target.proposed_by, target.approved_by) == ("approved", "dora", "dora")
+    assert [e.kind for e in run(reg.journal())] == ["target.proposed", "target.approved"]
+    with pytest.raises(RegistryError) as again:
+        run(reg.approve_target(ADMIN2, target.id))
+    assert again.value.code == "CONNECTIONS-STATE"
+
+
+def test_with_four_eyes_a_target_needs_a_second_administrator(tmp_path: Path) -> None:
+    reg = registry(tmp_path, four_eyes=True)
     target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"]}))
     with pytest.raises(RegistryError) as own:
         run(reg.approve_target(ADMIN, target.id))
@@ -89,7 +100,7 @@ def test_a_person_adds_an_own_account_without_further_approval(tmp_path: Path) -
 
 
 def test_no_account_on_a_target_that_is_not_approved(tmp_path: Path) -> None:
-    reg = registry(tmp_path)
+    reg = registry(tmp_path, four_eyes=True)
     target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"]}))
     with pytest.raises(RegistryError) as exc:
         run(
@@ -239,11 +250,39 @@ def test_the_master_key_rotates_while_values_stay_readable(tmp_path: Path) -> No
 
 
 def test_the_journal_is_a_chain(tmp_path: Path) -> None:
-    reg = registry(tmp_path)
-    approved(reg)
+    reg = registry(tmp_path, four_eyes=True)
+    target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"]}))
+    run(reg.approve_target(ADMIN2, target.id))
     entries = run(reg.journal())
     assert [e.kind for e in entries] == ["target.proposed", "target.approved"]
     assert entries[1].prev == entries[0].digest
+
+
+def test_credentials_are_bound_to_their_account(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    a = run(reg.add_account(ANNA, target, label="A", username="a", secret={"password": "pw-a"}))
+    b = run(reg.add_account(ANNA, target, label="B", username="b", secret={"password": "pw-b"}))
+    store = reg.store
+    assert isinstance(store, MemoryStore)
+    # an envelope copied to another account does not open there
+    store._envelopes[b.id] = replace(store._envelopes[a.id], account_id=b.id)
+    _, public = recipient_key()
+    with pytest.raises(RegistryError) as exc:
+        run(reg.use("assist", "anna", b.id, public))
+    assert exc.value.code == "CONNECTIONS-KEYS"
+
+
+def test_a_retired_master_key_no_longer_opens_what_it_alone_sealed(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
+    reg.keys.add("k2", activate=True)
+    reg.keys.retire("k1")  # retired without rotating first
+    _, public = recipient_key()
+    with pytest.raises(RegistryError) as exc:
+        run(reg.use("assist", "anna", account.id, public))
+    assert exc.value.code == "CONNECTIONS-KEYS"
 
 
 def test_the_first_start_creates_a_master_key_once(tmp_path: Path) -> None:

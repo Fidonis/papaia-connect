@@ -16,7 +16,6 @@ from papaia_connections.registry import Registry
 from papaia_connections.store import MemoryStore
 
 ADMIN = Person("dora", frozenset({"connections-admin", "staff"}))
-ADMIN2 = Person("erik", frozenset({"connections-admin", "staff"}))
 ANNA = Person("anna", frozenset({"staff"}))
 
 
@@ -35,7 +34,6 @@ def test_a_service_lists_and_fetches_an_account(tmp_path: Path) -> None:
                 "groups": ["staff"],
             },
         )
-        await reg.approve_target(ADMIN2, t.id)
         a = await reg.add_account(
             ANNA, t.id, label="Post", username="anna", secret={"password": "pw-1"}
         )

@@ -24,6 +24,10 @@ rights.
   a key outside the database; triggers refuse UPDATE, DELETE and TRUNCATE;
   the service role may only read and append. `python -m
   papaia_connections.main verify-journal` checks chain and marks.
+- **Brake and transparency.** A service asking for credentials of more distinct
+  persons within an hour than `CONNECTIONS_USE_PERSONS_PER_HOUR` (500) is held
+  until an administrator releases it; every person can list when which service
+  used their accounts (`GET /api/v1/me/uses`).
 - **Profile `kritis`** (`CONNECTIONS_PROFILE=kritis`) for critical
   infrastructure: four eyes always, no target without TLS, a key service
   instead of key files, no automatically created keys, mutual TLS required.

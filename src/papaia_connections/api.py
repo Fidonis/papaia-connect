@@ -45,6 +45,7 @@ STATUS = {
     "CONNECTIONS-INVALID": 422,
     "CONNECTIONS-TOO-LARGE": 413,
     "CONNECTIONS-RATE": 429,
+    "CONNECTIONS-SERVICE-HELD": 423,
     "CONNECTIONS-KEYS": 503,
     "CONNECTIONS-TLS": 503,
 }
@@ -223,6 +224,21 @@ def create_app(  # noqa: C901, PLR0915
     @route("GET", "/api/v1/services")
     async def services(request: Request, caller: Caller) -> Response:
         return JSONResponse({"services": list(registry.services)})
+
+    @route("GET", "/api/v1/me/uses")
+    async def uses(request: Request, caller: Caller) -> Response:
+        return JSONResponse({"uses": await registry.uses_of(caller.as_person())})
+
+    @route("GET", "/api/v1/services/held")
+    async def held(request: Request, caller: Caller) -> Response:
+        if not caller.as_person().admin:
+            raise RegistryError("CONNECTIONS-FORBIDDEN")
+        return JSONResponse({"held": sorted(await registry.store.holds())})
+
+    @route("POST", "/api/v1/services/{service}/release", 204)
+    async def release(request: Request, caller: Caller) -> Response:
+        await registry.release_service(caller.as_person(), request.path_params["service"])
+        return Response(status_code=204)
 
     @route("GET", "/api/v1/targets")
     async def targets(request: Request, caller: Caller) -> Response:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from pathlib import Path
 
 import asyncpg
@@ -253,5 +254,37 @@ def test_the_database_holds_four_eyes_when_the_setting_says_so() -> None:
             await con.execute("DELETE FROM targets WHERE id = 'fe-1'")
         finally:
             await con.close()
+
+    asyncio.run(run())
+
+
+def test_holds_and_uses_in_the_database() -> None:
+    from papaia_connections.journal import FileSigner  # noqa: PLC0415
+
+    async def run() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        try:
+            await store.drop_hold("probe-service")
+            await store.put_hold("probe-service", "test")
+            await store.put_hold("probe-service", "again")  # stays one hold
+            assert "probe-service" in await store.holds()
+            await store.drop_hold("probe-service")
+            assert "probe-service" not in await store.holds()
+            who = f"probe-{uuid.uuid4().hex[:8]}"
+            signer = FileSigner.ephemeral()
+            await store.append(
+                "account.used",
+                "assist",
+                {"person": who, "account": "a1", "service": "assist"},
+                signer,
+            )
+            await store.append(
+                "account.used", "flow", {"person": who, "account": "a1", "service": "flow"}, signer
+            )
+            uses = await store.uses_of(who, 10)
+            assert [u.facts["service"] for u in uses] == ["flow", "assist"]
+        finally:
+            await store.pool.close()
 
     asyncio.run(run())

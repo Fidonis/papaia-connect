@@ -305,3 +305,42 @@ def test_a_service_is_slowed_down_beyond_its_rate(tmp_path: Path) -> None:
     codes = [c.call("POST", "/api/v1/use", "assist", json=body).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
     assert c.call("POST", "/api/v1/use", "flow", json=body).status_code != 429  # per service
+
+
+def test_a_person_lists_the_uses_of_their_accounts(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    t = setup(c)
+    acc = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={"target": t, "label": "P", "username": "a", "secret": {"password": "p"}},
+    ).json()["id"]
+    _, public = recipient_key()
+    body = {"person": "anna", "account": acc, "public_key": public, "client_nonce": "n"}
+    assert c.call("POST", "/api/v1/use", "assist", json=body).status_code == 200
+    uses = c.call("GET", "/api/v1/me/uses", "anna").json()["uses"]
+    assert [(u["service"], u["account"]) for u in uses] == [("assist", acc)]
+    assert c.call("GET", "/api/v1/me/uses", "ben").json()["uses"] == []
+    assert c.call("GET", "/api/v1/me/uses", "assist").status_code == 403
+
+
+def test_only_an_administrator_releases_a_held_service(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    c.registry.persons_per_hour = 1
+    t = setup(c)
+    _, public = recipient_key()
+    for who in ("anna", "ben"):
+        acc = c.call(
+            "POST",
+            "/api/v1/me/accounts",
+            who,
+            json={"target": t, "label": "P", "username": who, "secret": {"password": "p"}},
+        ).json()["id"]
+        body = {"person": who, "account": acc, "public_key": public, "client_nonce": "n"}
+        last = c.call("POST", "/api/v1/use", "assist", json=body)
+    assert last.status_code == 423 and last.json()["code"] == "CONNECTIONS-SERVICE-HELD"
+    assert c.call("GET", "/api/v1/services/held", "dora").json()["held"] == ["assist"]
+    assert c.call("POST", "/api/v1/services/assist/release", "anna").status_code == 403
+    assert c.call("POST", "/api/v1/services/assist/release", "dora").status_code == 204
+    assert c.call("GET", "/api/v1/services/held", "dora").json()["held"] == []

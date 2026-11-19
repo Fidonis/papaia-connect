@@ -60,6 +60,16 @@ class Store(Protocol):
 
     async def journal(self) -> list[JournalEntry]: ...
 
+    async def uses_of(self, person: str, limit: int) -> list[JournalEntry]:
+        """The latest `account.used` entries naming this person, newest first."""
+        ...
+
+    async def holds(self) -> set[str]: ...
+
+    async def put_hold(self, service: str, reason: str) -> None: ...
+
+    async def drop_hold(self, service: str) -> None: ...
+
     async def ping(self) -> None:
         """Raises when the storage does not answer."""
         ...
@@ -79,6 +89,7 @@ class MemoryStore:
     _envelopes: dict[str, Envelope] = field(default_factory=dict)
     _journal: list[JournalEntry] = field(default_factory=list)
     _persons: dict[str, frozenset[str]] = field(default_factory=dict)
+    _holds: dict[str, str] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _inside: ContextVar[bool] = field(default_factory=lambda: ContextVar("inside", default=False))
 
@@ -152,6 +163,21 @@ class MemoryStore:
 
     async def journal(self) -> list[JournalEntry]:
         return list(self._journal)
+
+    async def uses_of(self, person: str, limit: int) -> list[JournalEntry]:
+        found = [
+            e for e in self._journal if e.kind == "account.used" and e.facts.get("person") == person
+        ]
+        return found[::-1][:limit]
+
+    async def holds(self) -> set[str]:
+        return set(self._holds)
+
+    async def put_hold(self, service: str, reason: str) -> None:
+        self._holds[service] = reason
+
+    async def drop_hold(self, service: str) -> None:
+        self._holds.pop(service, None)
 
     async def ping(self) -> None:
         return None

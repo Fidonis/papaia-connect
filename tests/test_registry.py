@@ -400,3 +400,48 @@ def test_listings_ask_only_for_the_accounts_of_the_person(tmp_path: Path) -> Non
     assert len(run(reg.accounts_of(ANNA))) == 2  # noqa: PLR2004
     assert len(run(reg.usable("assist", "anna"))) == 2  # noqa: PLR2004
     assert run(reg.usable("assist", "ben")) == []
+
+
+def test_a_service_reaching_for_too_many_persons_is_held_until_released(tmp_path: Path) -> None:
+    keys = MasterKeys.create(tmp_path / "keys", kid="k1")
+    reg = Registry(MemoryStore(), keys, services=SERVICES, persons_per_hour=2)
+    target = approved(reg)
+    _, public = recipient_key()
+    ids = []
+    for name in ("anna", "ben", "carl"):
+        p = Person(name, frozenset({"staff"}))
+        run(reg.seen(p))
+        ids.append(
+            run(reg.add_account(p, target, label="P", username=name, secret={"password": "p"})).id
+        )
+    run(reg.use("assist", "anna", ids[0], public, "n-1"))
+    run(reg.use("assist", "anna", ids[0], public, "n-2"))  # same person again: no new count
+    run(reg.use("assist", "ben", ids[1], public, "n-3"))
+    with pytest.raises(RegistryError) as held:
+        run(reg.use("assist", "carl", ids[2], public, "n-4"))
+    assert held.value.code == "CONNECTIONS-SERVICE-HELD"
+    with pytest.raises(RegistryError):  # held for everyone now, also known persons
+        run(reg.use("assist", "anna", ids[0], public, "n-5"))
+    assert run(reg.use("flow", "anna", ids[0], public, "n-6")).reference  # other services go on
+    assert "service.held" in [e.kind for e in run(reg.journal())]
+    with pytest.raises(RegistryError):
+        run(reg.release_service(ANNA, "assist"))  # only an administrator
+    run(reg.release_service(ADMIN, "assist"))
+    assert run(reg.use("assist", "carl", ids[2], public, "n-7")).reference
+
+
+def test_a_person_sees_which_service_used_their_accounts(tmp_path: Path) -> None:
+    reg = registry(tmp_path)
+    target = approved(reg)
+    run(reg.seen(ANNA))
+    account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
+    _, public = recipient_key()
+    run(reg.use("assist", "anna", account.id, public, "n-1"))
+    run(reg.use("flow", "anna", account.id, public, "n-2"))
+    uses = run(reg.uses_of(ANNA))
+    assert [(u["service"], u["account"]) for u in uses] == [
+        ("flow", account.id),
+        ("assist", account.id),
+    ]
+    assert all(u["at"] for u in uses)
+    assert run(reg.uses_of(Person("ben", frozenset()))) == []

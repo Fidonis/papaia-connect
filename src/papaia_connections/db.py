@@ -326,6 +326,29 @@ class DbStore:
             )
             return e
 
+    async def uses_of(self, person: str, limit: int) -> list[JournalEntry]:
+        rows = await self._db().fetch(
+            "SELECT * FROM journal WHERE kind = 'account.used' AND facts->>'person' = $1"
+            " ORDER BY seq DESC LIMIT $2",
+            person,
+            limit,
+        )
+        return [_entry(r) for r in rows]
+
+    async def holds(self) -> set[str]:
+        return {r["service"] for r in await self._db().fetch("SELECT service FROM service_holds")}
+
+    async def put_hold(self, service: str, reason: str) -> None:
+        await self._db().execute(
+            "INSERT INTO service_holds (service, reason) VALUES ($1, $2)"
+            " ON CONFLICT (service) DO NOTHING",
+            service,
+            reason,
+        )
+
+    async def drop_hold(self, service: str) -> None:
+        await self._db().execute("DELETE FROM service_holds WHERE service = $1", service)
+
     async def journal(self) -> list[JournalEntry]:
         return [_entry(r) for r in await self._db().fetch("SELECT * FROM journal ORDER BY seq")]
 

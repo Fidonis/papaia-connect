@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -42,6 +43,7 @@ from papaia_connections.store import Store
 
 log = logging.getLogger("papaia_connections.journal")
 NONCE_MAX = 128
+HOUR_S = 3600.0
 PROFILES = ("standard", "kritis")
 SECRET_FIELDS = ("password", "token", "client_secret", "api_key")
 
@@ -111,11 +113,17 @@ class Registry:
         four_eyes: bool = False,
         profile: str = "standard",
         signer: Signer | None = None,
+        persons_per_hour: int = 0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if profile not in PROFILES:
             raise RegistryError("CONNECTIONS-INVALID", f"profile {profile}")
         self.store, self.keys, self.profile = store, keys, profile
         self.signer: Signer = signer or FileSigner.ephemeral()
+        # Brake against mass retrieval: a service asking for more distinct
+        # persons within an hour is held (0: off). Counted per process.
+        self.persons_per_hour, self.clock = persons_per_hour, clock
+        self._recent: dict[str, dict[str, float]] = {}
         # A second administrator approves a target; off by default, as an
         # installation often has only one. Critical infrastructure always
         # needs it and never sends credentials without TLS.
@@ -318,8 +326,56 @@ class Registry:
                 out.append(account)
         return out
 
+    async def _brake(self, service: str, person: str) -> None:
+        if service in await self.store.holds():
+            raise RegistryError("CONNECTIONS-SERVICE-HELD")
+        if not self.persons_per_hour:
+            return
+        now = self.clock()
+        seen = self._recent.setdefault(service, {})
+        for who in [w for w, at in seen.items() if at <= now - HOUR_S]:
+            del seen[who]
+        seen[person] = now
+        if len(seen) > self.persons_per_hour:
+            reason = f"more than {self.persons_per_hour} persons within an hour"
+            await self.store.put_hold(service, reason)
+            await self._log("service.held", "registry", {"service": service, "reason": reason})
+            log.warning("service %s held: %s", service, reason)
+            raise RegistryError("CONNECTIONS-SERVICE-HELD")
+
     @_atomic
+    async def release_service(self, by: Person, service: str) -> None:
+        """An administrator lets a held service fetch credentials again."""
+        if not by.admin:
+            raise RegistryError("CONNECTIONS-FORBIDDEN")
+        await self.store.drop_hold(service)
+        self._recent.pop(service, None)
+        await self._log("service.released", by.subject, {"service": service})
+
+    async def uses_of(self, person: Person, limit: int = 100) -> list[dict[str, str]]:
+        """When which service used which of the person's accounts, newest first."""
+        return [
+            {
+                "service": str(e.facts.get("service", "")),
+                "account": str(e.facts.get("account", "")),
+                "at": e.at,
+            }
+            for e in await self.store.uses_of(person.subject, limit)
+        ]
+
     async def use(
+        self, service: str, person: str, account_id: str, recipient: str, client_nonce: str
+    ) -> Handed:
+        """Credentials sealed for one call, unless the service is held.
+
+        The brake runs outside the transaction of the hand-over, so a hold it
+        sets stays when the call is refused.
+        """
+        await self._brake(service, person)
+        return await self._use(service, person, account_id, recipient, client_nonce)
+
+    @_atomic
+    async def _use(
         self, service: str, person: str, account_id: str, recipient: str, client_nonce: str
     ) -> Handed:
         """Credentials sealed for one call; a missing and a foreign account look alike."""

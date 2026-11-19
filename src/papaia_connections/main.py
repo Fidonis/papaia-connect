@@ -162,6 +162,7 @@ def main() -> None:
             four_eyes=env.get("CONNECTIONS_FOUR_EYES", "false").lower() == "true",
             profile=profile,
             signer=signer,
+            persons_per_hour=int(env.get("CONNECTIONS_USE_PERSONS_PER_HOUR", "500")),
         )
         config = uvicorn.Config(
             create_app(registry, verifier),

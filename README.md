@@ -16,9 +16,17 @@ rights.
   same port. A service gets them only sealed with hybrid post-quantum HPKE
   (ML-KEM-1024 with P-384, HKDF-SHA384, AES-256-GCM) to a key valid for one
   call, together with the destination, its nonce and a 60 s expiry.
+- **Limits.** Bodies up to 16 KiB, at most 8 secret fields of 4 KiB each;
+  each service has its own rate on the use endpoints (429 beyond it).
+- **TLS 1.3 only** on the own port, mutual TLS with `CONNECTIONS_TLS_CLIENT_CA`.
+  Hybrid post-quantum key exchange needs OpenSSL 3.5 or later in the image.
+- **Journal.** Hash chain with the time of each entry and an HMAC-SHA384 under
+  a key outside the database; triggers refuse UPDATE, DELETE and TRUNCATE;
+  the service role may only read and append. `python -m
+  papaia_connections.main verify-journal` checks chain and marks.
 - **Profile `kritis`** (`CONNECTIONS_PROFILE=kritis`) for critical
   infrastructure: four eyes always, no target without TLS, a key service
-  instead of key files, no automatically created keys.
+  instead of key files, no automatically created keys, mutual TLS required.
 - **Use per service.** The owner decides which services of the platform may
   use an account; by default all of them. Every hand-over is recorded without
   its value.

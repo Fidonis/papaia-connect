@@ -1,0 +1,50 @@
+"""TLS of the registry's own port.
+
+TLS 1.3 only. With `CONNECTIONS_TLS_CLIENT_CA` every caller needs a client
+certificate of that CA (mutual TLS); bearer tokens are checked on top. The
+profile `kritis` refuses plain HTTP and one-sided TLS.
+
+Hybrid post-quantum key exchange (X25519MLKEM768) is the default group of
+OpenSSL 3.5 and later; the image must ship such a build. Python 3.13 offers
+no call to set the groups, so this module cannot enforce them.
+"""
+
+from __future__ import annotations
+
+import ssl
+from collections.abc import Mapping
+from pathlib import Path
+
+from papaia_connections.model import RegistryError
+
+
+def _file(env: Mapping[str, str], name: str) -> str | None:
+    value = env.get(name, "")
+    if not value:
+        return None
+    if not Path(value).is_file():
+        raise RegistryError("CONNECTIONS-TLS", f"{name} is not a file")
+    return value
+
+
+def server_context(env: Mapping[str, str]) -> ssl.SSLContext | None:
+    """The server's TLS context, or None for plain HTTP inside a closed network."""
+    kritis = env.get("CONNECTIONS_PROFILE", "standard") == "kritis"
+    cert = _file(env, "CONNECTIONS_TLS_CERT")
+    key = _file(env, "CONNECTIONS_TLS_KEY")
+    client_ca = _file(env, "CONNECTIONS_TLS_CLIENT_CA")
+    if cert is None or key is None:
+        if kritis:
+            raise RegistryError("CONNECTIONS-TLS", "critical infrastructure needs TLS")
+        if cert or key or client_ca:
+            raise RegistryError("CONNECTIONS-TLS", "certificate and key belong together")
+        return None
+    if kritis and client_ca is None:
+        raise RegistryError("CONNECTIONS-TLS", "critical infrastructure needs client certificates")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(cert, key)
+    if client_ca is not None:
+        ctx.load_verify_locations(client_ca)
+        ctx.verify_mode = ssl.CERT_REQUIRED
+    return ctx

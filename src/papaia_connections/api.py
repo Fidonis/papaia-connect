@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -24,6 +26,13 @@ from papaia_connections.model import Account, Person, RegistryError, Target
 from papaia_connections.registry import Registry
 
 READY_TIMEOUT_S = 2.0
+# Requests are small; anything larger is refused before it is parsed.
+BODY_MAX = 16 * 1024
+SECRET_FIELDS_MAX = 8
+SECRET_KEY_MAX = 64
+SECRET_VALUE_MAX = 4096
+# Calls of one service to the use endpoints: burst and refill per second.
+USE_RATE = (100, 50.0)
 
 STATUS = {
     "CONNECTIONS-UNAUTHENTICATED": 401,
@@ -34,7 +43,10 @@ STATUS = {
     "CONNECTIONS-STATE": 409,
     "CONNECTIONS-TARGET-NOT-APPROVED": 409,
     "CONNECTIONS-INVALID": 422,
+    "CONNECTIONS-TOO-LARGE": 413,
+    "CONNECTIONS-RATE": 429,
     "CONNECTIONS-KEYS": 503,
+    "CONNECTIONS-TLS": 503,
 }
 
 
@@ -107,9 +119,37 @@ def _error(code: str) -> JSONResponse:
     return JSONResponse({"code": code}, STATUS.get(code, 400))
 
 
+class Bucket:
+    """Token bucket per key: `burst` calls at once, `rate` new calls per second."""
+
+    def __init__(
+        self, burst: int, rate: float, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self.burst, self.rate, self.clock = burst, rate, clock
+        self._state: dict[str, tuple[float, float]] = {}
+
+    def take(self, key: str) -> bool:
+        now = self.clock()
+        tokens, last = self._state.get(key, (float(self.burst), now))
+        tokens = min(float(self.burst), tokens + (now - last) * self.rate)
+        if tokens < 1:
+            self._state[key] = (tokens, now)
+            return False
+        self._state[key] = (tokens - 1, now)
+        return True
+
+
 async def _json(request: Request) -> dict[str, Any]:
+    declared = request.headers.get("Content-Length", "")
+    if declared.isdigit() and int(declared) > BODY_MAX:
+        raise RegistryError("CONNECTIONS-TOO-LARGE")
+    raw = b""
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > BODY_MAX:
+            raise RegistryError("CONNECTIONS-TOO-LARGE")
     try:
-        body = await request.json()
+        body = json.loads(raw)
     except ValueError:
         raise RegistryError("CONNECTIONS-INVALID", "body is not JSON") from None
     if not isinstance(body, dict):
@@ -117,7 +157,27 @@ async def _json(request: Request) -> dict[str, Any]:
     return body
 
 
-def create_app(registry: Registry, verify: Verify) -> FastAPI:  # noqa: C901, PLR0915
+def _secret(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict) or not 0 < len(value) <= SECRET_FIELDS_MAX:
+        raise RegistryError("CONNECTIONS-INVALID", "secret")
+    out = {str(k): str(v) for k, v in value.items()}
+    if any(len(k) > SECRET_KEY_MAX or len(v) > SECRET_VALUE_MAX for k, v in out.items()):
+        raise RegistryError("CONNECTIONS-INVALID", "secret too large")
+    return out
+
+
+def create_app(  # noqa: C901, PLR0915
+    registry: Registry, verify: Verify, *, use_rate: tuple[int, float] = USE_RATE
+) -> FastAPI:
+    bucket = Bucket(*use_rate)
+
+    def limited(caller: Caller) -> str:
+        """The service calling a use endpoint, within its rate."""
+        service = caller.as_service()
+        if not bucket.take(service):
+            raise RegistryError("CONNECTIONS-RATE")
+        return service
+
     app = FastAPI(title="papaia-connections", openapi_url=None, docs_url=None, redoc_url=None)
 
     def route(method: str, path: str, status: int = 200) -> Callable[[Handler], Handler]:
@@ -193,18 +253,16 @@ def create_app(registry: Registry, verify: Verify) -> FastAPI:  # noqa: C901, PL
     async def add(request: Request, caller: Caller) -> Response:
         person = caller.as_person()
         body = await _json(request)
-        secret = body.get("secret")
+        secret = _secret(body.get("secret"))
         services = body.get("services")
-        if not isinstance(secret, dict) or (
-            services is not None and not isinstance(services, list)
-        ):
-            raise RegistryError("CONNECTIONS-INVALID", "secret or services")
+        if services is not None and not isinstance(services, list):
+            raise RegistryError("CONNECTIONS-INVALID", "services")
         account = await registry.add_account(
             person,
             str(body.get("target", "")),
             label=str(body.get("label", "")),
             username=str(body.get("username", "")),
-            secret={str(k): str(v) for k, v in secret.items()},
+            secret=secret,
             team=str(body["team"]) if body.get("team") else None,
             services=[str(s) for s in services] if services is not None else None,
             path=str(body.get("path", "")),
@@ -231,7 +289,7 @@ def create_app(registry: Registry, verify: Verify) -> FastAPI:  # noqa: C901, PL
 
     @route("POST", "/api/v1/use/accounts")
     async def usable(request: Request, caller: Caller) -> Response:
-        service = caller.as_service()
+        service = limited(caller)
         body = await _json(request)
         person, protocol = body.get("person"), body.get("protocol")
         if not isinstance(person, str) or not person:
@@ -243,7 +301,7 @@ def create_app(registry: Registry, verify: Verify) -> FastAPI:  # noqa: C901, PL
 
     @route("POST", "/api/v1/use")
     async def use(request: Request, caller: Caller) -> Response:
-        service = caller.as_service()
+        service = limited(caller)
         body = await _json(request)
         handed = await registry.use(
             service,

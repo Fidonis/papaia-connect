@@ -20,6 +20,7 @@ from papaia_connections.journal import FileSigner, OpenBaoSigner, Signer, verify
 from papaia_connections.model import RegistryError
 from papaia_connections.registry import Registry
 from papaia_connections.store import Store
+from papaia_connections.tls import server_context
 
 # Requests in flight may finish after SIGTERM before the process ends.
 GRACE_S = 20
@@ -119,6 +120,7 @@ def main() -> None:
     asyncio.run(migrate(env.get("CONNECTIONS_MIGRATE_DB_URL", dsn)))
     services = _pairs(env.get("CONNECTIONS_SERVICE_CLIENTS", ""))
     profile = env.get("CONNECTIONS_PROFILE", "standard")
+    tls = server_context(env)
 
     async def serve() -> None:
         http = httpx.AsyncClient()
@@ -147,6 +149,10 @@ def main() -> None:
             log_level="info",
             timeout_graceful_shutdown=GRACE_S,
         )
+        config.load()
+        # uvicorn's own TLS settings cannot demand TLS 1.3; the server uses
+        # the context of the loaded configuration, so it is replaced here.
+        config.ssl = tls
         await uvicorn.Server(config).serve()
 
     asyncio.run(serve())

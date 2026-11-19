@@ -26,7 +26,13 @@ CALLERS = {
 
 
 class Client:
-    def __init__(self, tmp_path: Path, *, four_eyes: bool = False) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        four_eyes: bool = False,
+        use_rate: tuple[int, float] = (100, 50.0),
+    ) -> None:
         reg = Registry(
             MemoryStore(),
             MasterKeys.create(tmp_path / "k", kid="k1"),
@@ -34,10 +40,11 @@ class Client:
             four_eyes=four_eyes,
         )
         self.registry = reg
-        self.app = create_app(reg, CALLERS.get)
+        self.app = create_app(reg, CALLERS.get, use_rate=use_rate)
 
     def call(self, method: str, url: str, who: str | None, **kw: Any) -> httpx.Response:
         headers = {"Authorization": f"Bearer t-{who}"} if who else {}
+        headers |= kw.pop("headers", {})
 
         async def go() -> httpx.Response:
             transport = httpx.ASGITransport(app=self.app)
@@ -258,3 +265,43 @@ def test_readiness_fails_when_the_store_does_not_answer(tmp_path: Path) -> None:
     r = c.call("GET", "/readyz", None)
     assert r.status_code == 503 and r.json() == {"status": "not ready"}
     assert c.call("GET", "/healthz", None).status_code == 200  # liveness stays up
+
+
+def test_an_oversized_request_is_refused(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    r = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        content=b"{" + b" " * 20000 + b"}",
+        headers={"Content-Type": "application/json"},
+    )
+    assert r.status_code == 413
+
+
+def test_an_oversized_secret_is_refused(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    t = setup(c)
+    r = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={"target": t, "label": "P", "username": "a", "secret": {"password": "x" * 5000}},
+    )
+    assert r.status_code == 422
+
+
+def test_a_service_is_slowed_down_beyond_its_rate(tmp_path: Path) -> None:
+    c = Client(tmp_path, use_rate=(2, 0.0001))  # two calls, then next to no refill
+    t = setup(c)
+    acc = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={"target": t, "label": "P", "username": "a", "secret": {"password": "p"}},
+    ).json()["id"]
+    _, public = recipient_key()
+    body = {"person": "anna", "account": acc, "public_key": public, "client_nonce": "n"}
+    codes = [c.call("POST", "/api/v1/use", "assist", json=body).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]
+    assert c.call("POST", "/api/v1/use", "flow", json=body).status_code != 429  # per service

@@ -36,9 +36,10 @@ from papaia_connections.model import (
     Target,
     chained,
 )
-from papaia_connections.sealing import SealingError, new_reference, seal
+from papaia_connections.sealing import SealingError, claims_for, new_reference, seal
 from papaia_connections.store import Store
 
+NONCE_MAX = 128
 SECRET_FIELDS = ("password", "token", "client_secret", "api_key")
 
 
@@ -270,24 +271,28 @@ class Registry:
 
     # --- use by services ---------------------------------------------------
 
-    def _may_use(self, service: str, person: str, groups: Iterable[str], account: Account) -> bool:
+    async def seen(self, person: Person) -> None:
+        """Remember the memberships of a person from its last verified token.
+
+        A service never names the groups of a person; team accounts are
+        matched against what the person's own token said.
+        """
+        if await self.store.person_groups(person.subject) != person.groups:
+            await self.store.put_person(person.subject, person.groups)
+
+    async def _may_use(self, service: str, person: str, account: Account) -> bool:
         if service not in self.services or service not in account.services:
             return False
-        return self._owns(Person(person, frozenset(groups)), account)
+        groups = await self.store.person_groups(person) or frozenset()
+        return self._owns(Person(person, groups), account)
 
     async def usable(
-        self,
-        service: str,
-        person: str,
-        *,
-        protocol: str | None = None,
-        groups: Iterable[str] = (),
+        self, service: str, person: str, *, protocol: str | None = None
     ) -> list[Account]:
         """The accounts a person lets this service use, on approved targets."""
-        groups = tuple(groups)
         out = []
         for account in await self.store.accounts():
-            if not self._may_use(service, person, groups, account):
+            if not await self._may_use(service, person, account):
                 continue
             target = await self.store.target(account.target_id)
             if target is None or target.state != "approved":
@@ -298,28 +303,37 @@ class Registry:
 
     @_atomic
     async def use(
-        self,
-        service: str,
-        person: str,
-        account_id: str,
-        recipient: str,
-        *,
-        groups: Iterable[str] = (),
+        self, service: str, person: str, account_id: str, recipient: str, client_nonce: str
     ) -> Handed:
+        """Credentials sealed for one call; a missing and a foreign account look alike."""
+        if not client_nonce or len(client_nonce) > NONCE_MAX:
+            raise RegistryError("CONNECTIONS-INVALID", "client nonce")
         account = await self.store.account(account_id)
-        if account is None:
-            raise RegistryError("CONNECTIONS-NOT-FOUND")
-        if not self._may_use(service, person, tuple(groups), account):
+        if account is None or not await self._may_use(service, person, account):
             raise RegistryError("CONNECTIONS-NOT-ALLOWED")
         target = await self._target(account.target_id)
         if target.state != "approved":
             raise RegistryError("CONNECTIONS-TARGET-NOT-APPROVED")
         envelope = await self.store.envelope(account.id)
         if envelope is None:
-            raise RegistryError("CONNECTIONS-NOT-FOUND")
+            raise RegistryError("CONNECTIONS-NOT-ALLOWED")
         reference = new_reference()
+        claims = claims_for(
+            account=account.id,
+            person=person,
+            service=service,
+            client_nonce=client_nonce,
+            target={
+                "protocol": target.protocol,
+                "host": target.host,
+                "port": target.port,
+                "tls": target.tls,
+                "path": account.path,
+            },
+            values=open_values(self.keys, envelope),
+        )
         try:
-            sealed = seal(open_values(self.keys, envelope), recipient, reference, service)
+            sealed = seal(claims, recipient, reference, service)
         except SealingError:
             raise RegistryError("CONNECTIONS-INVALID", "recipient key") from None
         await self._log(

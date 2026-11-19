@@ -33,6 +33,10 @@ class Store(Protocol):
 
     async def put_envelope(self, envelope: Envelope) -> None: ...
 
+    async def put_person(self, subject: str, groups: frozenset[str]) -> None: ...
+
+    async def person_groups(self, subject: str) -> frozenset[str] | None: ...
+
     def atomic(self) -> AbstractAsyncContextManager[None]:
         """Everything inside commits together or not at all, journal included."""
         ...
@@ -56,6 +60,7 @@ class MemoryStore:
     _accounts: dict[str, Account] = field(default_factory=dict)
     _envelopes: dict[str, Envelope] = field(default_factory=dict)
     _journal: list[JournalEntry] = field(default_factory=list)
+    _persons: dict[str, frozenset[str]] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _inside: ContextVar[bool] = field(default_factory=lambda: ContextVar("inside", default=False))
 
@@ -123,3 +128,9 @@ class MemoryStore:
 
     async def ping(self) -> None:
         return None
+
+    async def put_person(self, subject: str, groups: frozenset[str]) -> None:
+        self._persons[subject] = frozenset(groups)
+
+    async def person_groups(self, subject: str) -> frozenset[str] | None:
+        return self._persons.get(subject)

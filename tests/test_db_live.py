@@ -48,15 +48,24 @@ def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
             ANNA, t.id, label="Post", username="anna", secret={"password": "pw-db"}
         )
         private, public = recipient_key()
-        handed = await reg.use("assist", "anna", a.id, public)
+        handed = await reg.use("assist", "anna", a.id, public, "n-db")
         assert (
-            open_sealed(handed.sealed, private, handed.reference, "assist")["password"] == "pw-db"
+            open_sealed(
+                handed.sealed,
+                private,
+                reference=handed.reference,
+                service="assist",
+                account=a.id,
+                person="anna",
+                client_nonce="n-db",
+            )["values"]["password"]
+            == "pw-db"
         )
         raw = await store.pool.fetchval("SELECT token FROM credentials WHERE account_id = $1", a.id)
         assert b"pw-db" not in bytes(raw)  # sealed at rest
         await reg.delete_account(ANNA, a.id)
         with pytest.raises(RegistryError):
-            await reg.use("assist", "anna", a.id, public)
+            await reg.use("assist", "anna", a.id, public, "n-db")
         before = len(await reg.journal())
         await store.pool.execute("DELETE FROM journal")  # refused by the rule
         assert len(await reg.journal()) == before

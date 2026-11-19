@@ -68,7 +68,7 @@ def test_everything_needs_a_sign_in(tmp_path: Path) -> None:
         ("GET", "/api/v1/targets"),
         ("GET", "/api/v1/me/accounts"),
         ("POST", "/api/v1/use"),
-        ("GET", "/api/v1/use/accounts?person=anna"),
+        ("POST", "/api/v1/use/accounts"),
     ]:
         r = c.call(method, url, None)
         assert r.status_code == 401 and r.json()["code"] == "CONNECTIONS-UNAUTHENTICATED"
@@ -100,7 +100,9 @@ def test_a_service_uses_the_account_for_its_person(tmp_path: Path) -> None:
         "anna",
         json={"target": t, "label": "Post", "username": "anna", "secret": {"password": "pw-1"}},
     ).json()["id"]
-    usable = c.call("GET", "/api/v1/use/accounts?person=anna&protocol=imap", "assist").json()
+    usable = c.call(
+        "POST", "/api/v1/use/accounts", "assist", json={"person": "anna", "protocol": "imap"}
+    ).json()
     assert [a["id"] for a in usable["accounts"]] == [acc]
     assert usable["accounts"][0]["target"]["host"] == "mail.example.test"
     private, public = recipient_key()
@@ -108,11 +110,21 @@ def test_a_service_uses_the_account_for_its_person(tmp_path: Path) -> None:
         "POST",
         "/api/v1/use",
         "assist",
-        json={"person": "anna", "account": acc, "public_key": public},
+        json={"person": "anna", "account": acc, "public_key": public, "client_nonce": "n-1"},
     )
     assert r.status_code == 200 and "pw-1" not in r.text
     body = r.json()
-    assert open_sealed(body["sealed"], private, body["reference"], "assist")["password"] == "pw-1"
+    claims = open_sealed(
+        body["sealed"],
+        private,
+        reference=body["reference"],
+        service="assist",
+        account=acc,
+        person="anna",
+        client_nonce="n-1",
+    )
+    assert claims["values"]["password"] == "pw-1"
+    assert claims["target"]["host"] == "mail.example.test"
 
 
 def test_a_person_token_cannot_fetch_credentials(tmp_path: Path) -> None:
@@ -126,7 +138,10 @@ def test_a_person_token_cannot_fetch_credentials(tmp_path: Path) -> None:
     ).json()["id"]
     _, public = recipient_key()
     r = c.call(
-        "POST", "/api/v1/use", "anna", json={"person": "anna", "account": acc, "public_key": public}
+        "POST",
+        "/api/v1/use",
+        "anna",
+        json={"person": "anna", "account": acc, "public_key": public, "client_nonce": "n"},
     )
     assert r.status_code == 403
 
@@ -150,7 +165,10 @@ def test_the_person_limits_the_services(tmp_path: Path) -> None:
     assert r.status_code == 200
     _, public = recipient_key()
     r = c.call(
-        "POST", "/api/v1/use", "flow", json={"person": "anna", "account": acc, "public_key": public}
+        "POST",
+        "/api/v1/use",
+        "flow",
+        json={"person": "anna", "account": acc, "public_key": public, "client_nonce": "n"},
     )
     assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-NOT-ALLOWED"
 
@@ -218,7 +236,9 @@ def test_the_path_of_an_account_is_listed(tmp_path: Path) -> None:
             "secret": {"password": "pw-1"},
         },
     )
-    [acc] = c.call("GET", "/api/v1/use/accounts?person=anna", "assist").json()["accounts"]
+    [acc] = c.call("POST", "/api/v1/use/accounts", "assist", json={"person": "anna"}).json()[
+        "accounts"
+    ]
     assert acc["path"] == "/cal/anna/"
 
 

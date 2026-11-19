@@ -131,6 +131,8 @@ def create_app(registry: Registry, verify: Verify) -> FastAPI:  # noqa: C901, PL
                 if caller is None:
                     return _error("CONNECTIONS-UNAUTHENTICATED")
                 try:
+                    if caller.kind == "person":
+                        await registry.seen(caller.as_person())
                     return await fn(request, caller)
                 except RegistryError as exc:
                     return _error(exc.code)
@@ -227,31 +229,31 @@ def create_app(registry: Registry, verify: Verify) -> FastAPI:  # noqa: C901, PL
         await registry.delete_account(caller.as_person(), request.path_params["account_id"])
         return Response(status_code=204)
 
-    @route("GET", "/api/v1/use/accounts")
+    @route("POST", "/api/v1/use/accounts")
     async def usable(request: Request, caller: Caller) -> Response:
         service = caller.as_service()
-        q = request.query_params
-        if not q.get("person"):
+        body = await _json(request)
+        person, protocol = body.get("person"), body.get("protocol")
+        if not isinstance(person, str) or not person:
             raise RegistryError("CONNECTIONS-INVALID", "person")
-        accounts = await registry.usable(
-            service, q["person"], protocol=q.get("protocol"), groups=q.getlist("group")
-        )
+        if protocol is not None and not isinstance(protocol, str):
+            raise RegistryError("CONNECTIONS-INVALID", "protocol")
+        accounts = await registry.usable(service, person, protocol=protocol)
         return JSONResponse({"accounts": await described(accounts)})
 
     @route("POST", "/api/v1/use")
     async def use(request: Request, caller: Caller) -> Response:
         service = caller.as_service()
         body = await _json(request)
-        groups = body.get("groups", [])
-        if not isinstance(groups, list):
-            raise RegistryError("CONNECTIONS-INVALID", "groups")
         handed = await registry.use(
             service,
             str(body.get("person", "")),
             str(body.get("account", "")),
             str(body.get("public_key", "")),
-            groups=[str(g) for g in groups],
+            str(body.get("client_nonce", "")),
         )
+        # Only the sealed claims count for the destination; the clear part is
+        # for display and logs.
         return JSONResponse(
             {
                 "reference": handed.reference,

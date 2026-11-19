@@ -155,6 +155,18 @@ class DbStore:
     async def ping(self) -> None:
         await self.pool.fetchval("SELECT 1")
 
+    async def put_person(self, subject: str, groups: frozenset[str]) -> None:
+        await self._db().execute(
+            "INSERT INTO persons (subject, groups, seen_at) VALUES ($1, $2, now())"
+            " ON CONFLICT (subject) DO UPDATE SET groups = excluded.groups, seen_at = now()",
+            subject,
+            sorted(groups),
+        )
+
+    async def person_groups(self, subject: str) -> frozenset[str] | None:
+        r = await self._db().fetchval("SELECT groups FROM persons WHERE subject = $1", subject)
+        return None if r is None else frozenset(r)
+
     async def put_target(self, t: Target) -> None:
         await self._db().execute(
             "INSERT INTO targets (id, protocol, host, port, max_class, groups, tls, state,"

@@ -32,6 +32,18 @@ def run(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
+def opened(handed: Any, private: Any, person: str = "anna", service: str = "assist") -> Any:
+    return open_sealed(
+        handed.sealed,
+        private,
+        reference=handed.reference,
+        service=service,
+        account=handed.account.id,
+        person=person,
+        client_nonce="n-1",
+    )
+
+
 def approved(reg: Registry, **over: Any) -> str:
     target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"], **over}))
     assert target.state == "approved"
@@ -124,15 +136,16 @@ def test_a_service_gets_the_credentials_sealed_for_one_call(tmp_path: Path) -> N
         reg.add_account(ANNA, target, label="Post", username="anna", secret={"password": "pw-1"})
     )
     private, public = recipient_key()
-    handed = run(reg.use("assist", "anna", account.id, public))
+    handed = run(reg.use("assist", "anna", account.id, public, "n-1"))
     assert "pw-1" not in repr(handed)
-    values = open_sealed(handed.sealed, private, handed.reference, "assist")
-    assert values == {"password": "pw-1", "username": "anna"}
+    claims = opened(handed, private)
+    assert claims["values"] == {"password": "pw-1", "username": "anna"}
+    assert claims["target"]["host"] == "mail.example.test"
     assert handed.target.host == "mail.example.test"
     # another key cannot open it
     other, _ = recipient_key()
     with pytest.raises(ValueError):
-        open_sealed(handed.sealed, other, handed.reference, "assist")
+        opened(handed, other)
     [entry] = [e for e in run(reg.journal()) if e.kind == "account.used"]
     assert entry.facts == {"account": account.id, "service": "assist", "person": "anna"}
     assert all("pw-1" not in str(e) for e in run(reg.journal()))
@@ -145,9 +158,9 @@ def test_a_service_the_person_excluded_gets_nothing(tmp_path: Path) -> None:
     run(reg.set_services(ANNA, account.id, ["assist"]))
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("flow", "anna", account.id, public))
+        run(reg.use("flow", "anna", account.id, public, "n-1"))
     assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"
-    assert run(reg.use("assist", "anna", account.id, public)).reference
+    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
 
 
 def test_a_service_cannot_use_the_account_of_another_person(tmp_path: Path) -> None:
@@ -156,7 +169,7 @@ def test_a_service_cannot_use_the_account_of_another_person(tmp_path: Path) -> N
     account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("assist", "ben", account.id, public))
+        run(reg.use("assist", "ben", account.id, public, "n-1"))
     assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"
 
 
@@ -166,7 +179,7 @@ def test_an_unknown_service_gets_nothing(tmp_path: Path) -> None:
     account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
     _, public = recipient_key()
     with pytest.raises(RegistryError):
-        run(reg.use("unknown", "anna", account.id, public))
+        run(reg.use("unknown", "anna", account.id, public, "n-1"))
 
 
 def test_a_team_account_serves_the_members_of_the_team(tmp_path: Path) -> None:
@@ -184,9 +197,14 @@ def test_a_team_account_serves_the_members_of_the_team(tmp_path: Path) -> None:
     )
     assert account.owner == "group:team-sales"
     _, public = recipient_key()
-    assert run(reg.use("assist", "anna", account.id, public, groups=["team-sales"])).reference
+    # memberships come from the person's own token, never from the service
     with pytest.raises(RegistryError):
-        run(reg.use("assist", "ben", account.id, public, groups=["staff"]))
+        run(reg.use("assist", "anna", account.id, public, "n-1"))
+    run(reg.seen(ANNA))
+    run(reg.seen(BEN))
+    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
+    with pytest.raises(RegistryError):
+        run(reg.use("assist", "ben", account.id, public, "n-1"))
 
 
 def test_only_a_member_creates_a_team_account(tmp_path: Path) -> None:
@@ -210,8 +228,8 @@ def test_the_owner_deletes_the_account_and_no_service_gets_it_again(tmp_path: Pa
     run(reg.delete_account(ANNA, account.id))
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("assist", "anna", account.id, public))
-    assert exc.value.code == "CONNECTIONS-NOT-FOUND"
+        run(reg.use("assist", "anna", account.id, public, "n-1"))
+    assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"
 
 
 def test_a_service_lists_the_accounts_a_person_lets_it_use(tmp_path: Path) -> None:
@@ -231,7 +249,7 @@ def test_withdrawing_a_target_stops_its_accounts(tmp_path: Path) -> None:
     run(reg.withdraw_target(ADMIN, target))
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("assist", "anna", account.id, public))
+        run(reg.use("assist", "anna", account.id, public, "n-1"))
     assert exc.value.code == "CONNECTIONS-TARGET-NOT-APPROVED"
 
 
@@ -245,8 +263,8 @@ def test_the_master_key_rotates_while_values_stay_readable(tmp_path: Path) -> No
     assert run(reg.rotate_master()) == 1
     reg.keys.retire("k1")
     private, public = recipient_key()
-    handed = run(reg.use("assist", "anna", account.id, public))
-    assert open_sealed(handed.sealed, private, handed.reference, "assist")["password"] == "pw-1"
+    handed = run(reg.use("assist", "anna", account.id, public, "n-1"))
+    assert opened(handed, private)["values"]["password"] == "pw-1"
 
 
 def test_the_journal_is_a_chain(tmp_path: Path) -> None:
@@ -269,7 +287,7 @@ def test_credentials_are_bound_to_their_account(tmp_path: Path) -> None:
     store._envelopes[b.id] = replace(store._envelopes[a.id], account_id=b.id)
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("assist", "anna", b.id, public))
+        run(reg.use("assist", "anna", b.id, public, "n-1"))
     assert exc.value.code == "CONNECTIONS-KEYS"
 
 
@@ -281,7 +299,7 @@ def test_a_retired_master_key_no_longer_opens_what_it_alone_sealed(tmp_path: Pat
     reg.keys.retire("k1")  # retired without rotating first
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("assist", "anna", account.id, public))
+        run(reg.use("assist", "anna", account.id, public, "n-1"))
     assert exc.value.code == "CONNECTIONS-KEYS"
 
 

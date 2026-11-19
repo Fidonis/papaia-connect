@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from papaia_connections.sealing import SealingError, open_sealed, recipient_key
+from papaia_connections.sealing import SealingError, new_nonce, open_sealed, recipient_key
 
 Token = Callable[[], Awaitable[str]]
 
@@ -85,20 +85,16 @@ class ConnectionsClient:
             raise ConnectionsError("CONNECTIONS-ERROR")
         return body
 
-    async def accounts(
-        self, person: str, *, protocol: str | None = None, groups: tuple[str, ...] = ()
-    ) -> list[AccountInfo]:
-        params: list[tuple[str, str]] = [("person", person)]
+    async def accounts(self, person: str, *, protocol: str | None = None) -> list[AccountInfo]:
+        body: dict[str, str] = {"person": person}
         if protocol:
-            params.append(("protocol", protocol))
-        params += [("group", g) for g in groups]
-        body = await self._call("GET", "/api/v1/use/accounts", params=params)
-        return [AccountInfo.of(a) for a in body["accounts"]]
+            body["protocol"] = protocol
+        found = await self._call("POST", "/api/v1/use/accounts", json=body)
+        return [AccountInfo.of(a) for a in found["accounts"]]
 
-    async def credentials(
-        self, person: str, account: str, *, groups: tuple[str, ...] = ()
-    ) -> Credentials:
+    async def credentials(self, person: str, account: str) -> Credentials:
         private, public = recipient_key()
+        nonce = new_nonce()
         body = await self._call(
             "POST",
             "/api/v1/use",
@@ -106,11 +102,22 @@ class ConnectionsClient:
                 "person": person,
                 "account": account,
                 "public_key": public,
-                "groups": list(groups),
+                "client_nonce": nonce,
             },
         )
         try:
-            values = open_sealed(body["sealed"], private, body["reference"], self.service)
+            claims = open_sealed(
+                body["sealed"],
+                private,
+                reference=str(body["reference"]),
+                service=self.service,
+                account=account,
+                person=person,
+                client_nonce=nonce,
+            )
         except (SealingError, KeyError):
             raise ConnectionsError("CONNECTIONS-SEALING") from None
-        return Credentials(AccountInfo.of(body), values.get("username", ""), values)
+        # The destination comes from the sealed claims only.
+        info = AccountInfo.of({**body, "target": {**body["target"], **claims["target"]}})
+        values = {str(k): str(v) for k, v in claims["values"].items()}
+        return Credentials(info, values.get("username", ""), values)

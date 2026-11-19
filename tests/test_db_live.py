@@ -181,3 +181,44 @@ async def _count_marked() -> int:
         return int(await con.fetchval("SELECT count(*) FROM journal WHERE v = 2"))
     finally:
         await con.close()
+
+
+def test_the_service_login_gets_data_rights_only() -> None:
+    from papaia_connections.db import grant_service  # noqa: PLC0415
+
+    service_dsn = DSN.replace("connections:dev-only-db@", "connections_service:dev-only-svc@")
+
+    async def run() -> None:
+        owner = await asyncpg.connect(DSN)
+        try:
+            exists = await owner.fetchval(
+                "SELECT 1 FROM pg_roles WHERE rolname = 'connections_service'"
+            )
+            if not exists:
+                await owner.execute("CREATE ROLE connections_service LOGIN PASSWORD 'dev-only-svc'")
+        finally:
+            await owner.close()
+        await migrate(DSN)
+        await grant_service(DSN, service_dsn)
+        await grant_service(DSN, service_dsn)  # idempotent
+        svc = await asyncpg.connect(service_dsn)
+        try:
+            assert await svc.fetchval("SELECT count(*) FROM journal") >= 0
+            for sql in (
+                "DROP TRIGGER journal_no_change ON journal",
+                "ALTER TABLE journal DISABLE TRIGGER ALL",
+                "DROP TABLE journal",
+                "CREATE TABLE intruder (x int)",
+            ):
+                with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                    await svc.execute(sql)
+        finally:
+            await svc.close()
+
+    asyncio.run(run())
+
+
+def test_the_owner_as_service_needs_no_grant() -> None:
+    from papaia_connections.db import grant_service  # noqa: PLC0415
+
+    asyncio.run(grant_service(DSN, DSN))

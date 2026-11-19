@@ -15,7 +15,7 @@ import uvicorn
 from papaia_connections.api import create_app
 from papaia_connections.auth import TokenVerifier
 from papaia_connections.crypto import KeyProvider, MasterKeys, OpenBaoTransit
-from papaia_connections.db import DbStore, migrate
+from papaia_connections.db import DbStore, grant_service, migrate
 from papaia_connections.journal import FileSigner, OpenBaoSigner, Signer, verify_journal
 from papaia_connections.model import RegistryError
 from papaia_connections.registry import Registry
@@ -117,7 +117,9 @@ def main() -> None:
         sys.exit(asyncio.run(verify_command(env)))
     # Migrations run as the owner of the schema; the service itself as a
     # member of connections_app, which cannot change the journal's triggers.
-    asyncio.run(migrate(env.get("CONNECTIONS_MIGRATE_DB_URL", dsn)))
+    owner = env.get("CONNECTIONS_MIGRATE_DB_URL", dsn)
+    asyncio.run(migrate(owner))
+    asyncio.run(grant_service(owner, dsn))
     services = _pairs(env.get("CONNECTIONS_SERVICE_CLIENTS", ""))
     profile = env.get("CONNECTIONS_PROFILE", "standard")
     tls = server_context(env)

@@ -16,6 +16,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from importlib import resources
 from typing import Any
+from urllib.parse import urlparse
 
 import asyncpg
 
@@ -38,6 +39,26 @@ COMMAND_TIMEOUT_S = 10.0
 
 class MigrationError(RuntimeError):
     """An applied migration was changed afterwards."""
+
+
+async def grant_service(owner_dsn: str, service_dsn: str) -> None:
+    """Make the login of the service a member of connections_app.
+
+    The owner runs the migrations; the service connects with its own login
+    and gets data rights only (journal: read and append). Nothing to do when
+    both are the same login, as in development.
+    """
+    owner, service = urlparse(owner_dsn).username, urlparse(service_dsn).username
+    if not service or service == owner:
+        return
+    con = await asyncpg.connect(owner_dsn)
+    try:
+        if not await con.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", service):
+            raise MigrationError(f"database login {service} does not exist")
+        ident = await con.fetchval("SELECT quote_ident($1)", service)
+        await con.execute(f"GRANT connections_app TO {ident}")
+    finally:
+        await con.close()
 
 
 async def migrate(dsn: str) -> list[int]:

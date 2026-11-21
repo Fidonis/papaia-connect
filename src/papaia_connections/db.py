@@ -435,7 +435,7 @@ class DbStore:
         self, target: str, old_seq: int, seq: int, digest: str, name: str
     ) -> None:
         if seq <= old_seq:
-            raise RegistryError("CONNECTIONS-JOURNAL", "the export cursor only moves forward")
+            raise RegistryError("CONNECTIONS-JOURNAL", "the export position only moves forward")
         # Conditional on the old position, so two exporters cannot both move it.
         if old_seq == 0:
             moved = await self._db().fetchval(
@@ -457,7 +457,7 @@ class DbStore:
                 name,
             )
         if moved is None:
-            raise RegistryError("CONNECTIONS-JOURNAL", "the export cursor moved meanwhile")
+            raise RegistryError("CONNECTIONS-JOURNAL", "the export position moved meanwhile")
 
 
 def _entry(r: Any) -> JournalEntry:

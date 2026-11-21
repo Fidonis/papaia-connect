@@ -1,24 +1,164 @@
-.PHONY: lint test test-live test-hsm test-s3
+# Entry points of development and CI. The jobs of .github/workflows/ci.yml
+# run exactly these targets; without a hosted runner `make ci-local` runs the
+# same jobs here and writes a protocol (ci/ci_local.py).
 
-lint:
-	uv run --locked ruff check .
-	uv run --locked ruff format --check .
-	uv run --locked mypy
+SHELL := bash
+.SHELLFLAGS := -euo pipefail -c
+# make 3.81 (macOS) ignores .SHELLFLAGS: recipes with several commands start with $(STRICT).
+STRICT := set -euo pipefail;
+.DEFAULT_GOAL := help
 
-test:
-	uv run --locked pytest -q
+UV_RUN ?= uv run --locked
+KIT := $(UV_RUN) papaia-kit
 
-test-live:
-	uv run --locked pytest -q -m live
+# Tools of the CI run in containers, pinned by tag and digest.
+HADOLINT_IMAGE := hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d
+SHELLCHECK_IMAGE := koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+GITLEAKS_IMAGE := zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+SYFT_IMAGE := anchore/syft:v1.42.3@sha256:5999d209a342e55e9edf70bf8930fb5b86d8f2a783fa401178372c50e21b1d36
+TRIVY_IMAGE := aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
+COSIGN_IMAGE := ghcr.io/sigstore/cosign/cosign:v3.0.5@sha256:be924970ba7438c22e18067dec5637946d6566eac711f5bedd1584e7137008fb
+
+# Containers of the tools: no network, read-only, the caller's user.
+DOCKER_RUN := docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 -e HOME=/tmp --user "$$(id -u):$$(id -g)"
+IMAGE_NAME := papaia-connections
+comma := ,
+PLATFORMS := linux/amd64,linux/arm64
+ARCHES = $(subst linux/,,$(subst $(comma), ,$(PLATFORMS)))
+DIST := dist
+REVISION = $(shell git rev-parse HEAD)
+SOURCE_DATE_EPOCH = $(shell git log -1 --format=%ct)
+VERSION ?= $(shell git rev-parse --short=12 HEAD)
+LICENSE_INPUTS := --python-project . --records licenses/images.json
+
+.PHONY: help lint lint-style typecheck test test-live test-hsm test-s3 check-words check-static \
+	check-licenses notice check-commits check-pr-title secrets image sbom vulns publish ci-local
+
+help: ## List the targets
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+lint: lint-style typecheck check-words check-static check-licenses ## Every static check
+
+lint-style: ## ruff, yamllint, shellcheck and hadolint
+	$(UV_RUN) ruff check .
+	$(UV_RUN) ruff format --check .
+	$(UV_RUN) yamllint --strict .
+	git ls-files -z '*.sh' | xargs -0 $(DOCKER_RUN) -v "$(CURDIR):/src:ro" -w /src \
+		$(SHELLCHECK_IMAGE) --severity=warning
+	$(STRICT) for file in $$(git ls-files 'Dockerfile' '*/Dockerfile'); do \
+		echo "hadolint $$file"; $(DOCKER_RUN) -i $(HADOLINT_IMAGE) hadolint - < "$$file"; \
+	done
+
+typecheck: ## mypy --strict
+	$(UV_RUN) mypy
+
+test: ## Unit tests
+	$(UV_RUN) pytest -q
+
+test-live: ## Tests against the development database
+	$(UV_RUN) pytest -q -m live
 
 # PKCS#11 against SoftHSM2 in a container; the source is mounted read-only.
-test-hsm:
+test-hsm: ## Tests against SoftHSM2 in a container
 	docker build --quiet --tag papaia-connections-softhsm-test --file deploy/dev/softhsm/Dockerfile .
 	docker run --rm --network none --read-only --tmpfs /tmp \
 		--volume "$(CURDIR):/src:ro" papaia-connections-softhsm-test tests/test_hsm_live.py
 
-test-s3:
+test-s3: ## Tests against an S3 server with object lock in a container
 	deploy/dev/seaweedfs/test-s3.sh
 
-sbom: ## software bill of materials of the runtime packages (CycloneDX 1.5)
-	uv export --locked --no-dev --format cyclonedx1.5 --output-file sbom.cdx.json
+check-words: ## Denied terms in tracked and new files
+	$(KIT) repo words
+
+check-static: ## Conformance: static suite of the kit over the server code
+	mkdir -p $(DIST)
+	$(KIT) conformance static src/papaia_connections --junit $(DIST)/conformance-static.xml
+
+check-licenses: ## Licenses of dependencies and images; THIRD_PARTY_LICENSES.md is current
+	mkdir -p $(DIST)
+	$(KIT) licenses check $(LICENSE_INPUTS) --report $(DIST)/licenses-report.json
+	$(KIT) licenses render $(LICENSE_INPUTS) --check
+
+notice: ## Regenerate THIRD_PARTY_LICENSES.md
+	$(KIT) licenses render $(LICENSE_INPUTS)
+
+check-commits: ## Author, committer, sign-off and wording for RANGE (e.g. releases/0.1.0..HEAD)
+	@test -n "$(RANGE)" || { echo "usage: make check-commits RANGE=releases/0.1.0..HEAD"; exit 2; }
+	$(KIT) repo commits "$(RANGE)"
+
+check-pr-title: ## Conventional Commits and wording of PR_TITLE
+	$(UV_RUN) python ci/pr_title.py
+
+# The scan reads the whole history, so the git directory of a worktree is
+# mounted at its own path next to the checkout. It reads every ref; a shallow
+# clone, or a scan that read fewer commits than the refs hold, fails.
+secrets: ## Secret scan over the full git history
+	$(STRICT) [[ "$$(git rev-parse --is-shallow-repository)" == false ]] || { echo "secrets: shallow clone"; exit 2; }; \
+	expected="$$(git rev-list --count --all)"; \
+	git_dir="$$(cd "$$(git rev-parse --git-common-dir)" && pwd)"; \
+	log="$$($(DOCKER_RUN) -v "$(CURDIR):$(CURDIR):ro" -v "$$git_dir:$$git_dir:ro" -w "$(CURDIR)" \
+		-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+		$(GITLEAKS_IMAGE) git --redact --no-banner --no-color --exit-code 1 . 2>&1)" || { echo "$$log"; exit 1; }; \
+	echo "$$log"; \
+	grep -q " $$expected commits scanned" <<<"$$log" || { echo "secrets: expected $$expected commits"; exit 1; }
+
+# The index (all platforms, the digest that is pushed) and one archive per
+# platform (docker archive) for SBOM and scan; timestamps follow the commit, so every build of
+# a commit gives the same manifests.
+BUILDX = created="$$(date -u -r $(SOURCE_DATE_EPOCH) +%FT%TZ 2>/dev/null || date -u -d @$(SOURCE_DATE_EPOCH) +%FT%TZ)"; \
+	SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) docker buildx build --provenance=false --sbom=false \
+	--build-arg VERSION=$(VERSION) --build-arg REVISION=$(REVISION) --build-arg CREATED="$$created"
+
+image: ## Multi-arch image (dist/image.oci.tar) and one archive per platform, labels and digest
+	mkdir -p $(DIST)
+	$(BUILDX) --platform $(PLATFORMS) --metadata-file $(DIST)/image-metadata.json \
+		--output type=oci,dest=$(DIST)/image.oci.tar,rewrite-timestamp=true $(BUILD_FLAGS) .
+	$(STRICT) for arch in $(ARCHES); do \
+		$(BUILDX) --platform "linux/$$arch" \
+			--output "type=docker,oci-mediatypes=true,dest=$(DIST)/image.$$arch.tar,rewrite-timestamp=true" .; \
+	done
+
+sbom: ## CycloneDX SBOM per platform of the built image
+	$(STRICT) for arch in $(ARCHES); do \
+		$(DOCKER_RUN) -e SYFT_CHECK_FOR_APP_UPDATE=false -v "$(CURDIR)/$(DIST):/dist" $(SYFT_IMAGE) \
+			scan "docker-archive:/dist/image.$$arch.tar" -o "cyclonedx-json=/dist/sbom.$$arch.cdx.json"; \
+	done
+
+# Fails on any critical finding; the vulnerability database is cached in .cache/trivy.
+vulns: ## Trivy scan per platform of the built image
+	mkdir -p .cache/trivy
+	$(STRICT) for arch in $(ARCHES); do \
+		docker run --rm --read-only --tmpfs /tmp:mode=1777 -e HOME=/tmp --user "$$(id -u):$$(id -g)" \
+			-v "$(CURDIR)/$(DIST):/dist:ro" -v "$(CURDIR)/.cache/trivy:/cache" $(TRIVY_IMAGE) \
+			image --cache-dir /cache --timeout 20m --scanners vuln --severity CRITICAL --exit-code 1 \
+			--input "/dist/image.$$arch.tar"; \
+	done
+
+# On a tag only: push by tag, sign the digest and attach each platform's SBOM
+# as attestation to its manifest. REGISTRY (e.g. ghcr.io/<owner>), VERSION (the
+# tag), COSIGN_PRIVATE_KEY and COSIGN_PASSWORD come from the environment of the
+# job, which has logged in to the registry; the key never touches the disk.
+# COSIGN_FLAGS takes further options of cosign; REGISTRY_AUTH is the docker
+# configuration with the registry login that cosign reads.
+REGISTRY_AUTH ?= $${DOCKER_CONFIG:-$$HOME/.docker}
+publish: ## Push, sign and attest the image (tags only)
+	@[[ "$(VERSION)" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$$ ]] || { echo "publish: VERSION must be a tag vX.Y.Z"; exit 2; }
+	@[[ -n "$(REGISTRY)" && -n "$${COSIGN_PRIVATE_KEY:-}" ]] || { echo "publish: REGISTRY and COSIGN_PRIVATE_KEY required"; exit 2; }
+	$(MAKE) image sbom VERSION=$(VERSION) \
+		BUILD_FLAGS="--output type=registry,name=$(REGISTRY)/$(IMAGE_NAME):$(VERSION),rewrite-timestamp=true"
+	$(STRICT) repo="$(REGISTRY)/$(IMAGE_NAME)"; \
+	index="$$(jq -er '."containerimage.digest"' $(DIST)/image-metadata.json)"; \
+	cosign=(docker run --rm --network host -e COSIGN_PRIVATE_KEY -e COSIGN_PASSWORD \
+		-e DOCKER_CONFIG=/config -v "$(CURDIR)/$(DIST):/dist:ro" \
+		-v "$(REGISTRY_AUTH):/config:ro" $(COSIGN_IMAGE)); \
+	"$${cosign[@]}" sign --yes --key env://COSIGN_PRIVATE_KEY $(COSIGN_FLAGS) "$$repo@$$index"; \
+	for arch in $(ARCHES); do \
+		manifest="$$(docker buildx imagetools inspect --raw "$$repo@$$index" \
+			| jq -er --arg a "$$arch" '.manifests[] | select(.platform.architecture == $$a) | .digest')"; \
+		"$${cosign[@]}" attest --yes --key env://COSIGN_PRIVATE_KEY $(COSIGN_FLAGS) --type cyclonedx \
+			--predicate "/dist/sbom.$$arch.cdx.json" "$$repo@$$manifest"; \
+	done; \
+	echo "$$repo:$(VERSION)@$$index" | tee $(DIST)/published.txt
+
+ci-local: ## CI-L: every job of the workflow here, protocol in dist/ci-l/
+	$(UV_RUN) python ci/ci_local.py

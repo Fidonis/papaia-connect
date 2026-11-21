@@ -1,6 +1,6 @@
 # papaia Connections
 
-Connection registry of the Fidonis AI Plattform: a person, a team or the
+Connection registry of the papaia platform: a person, a team or the
 company adds an account for a mail server, a calendar, a database or another
 target once, and every service of the platform may use it within the same
 rights.
@@ -91,10 +91,44 @@ test`; against the development database `make test-live`, against SoftHSM2
 `make test-hsm`, against an S3 server with object lock `make test-s3` (both
 in containers).
 
+## Continuous integration
+
+`.github/workflows/ci.yml` holds the mandatory checks; every job runs make
+targets only:
+
+| Job | Target | Checks |
+|---|---|---|
+| lint | `lint-style` | ruff, yamllint, shellcheck, hadolint |
+| typecheck | `typecheck` | mypy `--strict` |
+| test | `test` | unit tests |
+| conformance | `check-static` | static suite of papaia-kit over `src/` (exceptions in `static-exceptions.toml`) |
+| licenses | `check-licenses` | licenses of the locked packages and of the images against the policy of papaia-kit (exceptions in `license-exceptions.toml`), `THIRD_PARTY_LICENSES.md` current |
+| words | `check-words` | denied terms in every tracked and new file |
+| pr-title | `check-pr-title` | Conventional Commits title (`PR_TITLE`) |
+| secrets | `secrets` | secret scan over the full history |
+| image | `image sbom` | image for `linux/amd64` and `linux/arm64` as OCI archive, CycloneDX SBOM per platform |
+| vulnerabilities | `vulns` | no critical finding in the image |
+| publish (tags `v*` only) | `publish` | push by tag, signature on the digest, SBOM attestation per platform |
+
+The tools of these jobs run in containers pinned by tag and digest (see the
+`*_IMAGE` variables of the Makefile). The image carries the labels
+`org.opencontainers.image.*`, among them `org.opencontainers.image.papaia-kit`
+with the version from `kit.lock`, and under
+`/usr/share/licenses/papaia-connections/` its license, the third-party list and
+the full license text of every package.
+
+Without a hosted runner `make ci-local` runs the same jobs in the order of
+the workflow and writes a protocol to `dist/ci-l/` (`papaia.ci-l/1`: commit,
+image and SBOM digests, tool versions and images, result per job). The run is
+`green` only when every job passed on a clean working tree.
+
+papaia-kit is vendored under `vendor/papaia-kit/<version>/`; `kit.lock` names
+its version and the SHA-256 of each file, and the tests compare both.
+
 ## Third-party components
 
-See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for components added
-with a license check at the source.
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) is generated with `make
+notice` from the lock file and `licenses/images.json`.
 
 ## License
 

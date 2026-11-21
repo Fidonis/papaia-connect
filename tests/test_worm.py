@@ -93,7 +93,7 @@ def test_an_export_interrupted_before_the_cursor_moved_completes(tmp_path: Path)
     target = DirTarget(tmp_path)
     from papaia_connections.worm import encode  # noqa: PLC0415
 
-    # the batch reached the storage, the cursor did not move
+    # the batch reached the storage, the position did not move
     run(target.put(batch_name(entries), encode(entries)))
     assert run(export_journal(store, target, signer)) == [batch_name(entries)]
     assert run(store.export_cursor("dir"))[0] == 3

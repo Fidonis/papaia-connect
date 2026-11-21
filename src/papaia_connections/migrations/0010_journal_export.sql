@@ -1,5 +1,5 @@
 -- Copies of the journal on write-once storage outside the host: per target
--- the last entry copied. The cursor only moves forward and is never removed,
+-- the last entry copied. The position only moves forward and is never removed,
 -- so an export cannot be made to repeat or skip entries unnoticed.
 CREATE TABLE journal_exports (
     target text        PRIMARY KEY,
@@ -12,10 +12,10 @@ CREATE TABLE journal_exports (
 CREATE FUNCTION journal_export_forward() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP <> 'UPDATE' THEN
-        RAISE EXCEPTION 'an export cursor is never removed';
+        RAISE EXCEPTION 'an export position is never removed';
     END IF;
     IF NEW.target <> OLD.target OR NEW.seq <= OLD.seq THEN
-        RAISE EXCEPTION 'the export cursor only moves forward';
+        RAISE EXCEPTION 'the export position only moves forward';
     END IF;
     RETURN NEW;
 END;

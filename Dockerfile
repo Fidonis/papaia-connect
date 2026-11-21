@@ -4,12 +4,29 @@ FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf107
 COPY --from=ghcr.io/astral-sh/uv:0.11.28@sha256:0f36cb9361a3346885ca3677e3767016687b5a170c1a6b88465ec14aefec90aa /uv /bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
+# uv reads the vendored kit at every sync although it installs only into the
+# development environment; it stays in this stage.
+COPY vendor ./vendor
 COPY src ./src
+COPY deploy/license_texts.py /tmp/license_texts.py
 # The extra hsm brings the PKCS#11 binding; the token's module is mounted.
 RUN uv sync --locked --no-dev --no-editable --extra hsm \
-    && uv export --locked --no-dev --extra hsm --format cyclonedx1.5 --output-file /app/sbom.cdx.json
+    && uv export --locked --no-dev --extra hsm --format cyclonedx1.5 --output-file /app/sbom.cdx.json \
+    && /app/.venv/bin/python /tmp/license_texts.py /app/license-texts
 
 FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
+ARG VERSION=0.1.0.dev0
+ARG REVISION=unknown
+ARG CREATED=1970-01-01T00:00:00Z
+# The kit version equals kit.lock; the tests compare both.
+LABEL org.opencontainers.image.title="papaia-connections" \
+      org.opencontainers.image.description="Connection registry of the papaia platform" \
+      org.opencontainers.image.vendor="Fidonis GmbH" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${CREATED}" \
+      org.opencontainers.image.papaia-kit="0.1.0"
 # The runtime needs neither pip nor setuptools.
 RUN python -m pip uninstall --yes pip setuptools wheel 2>/dev/null || true \
     && useradd --system --uid 10001 connections \
@@ -17,6 +34,10 @@ RUN python -m pip uninstall --yes pip setuptools wheel 2>/dev/null || true \
 COPY --from=build /app/.venv /app/.venv
 # Software bill of materials of the installed packages (CycloneDX 1.5).
 COPY --from=build /app/sbom.cdx.json /app/sbom.cdx.json
+# Own license, third-party list and the full license text of every package.
+COPY LICENSE /usr/share/licenses/papaia-connections/LICENSE
+COPY THIRD_PARTY_LICENSES.md /usr/share/licenses/papaia-connections/THIRD_PARTY_LICENSES.md
+COPY --from=build /app/license-texts /usr/share/licenses/papaia-connections/texts/
 # Key exchange groups of TLS (hybrid post-quantum first); see deploy/.
 COPY deploy/openssl-connections.cnf deploy/openssl-connections-kritis.cnf /app/
 ENV OPENSSL_CONF=/app/openssl-connections.cnf

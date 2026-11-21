@@ -105,7 +105,7 @@ class Store(Protocol):
     async def advance_export(
         self, target: str, old_seq: int, seq: int, digest: str, name: str
     ) -> None:
-        """Move the cursor of `target` from `old_seq` forward to `seq`; never backward."""
+        """Move the position of `target` from `old_seq` forward to `seq`; never backward."""
         ...
 
 
@@ -271,9 +271,9 @@ class MemoryStore:
         self, target: str, old_seq: int, seq: int, digest: str, name: str
     ) -> None:
         if seq <= old_seq:
-            raise RegistryError("CONNECTIONS-JOURNAL", "the export cursor only moves forward")
+            raise RegistryError("CONNECTIONS-JOURNAL", "the export position only moves forward")
         if (await self.export_cursor(target))[0] != old_seq:
-            raise RegistryError("CONNECTIONS-JOURNAL", "the export cursor moved meanwhile")
+            raise RegistryError("CONNECTIONS-JOURNAL", "the export position moved meanwhile")
         self._exports[target] = (seq, digest, name)
 
     async def kids_in_use(self) -> set[str]:

@@ -13,7 +13,7 @@ line) to storage that refuses to change or delete them:
   directory itself lives on such a medium.
 
 A batch is named after its first and last sequence number and the digest of
-its last entry. The cursor per target lives in the database and only moves
+its last entry. The position per target lives in the database and only moves
 forward. `verify_export` reads every batch back and checks names, chain,
 marks and, if given, that the database still holds the same entries.
 """
@@ -278,7 +278,7 @@ class S3Target:
         if r.status_code != 200:  # noqa: PLR2004
             raise _error(f"storage refused {name} (HTTP {r.status_code})")
         # Storage that accepts the headers but does not keep the retention is
-        # not write-once; the cursor must not move past such a copy.
+        # not write-once; the position must not move past such a copy.
         ret = await self._send("GET", self._url(key, {"retention": ""}))
         modes = _find(_xml(ret.text), "Mode") if ret.status_code == 200 else []  # noqa: PLR2004
         if [(m.text or "").strip() for m in modes] != ["COMPLIANCE"]:
@@ -325,10 +325,10 @@ async def _check_marks(entries: Sequence[JournalEntry], signer: Signer) -> int |
 async def export_journal(
     store: Store, target: WormTarget, signer: Signer, *, batch: int = BATCH
 ) -> list[str]:
-    """Copy the entries after the cursor of `target`; the names of the new batches.
+    """Copy the entries after the position of `target`; the names of the new batches.
 
     Only entries whose chain and marks hold are copied: a broken journal
-    stops the export and leaves the cursor where it was.
+    stops the export and leaves the position where it was.
     """
     await target.ready()
     names: list[str] = []

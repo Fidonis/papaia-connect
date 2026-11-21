@@ -1,7 +1,7 @@
 [project]
 name = "papaia-connections"
 version = "0.1.0.dev0"
-description = "Connection registry of the Fidonis AI Plattform"
+description = "Connection registry of the papaia platform"
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
@@ -23,15 +23,29 @@ hsm = [
 [dependency-groups]
 dev = [
     "mypy>=1.17",
+    # Repository checks of the platform (wording, licenses, conformance), see kit.lock.
+    "papaia-kit==0.1.0",
     "pytest>=8.4",
     # The key provider `pkcs11` is type-checked and unit-tested in every run.
     "python-pkcs11>=0.10.1",
     "ruff>=0.12",
+    "types-pyyaml==6.0.12.20261030",
+    "yamllint==1.38.0",
 ]
 
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
+
+[tool.uv]
+# The kit caps cryptography below 47 while this service runs 50; the kit is a
+# development tool only and its checks pass on the service's version.
+override-dependencies = ["cryptography>=45"]
+
+[tool.uv.sources]
+# No package index carries the kit: the wheel is vendored, uv.lock and kit.lock
+# hold its SHA-256.
+papaia-kit = { path = "vendor/papaia-kit/0.1.0/papaia_kit-0.1.0-py3-none-any.whl" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/papaia_connections"]
@@ -45,7 +59,7 @@ select = ["E", "W", "F", "I", "B", "UP", "N", "RET", "SIM", "ASYNC", "S", "PL"]
 ignore = ["PLR0913", "PLR0911", "PLR0912"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S101", "S105", "S106", "S107", "PLR2004"]
+"tests/**/*.py" = ["S101", "S105", "S106", "S107", "S603", "S607", "PLR2004"]
 
 [tool.ruff.format]
 line-ending = "lf"
@@ -54,8 +68,8 @@ line-ending = "lf"
 python_version = "3.12"
 strict = true
 warn_unreachable = true
-files = ["src", "tests"]
-mypy_path = ["src", "tests"]
+files = ["src", "tests", "ci"]
+mypy_path = ["src", "tests", "ci"]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
@@ -63,7 +77,7 @@ module = ["asyncpg", "asyncpg.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "tests"]
+pythonpath = ["src", "tests", "ci"]
 markers = [
     "live: needs the development database",
     "hsm: needs SoftHSM2, runs in the container of `make test-hsm`",

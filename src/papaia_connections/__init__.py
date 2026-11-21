@@ -1,1 +1,1 @@
-"""Connection registry of the Fidonis AI Plattform."""
+"""Connection registry of the papaia platform."""

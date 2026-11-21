@@ -468,7 +468,7 @@ def test_with_the_persons_token_the_service_needs_no_standing_mandate(tmp_path: 
     now[0] += 31 * 86400  # the mandate for use without the person ran out
     with pytest.raises(RegistryError) as alone:
         run(reg.use("assist", "anna", account.id, public, "n-1"))
-    assert alone.value.code == "CONNECTIONS-NOT-ALLOWED"
+    assert alone.value.code == "CONNECTIONS-CONSENT-MISSING"
     assert run(reg.use("assist", "anna", account.id, public, "n-2", by_person=True)).reference
     entry = run(reg.journal())[-1]
     assert entry.kind == "account.used" and entry.facts["by"] == "person-token"

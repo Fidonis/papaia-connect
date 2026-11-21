@@ -10,6 +10,9 @@
 - A service gets credentials only for a person it acts for, sealed for one
   call, and only while the target is approved. Every hand-over is journalled
   without its value.
+- Without the person's token a service needs a running mandate of the person.
+  Where only that is missing the refusal says so (`CONNECTIONS-CONSENT-MISSING`);
+  an account of someone else and one that does not exist look alike.
 - A change, its journal entry and its audit row (`papaia.audit/1`) commit
   together: what cannot be recorded does not happen.
 - A key change re-encrypts every stored credential under a new data key and
@@ -33,6 +36,7 @@ from papaia_connections.audit import PENDING, config_event, finished, refer
 from papaia_connections.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
 from papaia_connections.journal import FileSigner, Signer, verify_structure
 from papaia_connections.model import (
+    CONSENT_MISSING,
     DATA_CLASSES,
     GROUP,
     HOST,
@@ -361,15 +365,22 @@ class Registry:
             ids = [a.id for a in await self.accounts_of(person)]
             await self.store.renew_mandates(ids, until)
 
-    async def _may_use(
-        self, service: str, person: str, account: Account, *, by_person: bool = False
-    ) -> bool:
-        if service not in self.services or service not in account.services:
-            return False
+    async def _refusal(
+        self, service: str, person: str, account: Account | None, *, by_person: bool = False
+    ) -> str | None:
+        """Why the service does not get the account for this person, if so.
+
+        The consent is named only once the person owns the account and chose
+        the service; before that nothing tells whose account it is.
+        """
+        if account is None or service not in self.services or service not in account.services:
+            return "CONNECTIONS-NOT-ALLOWED"
         groups = await self.store.person_groups(person) or frozenset()
         if not self._owns(Person(person, groups), account):
-            return False
-        return by_person or await self._mandated(service, account)
+            return "CONNECTIONS-NOT-ALLOWED"
+        if by_person or await self._mandated(service, account):
+            return None
+        return CONSENT_MISSING
 
     async def _mandated(self, service: str, account: Account) -> bool:
         if service in self.person_token_services:
@@ -474,10 +485,9 @@ class Registry:
         if not client_nonce or len(client_nonce) > NONCE_MAX:
             raise RegistryError("CONNECTIONS-INVALID", "client nonce")
         account = await self.store.account(account_id)
-        if account is None or not await self._may_use(
-            service, person, account, by_person=by_person
-        ):
-            raise RegistryError("CONNECTIONS-NOT-ALLOWED")
+        refusal = await self._refusal(service, person, account, by_person=by_person)
+        if account is None or refusal is not None:
+            raise RegistryError(refusal or "CONNECTIONS-NOT-ALLOWED")
         target = await self._target(account.target_id)
         if target.state != "approved":
             raise RegistryError("CONNECTIONS-TARGET-NOT-APPROVED")

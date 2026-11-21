@@ -29,6 +29,11 @@ LABEL_MAX = 80
 # Path of a collection on the target (a CalDAV calendar, a mail folder), no query.
 PATH = re.compile(r"^(/[A-Za-z0-9._~%@+-]+)*/?$")
 PATH_MAX = 512
+SUBJECT_MAX = 255
+# The person lets the service use the account, but only while it is there: no
+# running mandate and no token of the person. The only refusal of a use that
+# says more than "not allowed", so a service can tell the person what to do.
+CONSENT_MISSING = "CONNECTIONS-CONSENT-MISSING"
 
 
 class RegistryError(Exception):

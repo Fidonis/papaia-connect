@@ -103,6 +103,56 @@ the sealed form, and services open it with the client of this package
 A request body holds the fields of its operation only; an unknown field is
 refused with `CONNECTIONS-INVALID`.
 
+## Use by a service, without viewing
+
+A service of the platform uses an account through the client of this package
+and never sees more of it than one connection needs:
+
+```python
+from papaia_connections.client import ConnectionsClient, ConnectionsError
+
+client = ConnectionsClient(http, token, service="flow")
+try:
+    async with client.use(person, account_id, correlation_id=run_id) as credentials:
+        await connect(
+            credentials.account.host,
+            credentials.account.port,
+            credentials.username,
+            credentials.secret("password"),
+        )
+except ConnectionsError as refused:
+    if refused.consent_missing:
+        ...  # hold the run and tell the person
+    raise
+```
+
+- **Sealed for the calling service.** The registry seals to the key the
+  client made for this call and binds the service of the token, the person,
+  the account and the client's nonce. A service that sends the token of
+  another one opens nothing (`CONNECTIONS-SEALING`). No answer of the
+  interface may be stored on the way (`Cache-Control: no-store`).
+- **Bound to the person.** The registry, not the service, decides: the person
+  owns the account (or is a member of its team), chose the service, and
+  either works with the service right now (the person's own token) or left a
+  running mandate. An account of someone else is refused like one that does
+  not exist (`CONNECTIONS-NOT-ALLOWED`). Where only the consent is missing —
+  the mandate ended or ran out — the registry answers
+  `CONNECTIONS-CONSENT-MISSING`, so the service can hold its run and say so;
+  `ConnectionsError.consent_missing` is true then.
+- **Nothing to view.** Inside the block `credentials.secret(name)` gives a
+  value; when the block ends the object holds none (`CONNECTIONS-CLOSED`).
+  Printed it names the account only; it cannot be copied or serialised, so it
+  does not end up in a log, a queue or the state of a run.
+- **Recorded.** Every use and every refusal leaves a journal entry or an audit
+  row with the correlation id the client passed (`correlation_id=`, the id of
+  the run or turn); the person finds the uses under `GET /api/v1/me/uses`.
+- **Checked input.** `person`, `account`, `public_key` and `client_nonce` are
+  texts within their limits; anything else is refused with
+  `CONNECTIONS-INVALID` before an account is read.
+
+What a person sees and does when a service is refused (German):
+[`docs/betrieb/nutzung-durch-dienste.md`](docs/betrieb/nutzung-durch-dienste.md).
+
 ## Minimum standard of the credential store
 
 | Rule | How the registry keeps it |

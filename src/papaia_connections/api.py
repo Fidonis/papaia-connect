@@ -38,8 +38,15 @@ from papaia_connections.audit import (
     operation_event,
     refer,
 )
-from papaia_connections.model import Account, Person, RegistryError, Target
-from papaia_connections.registry import Registry
+from papaia_connections.model import (
+    CONSENT_MISSING,
+    SUBJECT_MAX,
+    Account,
+    Person,
+    RegistryError,
+    Target,
+)
+from papaia_connections.registry import NONCE_MAX, Registry
 
 READY_TIMEOUT_S = 2.0
 # Requests are small; anything larger is refused before it is parsed.
@@ -47,6 +54,10 @@ BODY_MAX = 16 * 1024
 SECRET_FIELDS_MAX = 8
 SECRET_KEY_MAX = 64
 SECRET_VALUE_MAX = 4096
+# Fields of a use: an id of the registry, the public half of the key of the
+# call (base64 of 1665 bytes; the limit of the catalog entry) and the caller's nonce.
+ACCOUNT_ID_MAX = 64
+PUBLIC_KEY_MAX = 8192
 CORRELATION_HEADER = "X-Papaia-Correlation-Id"
 # Calls of one service to the use endpoints: burst and refill per second.
 USE_RATE = (100, 50.0)
@@ -55,6 +66,7 @@ STATUS = {
     "CONNECTIONS-UNAUTHENTICATED": 401,
     "CONNECTIONS-FORBIDDEN": 403,
     "CONNECTIONS-NOT-ALLOWED": 403,
+    CONSENT_MISSING: 403,
     "CONNECTIONS-NOT-FOUND": 404,
     "CONNECTIONS-FOUR-EYES": 409,
     "CONNECTIONS-STATE": 409,
@@ -238,6 +250,14 @@ async def _json(request: Request, *fields: str) -> dict[str, Any]:
     return body
 
 
+def _text(body: dict[str, Any], name: str, limit: int) -> str:
+    """A field that is a text of 1 to `limit` characters; nothing is converted."""
+    value = body.get(name)
+    if not isinstance(value, str) or not 0 < len(value) <= limit:
+        raise RegistryError("CONNECTIONS-INVALID", name)
+    return value
+
+
 def _secret(value: Any) -> dict[str, str]:
     if not isinstance(value, dict) or not 0 < len(value) <= SECRET_FIELDS_MAX:
         raise RegistryError("CONNECTIONS-INVALID", "secret")
@@ -270,9 +290,7 @@ def create_app(  # noqa: C901, PLR0915
             if named not in (None, "", caller.on_behalf):
                 raise RegistryError("CONNECTIONS-FORBIDDEN")
             return caller.on_behalf
-        if not isinstance(named, str) or not named:
-            raise RegistryError("CONNECTIONS-INVALID", "person")
-        return named
+        return _text(body, "person", SUBJECT_MAX)
 
     metrics = Metrics()
     app = FastAPI(title="papaia-connections", openapi_url=None, docs_url=None, redoc_url=None)
@@ -299,6 +317,8 @@ def create_app(  # noqa: C901, PLR0915
                 correlation_id = correlation_id_from_headers(request.headers)
                 response = await handle(request, correlation_id)
                 response.headers[CORRELATION_HEADER] = correlation_id
+                # No answer is kept on the way, least of all a sealed hand-over.
+                response.headers["Cache-Control"] = "no-store"
                 metrics.observe(path, response.status_code, time.monotonic() - started)
                 return response
 
@@ -489,13 +509,14 @@ def create_app(  # noqa: C901, PLR0915
     async def use(request: Request, caller: Caller) -> Response:
         service = limited(caller)
         body = await _json(request, "person", "account", "public_key", "client_nonce")
-        refer("account", str(body.get("account", "")))
+        account = _text(body, "account", ACCOUNT_ID_MAX)
+        refer("account", account)
         handed = await registry.use(
             service,
             for_person(caller, body),
-            str(body.get("account", "")),
-            str(body.get("public_key", "")),
-            str(body.get("client_nonce", "")),
+            account,
+            _text(body, "public_key", PUBLIC_KEY_MAX),
+            _text(body, "client_nonce", NONCE_MAX),
             by_person=caller.kind == "delegated",
         )
         # Only the sealed claims count for the destination; the clear part is

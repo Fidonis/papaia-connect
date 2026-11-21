@@ -291,10 +291,12 @@ exposes:
         description:
           de: >-
             Übergibt die Zugangsdaten versiegelt an den Schlüssel des aufrufenden Dienstes, gültig für einen
-            Aufruf. Jede Übergabe steht im Journal und im Audit.
+            Aufruf. Jede Übergabe steht im Journal und im Audit. Fehlt nur die Zustimmung der Person, lehnt
+            das Register mit CONNECTIONS-CONSENT-MISSING ab.
           en: >-
             Hands the credentials over sealed to the key of the calling service, valid for one call. Every
-            hand-over is journalled and audited.
+            hand-over is journalled and audited. Where only the consent of the person is missing, the registry
+            refuses with CONNECTIONS-CONSENT-MISSING.
         via: rest
         method: POST
         path: /api/v1/use

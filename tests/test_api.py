@@ -16,13 +16,13 @@ from papaia_connections.sealing import open_sealed, recipient_key
 from papaia_connections.store import MemoryStore
 
 CALLERS = {
-    "t-dora": Caller.person("dora", {"staff"}, {"connections-admin"}),
-    "t-erik": Caller.person("erik", {"staff"}, {"connections-admin"}),
-    "t-anna": Caller.person("anna", {"staff"}),
-    "t-ben": Caller.person("ben", {"staff"}),
-    "t-assist": Caller.service("assist"),
-    "t-flow": Caller.service("flow"),
-    "t-gate-anna": Caller.delegated("assist", "anna"),
+    "t-dora": Caller.person("dora", {"staff"}, {"connections-admin"}, client="connections-web"),
+    "t-erik": Caller.person("erik", {"staff"}, {"connections-admin"}, client="connections-web"),
+    "t-anna": Caller.person("anna", {"staff"}, client="connections-web"),
+    "t-ben": Caller.person("ben", {"staff"}, client="connections-web"),
+    "t-assist": Caller.service("assist", client="assist-core", subject="svc-assist-core"),
+    "t-flow": Caller.service("flow", client="flow-control", subject="svc-flow-control"),
+    "t-gate-anna": Caller.delegated("assist", "anna", client="assist-gate"),
 }
 
 

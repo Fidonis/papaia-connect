@@ -4,8 +4,8 @@ FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf107
 COPY --from=ghcr.io/astral-sh/uv:0.11.28@sha256:0f36cb9361a3346885ca3677e3767016687b5a170c1a6b88465ec14aefec90aa /uv /bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
-# uv reads the vendored kit at every sync although it installs only into the
-# development environment; it stays in this stage.
+# The vendored kit is a runtime dependency (audit rows, correlation id); it is
+# installed into the environment and the wheel itself stays in this stage.
 COPY vendor ./vendor
 COPY src ./src
 COPY deploy/license_texts.py /tmp/license_texts.py

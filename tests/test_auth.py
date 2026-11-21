@@ -60,6 +60,7 @@ def test_a_person_from_an_allowed_client() -> None:
         )
     )
     assert c is not None and c.kind == "person" and c.name == "anna"
+    assert (c.client, c.acting()) == ("assist-web", ("anna", None))  # as the audit names them
     assert c.groups == frozenset({"staff", "/sales/team-sales"})  # groups keep their full path
     assert not c.as_person().admin
 
@@ -81,6 +82,7 @@ def test_the_administrator_comes_only_from_the_realm_role() -> None:
 def test_a_service_by_its_client() -> None:
     c = check(token(sub="sa-1", azp="assist-core"))
     assert c is not None and c.kind == "service" and c.name == "assist"
+    assert c.acting() == ("sa-1", "assist-core")  # subject and service account for the audit
 
 
 @pytest.mark.parametrize(
@@ -147,5 +149,6 @@ def test_the_key_set_is_fetched_off_the_request_path_and_kept() -> None:
 def test_a_service_acting_with_the_token_of_a_person() -> None:
     c = check(token(sub="anna", azp="assist-gate"))
     assert c is not None and (c.kind, c.name, c.on_behalf) == ("delegated", "assist", "anna")
+    assert (c.client, c.acting()) == ("assist-gate", ("anna", None))
     # a token of the gate with more than the registry as audience is refused
     assert check(token(sub="anna", azp="assist-gate", aud=[AUD, "mcp-wiki"])) is None

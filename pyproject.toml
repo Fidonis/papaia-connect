@@ -10,6 +10,8 @@ dependencies = [
     "fastapi>=0.116",
     "httpx>=0.28",
     "jinja2>=3.1.6",
+    # Audit rows (format, outbox, delivery) and the correlation id of the platform, see kit.lock.
+    "papaia-kit==0.1.0",
     "pyjwt>=2.10",
     "python-multipart>=0.0.20",
     "uvicorn>=0.35",
@@ -23,8 +25,6 @@ hsm = [
 [dependency-groups]
 dev = [
     "mypy>=1.17",
-    # Repository checks of the platform (wording, licenses, conformance), see kit.lock.
-    "papaia-kit==0.1.0",
     "pytest>=8.4",
     # The key provider `pkcs11` is type-checked and unit-tested in every run.
     "python-pkcs11>=0.10.1",
@@ -38,8 +38,9 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.uv]
-# The kit caps cryptography below 47 while this service runs 50; the kit is a
-# development tool only and its checks pass on the service's version.
+# The kit caps cryptography below 47 while this service runs 50. The service
+# uses the kit's audit and correlation modules, which do not touch that
+# package, and the kit's repository checks pass on the service's version.
 override-dependencies = ["cryptography>=45"]
 
 [tool.uv.sources]
@@ -73,7 +74,7 @@ mypy_path = ["src", "tests", "ci"]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
-module = ["asyncpg", "asyncpg.*"]
+module = ["asyncpg", "asyncpg.*", "jsonschema", "jsonschema.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

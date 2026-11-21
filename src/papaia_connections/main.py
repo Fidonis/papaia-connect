@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import signal
 import sys
 from collections.abc import Mapping
+from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import uvicorn
+from papaia_kit.audit.transport import ThreadedIngestTransport
 
 from papaia_connections.api import create_app
+from papaia_connections.audit import transport_from_env
 from papaia_connections.auth import TokenVerifier
 from papaia_connections.crypto import KeyProvider, MasterKeys, OpenBaoTransit
 from papaia_connections.db import DbStore, apply_settings, grant_service, migrate
@@ -386,6 +391,125 @@ async def verify_export_command(env: Mapping[str, str]) -> int:
     return 1 if failed or not targets else 0
 
 
+async def rotate_keys(registry: Registry) -> int:
+    """The key change with its outcome on one line: counts and key ids, never a value."""
+    try:
+        count, retired = await registry.rotate_keys()
+    except RegistryError as exc:
+        print(f"keys not changed: {exc}")  # noqa: T201
+        return 1
+    gone = f", retired: {', '.join(retired)}" if retired else ""
+    print(f"{count} credentials re-encrypted under {registry.keys.active}{gone}")  # noqa: T201
+    return 0
+
+
+async def rotate_keys_command(env: Mapping[str, str]) -> int:
+    """`rotate-keys`: new master key, every credential sealed again, old keys removed."""
+    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
+    try:
+        async with httpx.AsyncClient() as http:
+            keys = await keys_from_env(env, store, http)
+            signer = await signer_from_env(env, store)
+            return await rotate_keys(Registry(store, keys, services=(), signer=signer))
+    finally:
+        await store.pool.close()
+
+
+EXPORT_FORMAT = "papaia.connections-export/1"
+
+
+async def export_exit(store: Store) -> dict[str, Any]:
+    """Targets, accounts and mandates in the open format `schemas/connections-export-1.json`.
+
+    Credentials are not part of it, neither clear nor sealed: there is no way
+    to take them out of the registry.
+    """
+    accounts = await store.accounts()
+    return {
+        "format": EXPORT_FORMAT,
+        "exported_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "targets": [
+            {
+                "id": t.id,
+                "protocol": t.protocol,
+                "host": t.host,
+                "port": t.port,
+                "tls": t.tls,
+                "max_class": t.max_class,
+                "groups": list(t.groups),
+                "state": t.state,
+                "proposed_by": t.proposed_by,
+                "approved_by": t.approved_by,
+            }
+            for t in await store.targets()
+        ],
+        "accounts": [
+            {
+                "id": a.id,
+                "target": a.target_id,
+                "owner": a.owner,
+                "label": a.label,
+                "username": a.username,
+                "path": a.path,
+                "services": list(a.services),
+                "created_by": a.created_by,
+            }
+            for a in accounts
+        ],
+        "mandates": [
+            {
+                "account": account,
+                "service": service,
+                "expires_at": None
+                if expires is None
+                else datetime.fromtimestamp(expires, UTC).isoformat(timespec="seconds"),
+            }
+            for account, service, expires in await store.mandates([a.id for a in accounts])
+        ],
+    }
+
+
+async def export_exit_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`export-exit --out FILE`: write the export to a new file only its owner reads."""
+    if len(args) != 2 or args[0] != "--out":  # noqa: PLR2004
+        print("usage: export-exit --out FILE")  # noqa: T201
+        return 2
+    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
+    try:
+        exported = await export_exit(store)
+    finally:
+        await store.pool.close()
+    try:
+        fd = os.open(args[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError as exc:
+        print(f"not exported: {type(exc).__name__}")  # noqa: T201
+        return 1
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(exported, f, ensure_ascii=False, indent=1)
+    print(f"{len(exported['accounts'])} accounts, {len(exported['targets'])} targets exported")  # noqa: T201
+    return 0
+
+
+def command(args: list[str], env: Mapping[str, str]) -> int | None:
+    """The exit code of a command of the operator; None when the service is to start."""
+    if args == ["init-pkcs11-keys"]:
+        return asyncio.run(init_keys_command(env))
+    if args == ["verify-journal"]:
+        return asyncio.run(verify_command(env))
+    if args[:1] == ["export-journal"]:
+        every = export_every(args[1:], env)
+        if every is None:
+            return asyncio.run(export_command(env))
+        return asyncio.run(export_service(env, every))
+    if args == ["verify-export"]:
+        return asyncio.run(verify_export_command(env))
+    if args == ["rotate-keys"]:
+        return asyncio.run(rotate_keys_command(env))
+    if args[:1] == ["export-exit"]:
+        return asyncio.run(export_exit_command(env, args[1:]))
+    return None
+
+
 def main() -> None:
     env = {**os.environ}
     env["CONNECTIONS_PROFILE"] = profile_of(env)
@@ -400,18 +524,10 @@ def main() -> None:
         )
     # The journal lines go to the service log for a collector outside the host.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    if sys.argv[1:] == ["init-pkcs11-keys"]:
-        sys.exit(asyncio.run(init_keys_command(env)))
+    code = command(sys.argv[1:], env)
+    if code is not None:
+        sys.exit(code)
     dsn = env["CONNECTIONS_DB_URL"]
-    if sys.argv[1:] == ["verify-journal"]:
-        sys.exit(asyncio.run(verify_command(env)))
-    if sys.argv[1:2] == ["export-journal"]:
-        every = export_every(sys.argv[2:], env)
-        if every is None:
-            sys.exit(asyncio.run(export_command(env)))
-        sys.exit(asyncio.run(export_service(env, every)))
-    if sys.argv[1:] == ["verify-export"]:
-        sys.exit(asyncio.run(verify_export_command(env)))
     # Migrations run as the owner of the schema; the service itself as a
     # member of connections_app, which cannot change the journal's triggers.
     owner = env.get("CONNECTIONS_MIGRATE_DB_URL", dsn)
@@ -425,13 +541,15 @@ def main() -> None:
     mandate_days, person_token_services, gates = person_rules(env)
     profile = env["CONNECTIONS_PROFILE"]
     tls = server_context(env)
+    audience = env.get("CONNECTIONS_AUDIENCE", "papaia-connections")
+    audit_transport = transport_from_env(env)
 
     async def serve() -> None:
         http = httpx.AsyncClient()
         verifier = TokenVerifier.from_issuer(
             env["CONNECTIONS_OIDC_ISSUER"],
             http,
-            audience=env.get("CONNECTIONS_AUDIENCE", "papaia-connections"),
+            audience=audience,
             person_clients=set(filter(None, env.get("CONNECTIONS_PERSON_CLIENTS", "").split(","))),
             service_clients=services,
             delegate_clients=gates,
@@ -451,7 +569,7 @@ def main() -> None:
             person_token_services=person_token_services,
         )
         config = uvicorn.Config(
-            create_app(registry, verifier),
+            create_app(registry, verifier, audience=audience),
             host="0.0.0.0",  # noqa: S104 - inside its container network
             port=int(env.get("CONNECTIONS_PORT", "8080")),
             log_level="info",
@@ -461,7 +579,23 @@ def main() -> None:
         # uvicorn's own TLS settings cannot demand TLS 1.3; the server uses
         # the context of the loaded configuration, so it is replaced here.
         config.ssl = tls
-        await uvicorn.Server(config).serve()
+        # One delivery loop for the audit outbox; without a client certificate
+        # the rows wait in the outbox and its depth shows under /metrics.
+        stop, delivery = asyncio.Event(), None
+        if audit_transport is None:
+            logging.getLogger("papaia_connections.audit").warning(
+                "audit delivery is off (CONNECTIONS_AUDIT_*): rows stay in the outbox"
+            )
+        else:
+            writer = store.audit_writer(ThreadedIngestTransport(audit_transport))
+            delivery = asyncio.create_task(writer.run(stop))
+        try:
+            await uvicorn.Server(config).serve()
+        finally:
+            stop.set()
+            if delivery is not None:
+                with suppress(asyncio.CancelledError):
+                    await delivery
 
     asyncio.run(serve())
 

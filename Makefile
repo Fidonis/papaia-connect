@@ -32,12 +32,13 @@ VERSION ?= $(shell git rev-parse --short=12 HEAD)
 LICENSE_INPUTS := --python-project . --records licenses/images.json
 
 .PHONY: help lint lint-style typecheck test test-live test-hsm test-s3 check-words check-static \
+	check-manifest \
 	check-licenses notice check-commits check-pr-title secrets image sbom vulns publish ci-local
 
 help: ## List the targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-lint: lint-style typecheck check-words check-static check-licenses ## Every static check
+lint: lint-style typecheck check-words check-static check-manifest check-licenses ## Every static check
 
 lint-style: ## ruff, yamllint, shellcheck and hadolint
 	$(UV_RUN) ruff check .
@@ -73,6 +74,11 @@ check-words: ## Denied terms in tracked and new files
 check-static: ## Conformance: static suite of the kit over the server code
 	mkdir -p $(DIST)
 	$(KIT) conformance static src/papaia_connections --junit $(DIST)/conformance-static.xml
+
+check-manifest: ## Conformance: manifest suite of the kit over the catalog entry
+	mkdir -p $(DIST)
+	$(KIT) conformance manifest --core-profile deploy/catalog/exposes.yaml \
+		--junit $(DIST)/conformance-manifest.xml
 
 check-licenses: ## Licenses of dependencies and images; THIRD_PARTY_LICENSES.md is current
 	mkdir -p $(DIST)

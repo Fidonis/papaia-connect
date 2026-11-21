@@ -103,9 +103,13 @@ class TokenVerifier:
             aud = claims["aud"]
             if (aud if isinstance(aud, list) else [aud]) != [self.audience]:
                 return None
-            return Caller.delegated(self.delegate_clients[client], str(claims["sub"]))
+            return Caller.delegated(
+                self.delegate_clients[client], str(claims["sub"]), client=client
+            )
         if client in self.service_clients:
-            return Caller.service(self.service_clients[client])
+            return Caller.service(
+                self.service_clients[client], client=client, subject=str(claims["sub"])
+            )
         if client in self.person_clients:
             access = claims.get("realm_access")
             roles = access.get("roles", []) if isinstance(access, dict) else []
@@ -113,6 +117,9 @@ class TokenVerifier:
             if not isinstance(roles, list) or not isinstance(groups, list):
                 return None
             return Caller.person(
-                str(claims["sub"]), {str(g) for g in groups}, {str(r) for r in roles}
+                str(claims["sub"]),
+                {str(g) for g in groups},
+                {str(r) for r in roles},
+                client=client,
             )
         return None

@@ -86,6 +86,64 @@ rights.
   service (mode 0600) and is changed afterwards; the record of the ceremony
   lists who was present, the token serial and the key ids printed.
 
+## Catalog entry
+
+The registry is the catalog entry `connections` of the platform (kind `rest`,
+audience `papaia-connections`, contract generation 9):
+[`deploy/catalog/exposes.yaml`](deploy/catalog/exposes.yaml). The core keeps
+the file as the `exposes.yaml` of its profile `connections`. Each route is one
+operation of the entry; a test compares both, and `make check-manifest` runs
+the manifest suite of papaia-kit over the file. The entry also declares the
+role `connections-admin`, the two volumes, where secrets are kept
+(`storage.secrets`), the stored personal data and the exit export. The sealed
+hand-over (`hand-over/v3`) stays a contract of its own: `use_account` returns
+the sealed form, and services open it with the client of this package
+(`papaia_connections.client`), never with code of their own.
+
+A request body holds the fields of its operation only; an unknown field is
+refused with `CONNECTIONS-INVALID`.
+
+## Minimum standard of the credential store
+
+| Rule | How the registry keeps it |
+|---|---|
+| Declared | `storage.secrets` of the catalog entry: the database (sealed values, wrapped data keys) and the key volume (master keys, journal key) |
+| Envelope encryption, key outside the database | one AES-256-GCM data key per account, wrapped by a key file of the key volume, a key service or a hardware module |
+| Never readable | no route returns a credential; services get it only sealed to a key of their own for one call; the exit export holds none; a test calls every operation with every kind of caller |
+| Every use recorded | journal entry and audit row in the transaction of the hand-over; a hand-over that cannot be recorded does not happen |
+| Key change in one step | `python -m papaia_connections.main rotate-keys` |
+
+**Key change.** `rotate-keys` makes a new master key (key files), seals every
+stored credential again with a new data key and a new nonce under the active
+master key, and removes the key files nothing needs any more. Afterwards a
+kept copy of an old master key, and an old data key, open nothing that is
+stored. It prints counts and key ids only, writes the journal entries
+`keys.rotated` and `keys.retired` and one audit row, and can run while the
+service runs. With the key provider `openbao` or `pkcs11` the new key version
+is made at the key service or in the token first and the old one is switched
+off there afterwards. The steps for operators (German):
+[`docs/betrieb/schluesseltausch.md`](docs/betrieb/schluesseltausch.md).
+
+**Audit.** Every use of an account, every write and delete, every refused call
+and every call of a service leaves one row in the format `papaia.audit/1`
+(catalog id, operation, effect, subject, client, result, the registry's error
+code, the id of the object) with the correlation id of the request
+(`X-Papaia-Correlation-Id`; a missing or invalid one is replaced, the answer
+carries it). A row never holds a value, a token or a text of the request. Rows
+are written to the outbox tables of papaia-kit in the registry's database and
+sent to the audit service over mutual TLS (`CONNECTIONS_AUDIT_*`); they leave
+the outbox once acknowledged. Without the certificate they wait there;
+`papaia_audit_outbox_depth{source="papaia-connections"}` under `/metrics`
+shows how many. The token check names the client and, for a service, the
+subject of each caller; a caller it cannot name is not signed in. A request
+without a valid token is refused before any operation and leaves no row.
+
+**Exit export.** `python -m papaia_connections.main export-exit --out FILE`
+writes targets, accounts and mandates as one JSON document
+(`papaia.connections-export/1`,
+[`schemas/connections-export-1.json`](schemas/connections-export-1.json)) to a
+new file only its owner can read. Credentials are not part of it.
+
 The service runs as a core service of the platform. Development: `make lint
 test`; against the development database `make test-live`, against SoftHSM2
 `make test-hsm`, against an S3 server with object lock `make test-s3` (both
@@ -109,6 +167,9 @@ targets only:
 | image | `image sbom` | image for `linux/amd64` and `linux/arm64` as OCI archive, CycloneDX SBOM per platform |
 | vulnerabilities | `vulns` | no critical finding in the image |
 | publish (tags `v*` only) | `publish` | push by tag, signature on the digest, SBOM attestation per platform |
+
+`make lint` additionally runs `check-manifest` (manifest suite of papaia-kit
+over the catalog entry); the unit tests run the same suite.
 
 The tools of these jobs run in containers pinned by tag and digest (see the
 `*_IMAGE` variables of the Makefile). The image carries the labels

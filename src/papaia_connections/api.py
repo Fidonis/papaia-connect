@@ -7,6 +7,12 @@ Two kinds of callers, both with a token of the platform's identity provider:
 - **Services** of the platform list the accounts a person lets them use and
   fetch credentials sealed for one call. A service token never manages
   accounts.
+
+Every route is one operation of the catalog entry `connections`
+(`deploy/catalog/exposes.yaml`). A request body is an object with the fields
+of its operation only. Uses, writes, deletes, refusals and calls of services
+leave an audit row with the correlation id of the request
+(`X-Papaia-Correlation-Id`), which the answer repeats.
 """
 
 from __future__ import annotations
@@ -21,7 +27,17 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from papaia_kit.correlation import correlation_id_from_headers
 
+from papaia_connections.audit import (
+    PENDING,
+    SOURCE,
+    Operation,
+    Pending,
+    finished,
+    operation_event,
+    refer,
+)
 from papaia_connections.model import Account, Person, RegistryError, Target
 from papaia_connections.registry import Registry
 
@@ -31,6 +47,7 @@ BODY_MAX = 16 * 1024
 SECRET_FIELDS_MAX = 8
 SECRET_KEY_MAX = 64
 SECRET_VALUE_MAX = 4096
+CORRELATION_HEADER = "X-Papaia-Correlation-Id"
 # Calls of one service to the use endpoints: burst and refill per second.
 USE_RATE = (100, 50.0)
 
@@ -54,13 +71,19 @@ STATUS = {
 @dataclass(frozen=True)
 class Caller:
     """A person (subject, groups), a service of the platform (its name), or a
-    service acting with the token of a person (`delegated`: name and person)."""
+    service acting with the token of a person (`delegated`: name and person).
+
+    `client` is the client the token was issued to and `subject` the subject
+    of a service's token; both only name the caller in the audit row.
+    """
 
     kind: str
     name: str
     groups: frozenset[str] = frozenset()
     roles: frozenset[str] = frozenset()
     on_behalf: str = ""
+    client: str = ""
+    subject: str = ""
 
     @classmethod
     def person(
@@ -68,16 +91,26 @@ class Caller:
         subject: str,
         groups: set[str] | frozenset[str],
         roles: set[str] | frozenset[str] = frozenset(),
+        *,
+        client: str = "",
     ) -> Caller:
-        return cls("person", subject, frozenset(groups) | frozenset(roles), frozenset(roles))
+        return cls(
+            "person", subject, frozenset(groups) | frozenset(roles), frozenset(roles), client=client
+        )
 
     @classmethod
-    def service(cls, name: str) -> Caller:
-        return cls("service", name)
+    def service(cls, name: str, *, client: str = "", subject: str = "") -> Caller:
+        return cls("service", name, client=client, subject=subject)
 
     @classmethod
-    def delegated(cls, service: str, person: str) -> Caller:
-        return cls("delegated", service, on_behalf=person)
+    def delegated(cls, service: str, person: str, *, client: str = "") -> Caller:
+        return cls("delegated", service, on_behalf=person, client=client)
+
+    def acting(self) -> tuple[str, str | None]:
+        """Subject and, for a service, its service account, as the audit names them."""
+        if self.kind == "service":
+            return self.subject, self.client
+        return (self.on_behalf if self.kind == "delegated" else self.name), None
 
     def as_person(self) -> Person:
         if self.kind != "person":
@@ -184,7 +217,8 @@ class Bucket:
         return True
 
 
-async def _json(request: Request) -> dict[str, Any]:
+async def _json(request: Request, *fields: str) -> dict[str, Any]:
+    """The body as an object with fields of `fields` only."""
     declared = request.headers.get("Content-Length", "")
     if declared.isdigit() and int(declared) > BODY_MAX:
         raise RegistryError("CONNECTIONS-TOO-LARGE")
@@ -199,6 +233,8 @@ async def _json(request: Request) -> dict[str, Any]:
         raise RegistryError("CONNECTIONS-INVALID", "body is not JSON") from None
     if not isinstance(body, dict):
         raise RegistryError("CONNECTIONS-INVALID", "body must be an object")
+    if not set(body) <= set(fields):
+        raise RegistryError("CONNECTIONS-INVALID", "unknown field")
     return body
 
 
@@ -212,7 +248,11 @@ def _secret(value: Any) -> dict[str, str]:
 
 
 def create_app(  # noqa: C901, PLR0915
-    registry: Registry, verify: Verify, *, use_rate: tuple[int, float] = USE_RATE
+    registry: Registry,
+    verify: Verify,
+    *,
+    use_rate: tuple[int, float] = USE_RATE,
+    audience: str = SOURCE,
 ) -> FastAPI:
     bucket = Bucket(*use_rate)
 
@@ -236,29 +276,66 @@ def create_app(  # noqa: C901, PLR0915
 
     metrics = Metrics()
     app = FastAPI(title="papaia-connections", openapi_url=None, docs_url=None, redoc_url=None)
+    # The operations served, for the comparison with the catalog entry.
+    app.state.operations = []
 
-    def route(method: str, path: str, status: int = 200) -> Callable[[Handler], Handler]:
+    async def record(pending: Pending, code: str | None = None) -> None:
+        """The row of a call that wrote none in a transaction of its own."""
+        if pending.written or (code is None and not pending.on_success):
+            return
+        async with registry.store.atomic():
+            await registry.store.audit(finished(pending.event, code))
+        pending.written = True
+
+    def route(
+        method: str, path: str, status: int = 200, *, op: str, effect: str, always: bool = False
+    ) -> Callable[[Handler], Handler]:
+        operation = Operation(op, method, path, effect, always)
+        app.state.operations.append(operation)
+
         def wrap(fn: Handler) -> Handler:
             async def endpoint(request: Request) -> Response:
                 started = time.monotonic()
-                response = await handle(request)
+                correlation_id = correlation_id_from_headers(request.headers)
+                response = await handle(request, correlation_id)
+                response.headers[CORRELATION_HEADER] = correlation_id
                 metrics.observe(path, response.status_code, time.monotonic() - started)
                 return response
 
-            async def handle(request: Request) -> Response:
+            async def handle(request: Request, correlation_id: str) -> Response:
                 auth = request.headers.get("Authorization", "")
                 caller = None
                 if auth.startswith("Bearer "):
                     found = verify(auth.removeprefix("Bearer "))
                     caller = await found if inspect.isawaitable(found) else found
-                if caller is None:
+                # A caller the token check cannot name by client and subject
+                # could not be recorded, so it is not signed in.
+                if caller is None or not caller.client or not caller.acting()[0]:
                     return _error("CONNECTIONS-UNAUTHENTICATED")
+                sub, account = caller.acting()
+                pending = Pending(
+                    operation_event(
+                        operation,
+                        sub=sub,
+                        service_account=account,
+                        azp=caller.client,
+                        aud=audience,
+                        correlation_id=correlation_id,
+                    ),
+                    on_success=effect != "read" or always or caller.kind == "service",
+                )
+                token = PENDING.set(pending)
                 try:
                     if caller.kind == "person":
                         await registry.seen(caller.as_person())
-                    return await fn(request, caller)
+                    response = await fn(request, caller)
+                    await record(pending)
+                    return response
                 except RegistryError as exc:
+                    await record(pending, exc.code)
                     return _error(exc.code)
+                finally:
+                    PENDING.reset(token)
 
             app.add_api_route(path, endpoint, methods=[method], status_code=status)
             return fn
@@ -282,71 +359,84 @@ def create_app(  # noqa: C901, PLR0915
 
     async def scrape() -> Response:
         held = len(await registry.store.holds())
-        return Response(metrics.render(held), media_type="text/plain; version=0.0.4")
+        depth = await registry.store.audit_depth()
+        text = metrics.render(held) + (
+            "# TYPE papaia_audit_outbox_depth gauge\n"
+            f'papaia_audit_outbox_depth{{source="{SOURCE}"}} {depth}\n'
+        )
+        return Response(text, media_type="text/plain; version=0.0.4")
 
     app.add_api_route("/metrics", scrape, methods=["GET"])
 
     async def described(accounts: list[Account]) -> list[dict[str, Any]]:
         return [_account(a, await registry.store.target(a.target_id)) for a in accounts]
 
-    @route("GET", "/api/v1/services")
+    @route("GET", "/api/v1/services", op="list_services", effect="read")
     async def services(request: Request, caller: Caller) -> Response:
         return JSONResponse({"services": list(registry.services)})
 
-    @route("GET", "/api/v1/me/uses")
+    @route("GET", "/api/v1/me/uses", op="list_uses", effect="read")
     async def uses(request: Request, caller: Caller) -> Response:
         return JSONResponse({"uses": await registry.uses_of(caller.as_person())})
 
-    @route("GET", "/api/v1/me/mandates")
+    @route("GET", "/api/v1/me/mandates", op="list_mandates", effect="read")
     async def mandates(request: Request, caller: Caller) -> Response:
         return JSONResponse({"mandates": await registry.mandates_of(caller.as_person())})
 
-    @route("DELETE", "/api/v1/me/mandates/{account}/{service}", 204)
+    @route(
+        "DELETE", "/api/v1/me/mandates/{account}/{service}", 204, op="end_mandate", effect="delete"
+    )
     async def end_mandate(request: Request, caller: Caller) -> Response:
         p = request.path_params
+        refer("account", p["account"])
         await registry.end_mandate(caller.as_person(), p["account"], p["service"])
         return Response(status_code=204)
 
-    @route("GET", "/api/v1/services/held")
+    @route("GET", "/api/v1/services/held", op="list_held_services", effect="read")
     async def held(request: Request, caller: Caller) -> Response:
         if not caller.as_person().admin:
             raise RegistryError("CONNECTIONS-FORBIDDEN")
         return JSONResponse({"held": sorted(await registry.store.holds())})
 
-    @route("POST", "/api/v1/services/{service}/release", 204)
+    @route("POST", "/api/v1/services/{service}/release", 204, op="release_service", effect="write")
     async def release(request: Request, caller: Caller) -> Response:
         await registry.release_service(caller.as_person(), request.path_params["service"])
         return Response(status_code=204)
 
-    @route("GET", "/api/v1/targets")
+    @route("GET", "/api/v1/targets", op="list_targets", effect="read")
     async def targets(request: Request, caller: Caller) -> Response:
         found = await registry.targets_for(caller.as_person())
         return JSONResponse({"targets": [_target(t) for t in found]})
 
-    @route("POST", "/api/v1/targets", 201)
+    @route("POST", "/api/v1/targets", 201, op="propose_target", effect="write")
     async def propose(request: Request, caller: Caller) -> Response:
-        t = await registry.propose_target(caller.as_person(), await _json(request))
+        fields = ("protocol", "host", "port", "max_class", "groups", "tls")
+        t = await registry.propose_target(caller.as_person(), await _json(request, *fields))
         return JSONResponse(_target(t), 201)
 
-    @route("POST", "/api/v1/targets/{target_id}/approve")
+    @route("POST", "/api/v1/targets/{target_id}/approve", op="approve_target", effect="write")
     async def approve(request: Request, caller: Caller) -> Response:
+        refer("target", request.path_params["target_id"])
         t = await registry.approve_target(caller.as_person(), request.path_params["target_id"])
         return JSONResponse(_target(t))
 
-    @route("POST", "/api/v1/targets/{target_id}/withdraw")
+    @route("POST", "/api/v1/targets/{target_id}/withdraw", op="withdraw_target", effect="write")
     async def withdraw(request: Request, caller: Caller) -> Response:
+        refer("target", request.path_params["target_id"])
         t = await registry.withdraw_target(caller.as_person(), request.path_params["target_id"])
         return JSONResponse(_target(t))
 
-    @route("GET", "/api/v1/me/accounts")
+    @route("GET", "/api/v1/me/accounts", op="list_accounts", effect="read")
     async def mine(request: Request, caller: Caller) -> Response:
         accounts = await registry.accounts_of(caller.as_person())
         return JSONResponse({"accounts": await described(accounts)})
 
-    @route("POST", "/api/v1/me/accounts", 201)
+    @route("POST", "/api/v1/me/accounts", 201, op="add_account", effect="write")
     async def add(request: Request, caller: Caller) -> Response:
         person = caller.as_person()
-        body = await _json(request)
+        body = await _json(
+            request, "target", "label", "username", "secret", "team", "services", "path"
+        )
         secret = _secret(body.get("secret"))
         services = body.get("services")
         if services is not None and not isinstance(services, list):
@@ -364,9 +454,10 @@ def create_app(  # noqa: C901, PLR0915
         [out] = await described([account])
         return JSONResponse(out, 201)
 
-    @route("PATCH", "/api/v1/me/accounts/{account_id}")
+    @route("PATCH", "/api/v1/me/accounts/{account_id}", op="set_account_services", effect="write")
     async def change(request: Request, caller: Caller) -> Response:
-        body = await _json(request)
+        refer("account", request.path_params["account_id"])
+        body = await _json(request, "services")
         services = body.get("services")
         if not isinstance(services, list):
             raise RegistryError("CONNECTIONS-INVALID", "services")
@@ -376,15 +467,16 @@ def create_app(  # noqa: C901, PLR0915
         [out] = await described([account])
         return JSONResponse(out)
 
-    @route("DELETE", "/api/v1/me/accounts/{account_id}", 204)
+    @route("DELETE", "/api/v1/me/accounts/{account_id}", 204, op="delete_account", effect="delete")
     async def delete(request: Request, caller: Caller) -> Response:
+        refer("account", request.path_params["account_id"])
         await registry.delete_account(caller.as_person(), request.path_params["account_id"])
         return Response(status_code=204)
 
-    @route("POST", "/api/v1/use/accounts")
+    @route("POST", "/api/v1/use/accounts", op="list_usable_accounts", effect="read")
     async def usable(request: Request, caller: Caller) -> Response:
         service = limited(caller)
-        body = await _json(request)
+        body = await _json(request, "person", "protocol")
         person, protocol = for_person(caller, body), body.get("protocol")
         if protocol is not None and not isinstance(protocol, str):
             raise RegistryError("CONNECTIONS-INVALID", "protocol")
@@ -393,10 +485,11 @@ def create_app(  # noqa: C901, PLR0915
         )
         return JSONResponse({"accounts": await described(accounts)})
 
-    @route("POST", "/api/v1/use")
+    @route("POST", "/api/v1/use", op="use_account", effect="read", always=True)
     async def use(request: Request, caller: Caller) -> Response:
         service = limited(caller)
-        body = await _json(request)
+        body = await _json(request, "person", "account", "public_key", "client_nonce")
+        refer("account", str(body.get("account", "")))
         handed = await registry.use(
             service,
             for_person(caller, body),

@@ -37,7 +37,14 @@ def test_a_service_lists_and_fetches_an_account(tmp_path: Path) -> None:
         a = await reg.add_account(
             ANNA, t.id, label="Post", username="anna", secret={"password": "pw-1"}
         )
-        app = create_app(reg, lambda tok: Caller.service("assist") if tok == "svc" else None)
+        app = create_app(
+            reg,
+            lambda tok: (
+                Caller.service("assist", client="assist-core", subject="svc-1")
+                if tok == "svc"
+                else None
+            ),
+        )
         http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://r")
 
         async def token() -> str:
@@ -77,7 +84,14 @@ def test_a_destination_changed_on_the_way_is_not_used(tmp_path: Path) -> None:
         a = await reg.add_account(
             ANNA, t.id, label="Post", username="anna", secret={"password": "pw-1"}
         )
-        app = create_app(reg, lambda tok: Caller.service("assist") if tok == "svc" else None)
+        app = create_app(
+            reg,
+            lambda tok: (
+                Caller.service("assist", client="assist-core", subject="svc-1")
+                if tok == "svc"
+                else None
+            ),
+        )
         inner = httpx.ASGITransport(app=app)
 
         class OnPath(httpx.AsyncBaseTransport):

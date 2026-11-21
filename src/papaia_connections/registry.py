@@ -10,6 +10,10 @@
 - A service gets credentials only for a person it acts for, sealed for one
   call, and only while the target is approved. Every hand-over is journalled
   without its value.
+- A change, its journal entry and its audit row (`papaia.audit/1`) commit
+  together: what cannot be recorded does not happen.
+- A key change re-encrypts every stored credential under a new data key and
+  removes the keys nothing needs any more.
 """
 
 from __future__ import annotations
@@ -23,6 +27,9 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Concatenate
 
+from papaia_kit.correlation import new_correlation_id
+
+from papaia_connections.audit import PENDING, config_event, finished, refer
 from papaia_connections.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
 from papaia_connections.journal import FileSigner, Signer, verify_structure
 from papaia_connections.model import (
@@ -68,11 +75,17 @@ def verify_chain(entries: Sequence[JournalEntry]) -> bool:
 def _atomic[**P, R](
     fn: Callable[Concatenate[Registry, P], Awaitable[R]],
 ) -> Callable[Concatenate[Registry, P], Coroutine[Any, Any, R]]:
-    """The change and its journal entry commit together (one transaction)."""
+    """The change, its journal entry and the audit row of the running request
+    commit together (one transaction)."""
 
     async def wrapper(registry: Registry, /, *args: P.args, **kwargs: P.kwargs) -> R:
         async with registry.store.atomic():
-            return await fn(registry, *args, **kwargs)
+            out = await fn(registry, *args, **kwargs)
+            pending = PENDING.get()
+            if pending is not None and pending.on_success and not pending.written:
+                await registry.store.audit(finished(pending.event))
+                pending.written = True
+            return out
 
     functools.update_wrapper(wrapper, fn)
 
@@ -161,6 +174,7 @@ class Registry:
         if self.profile == "kritis" and not fields["tls"]:
             raise RegistryError("CONNECTIONS-INVALID", "a target without TLS")
         target = Target(uuid.uuid4().hex, **fields, state="proposed", proposed_by=by.subject)
+        refer("target", target.id)
         await self.store.put_target(target)
         await self._log(
             "target.proposed",
@@ -243,6 +257,7 @@ class Registry:
         account = Account(
             uuid.uuid4().hex, target.id, owner, label, username, chosen, by.subject, path
         )
+        refer("account", account.id)
         values = {**{k: str(v) for k, v in secret.items()}, "username": username}
         await self.store.put_account(
             account, await seal_values(self.keys, account.id, target.id, values)
@@ -514,6 +529,47 @@ class Registry:
         if changed:
             await self._log("keys.rotated", "registry", {"kid": self.keys.active, "count": changed})
         return changed
+
+    async def rotate_keys(self) -> tuple[int, list[str]]:
+        """The key change of this store in one step: (credentials re-encrypted, keys retired).
+
+        With key files a new master key is made and becomes the active one.
+        Every stored credential is then sealed again: new data key, new nonce,
+        wrapped by the active master key. Key files nothing needs any more are
+        removed, so a kept copy of an old key opens nothing that is stored.
+        With a key service or a hardware module the new key version is made
+        there before this step and the old one is switched off there after it.
+        """
+        if isinstance(self.keys, MasterKeys):
+            taken, n = set(self.keys.kids()), len(self.keys.kids()) + 1
+            while f"k{n}" in taken:
+                n += 1
+            self.keys.add(f"k{n}", activate=True)
+        count = await self._reseal()
+        retired = []
+        if isinstance(self.keys, MasterKeys):
+            # An account added while the change ran may still sit on an old key.
+            needed = await self.store.kids_in_use() | {self.keys.active}
+            for kid in sorted(set(self.keys.kids()) - needed):
+                await self.retire_master(kid)
+                retired.append(kid)
+        return count, retired
+
+    @_atomic
+    async def _reseal(self) -> int:
+        count = 0
+        for env in await self.store.envelopes():
+            account = await self.store.account(env.account_id)
+            if account is None:
+                continue
+            values = await open_values(self.keys, env, account.target_id)
+            await self.store.put_envelope(
+                await seal_values(self.keys, account.id, account.target_id, values)
+            )
+            count += 1
+        await self._log("keys.rotated", "registry", {"kid": self.keys.active, "count": count})
+        await self.store.audit(config_event("rotate-keys", new_correlation_id(), count))
+        return count
 
     async def retire_master(self, kid: str) -> None:
         """Remove a master key file only when no stored credential still needs it."""

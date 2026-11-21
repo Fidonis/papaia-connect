@@ -779,6 +779,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "jinja2" },
+    { name = "papaia-kit" },
     { name = "pyjwt" },
     { name = "python-multipart" },
     { name = "uvicorn" },
@@ -792,7 +793,6 @@ hsm = [
 [package.dev-dependencies]
 dev = [
     { name = "mypy" },
-    { name = "papaia-kit" },
     { name = "pytest" },
     { name = "python-pkcs11" },
     { name = "ruff" },
@@ -807,6 +807,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.116" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "jinja2", specifier = ">=3.1.6" },
+    { name = "papaia-kit", path = "vendor/papaia-kit/0.1.0/papaia_kit-0.1.0-py3-none-any.whl" },
     { name = "pyjwt", specifier = ">=2.10" },
     { name = "python-multipart", specifier = ">=0.0.20" },
     { name = "python-pkcs11", marker = "extra == 'hsm'", specifier = ">=0.10.1" },
@@ -817,7 +818,6 @@ provides-extras = ["hsm"]
 [package.metadata.requires-dev]
 dev = [
     { name = "mypy", specifier = ">=1.17" },
-    { name = "papaia-kit", path = "vendor/papaia-kit/0.1.0/papaia_kit-0.1.0-py3-none-any.whl" },
     { name = "pytest", specifier = ">=8.4" },
     { name = "python-pkcs11", specifier = ">=0.10.1" },
     { name = "ruff", specifier = ">=0.12" },

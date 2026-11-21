@@ -19,6 +19,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 import asyncpg
+from papaia_kit.audit.transport import AsyncIngestTransport
+from papaia_kit.audit.writer import AsyncAuditWriter
 
 from papaia_connections.crypto import Envelope
 from papaia_connections.journal import Signer
@@ -177,10 +179,69 @@ def _envelope(r: Any) -> Envelope:
     )
 
 
+def numbered(sql: str) -> str:
+    """A statement of the kit's outbox (placeholders `%s`) with the numbered
+    parameters this driver takes; the text is the kit's, values stay parameters."""
+    parts = sql.split("%s")
+    return parts[0] + "".join(f"${i}{part}" for i, part in enumerate(parts[1:], 1))
+
+
+class _Rows:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = [tuple(r) for r in rows]
+
+    async def fetchone(self) -> tuple[Any, ...] | None:
+        return self._rows[0] if self._rows else None
+
+    async def fetchall(self) -> list[tuple[Any, ...]]:
+        return self._rows
+
+
+class _Outbox:
+    """What the kit's audit writer needs of a connection, over this driver.
+
+    Inside `DbStore.atomic` the connection is the open transaction and its end
+    commits; a connection of the pool commits each statement on its own.
+    """
+
+    def __init__(self, con: Any) -> None:
+        self._con = con
+
+    async def execute(self, sql: str, params: Any = (), /) -> _Rows:
+        return _Rows(await self._con.fetch(numbered(sql), *params))
+
+    async def commit(self) -> None:
+        return None
+
+
+class _Undelivered:
+    """The writer of the store only fills the outbox; delivery has its own writer."""
+
+    async def send(self, body: bytes) -> bytes:
+        raise RuntimeError("this writer does not deliver")
+
+
 class DbStore:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self.pool = pool
         self._tx: ContextVar[Any] = ContextVar("tx", default=None)
+        self._audit = self.audit_writer(_Undelivered())
+
+    @asynccontextmanager
+    async def _outbox(self) -> AsyncIterator[_Outbox]:
+        async with self.pool.acquire() as con:
+            yield _Outbox(con)
+
+    def audit_writer(self, transport: AsyncIngestTransport) -> AsyncAuditWriter:
+        """The kit's writer over the outbox of this database; run one delivery loop."""
+        return AsyncAuditWriter(self._outbox, transport, dialect="postgres")
+
+    async def audit(self, event: dict[str, Any]) -> None:
+        async with self.atomic():
+            await self._audit.write(_Outbox(self._db()), event)
+
+    async def audit_depth(self) -> int:
+        return (await self._audit.status()).depth
 
     @classmethod
     async def connect(cls, dsn: str, *, max_size: int = 10) -> DbStore:

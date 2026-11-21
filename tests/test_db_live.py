@@ -1,8 +1,13 @@
-"""The registry against the development database (deploy/dev/compose.yaml)."""
+"""The registry against the development database (deploy/dev/compose.yaml).
+
+`CONNECTIONS_TEST_DB_URL` names another database for the run.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import uuid
 from pathlib import Path
 
@@ -17,7 +22,10 @@ from papaia_connections.sealing import open_sealed, recipient_key
 
 pytestmark = pytest.mark.live
 
-DSN = "postgresql://connections:dev-only-db@127.0.0.1:56732/connections_test"
+DSN = os.environ.get(
+    "CONNECTIONS_TEST_DB_URL",
+    "postgresql://connections:dev-only-db@127.0.0.1:56732/connections_test",
+)
 ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
 ADMIN2 = Person("erik", frozenset({"staff"}), frozenset({"connections-admin"}))
 ANNA = Person("anna", frozenset({"staff"}))
@@ -330,5 +338,70 @@ def test_mandates_in_the_database(tmp_path: Path) -> None:
             await reg.delete_account(anna, aid)
         finally:
             await store.pool.close()
+
+    asyncio.run(run())
+
+
+def test_audit_rows_commit_with_the_change_and_leave_once_acknowledged(tmp_path: Path) -> None:
+    class Acknowledging:
+        def __init__(self) -> None:
+            self.lines: list[dict[str, object]] = []
+
+        async def send(self, body: bytes) -> bytes:
+            rows = [json.loads(line) for line in body.decode().splitlines()]
+            self.lines += rows
+            acks = [{"source_seq": r["source_seq"], "seq": r["source_seq"]} for r in rows]
+            return json.dumps({"acknowledged": acks}).encode()
+
+    async def run() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        reg = Registry(store, MasterKeys.create(tmp_path / "k", kid="k1"), services=["assist"])
+        t = await reg.propose_target(
+            ADMIN,
+            {
+                "protocol": "imap",
+                "host": f"{uuid.uuid4().hex}.example.test",
+                "port": 993,
+                "max_class": "personal",
+                "groups": ["staff"],
+            },
+        )
+        a = await reg.add_account(
+            ANNA, t.id, label="Post", username="anna", secret={"password": "pw-db"}
+        )
+        before = await store.audit_depth()
+        count, retired = await reg.rotate_keys()
+        assert count >= 1 and retired == ["k1"]
+        assert await store.audit_depth() == before + 1
+        _, public = recipient_key()
+        assert (await reg.use("assist", "anna", a.id, public, "n-db")).reference
+
+        # A row written in a transaction that fails is gone with it, and its number too.
+        last = await store.pool.fetchval("SELECT last_source_seq FROM audit_outbox_state")
+        event = {
+            **json.loads(
+                await store.pool.fetchval(
+                    "SELECT body FROM audit_outbox ORDER BY source_seq DESC LIMIT 1"
+                )
+            )
+        }
+        del event["source_seq"]
+        with pytest.raises(RuntimeError):
+            async with store.atomic():
+                await store.audit(event)
+                raise RuntimeError("undo")
+        assert await store.pool.fetchval("SELECT last_source_seq FROM audit_outbox_state") == last
+        with pytest.raises(asyncpg.PostgresError):
+            await store.pool.execute("UPDATE audit_outbox_state SET last_source_seq = 0")
+
+        transport = Acknowledging()
+        result = await store.audit_writer(transport).deliver_once()
+        assert result.ok and result.acknowledged == result.sent >= 1
+        assert await store.audit_depth() == 0
+        assert transport.lines[-1]["event"] == "config_changed"
+        assert "pw-db" not in json.dumps(transport.lines)
+        await reg.delete_account(ANNA, a.id)
+        await store.pool.close()
 
     asyncio.run(run())

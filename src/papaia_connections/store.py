@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Iterable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
+
+from papaia_kit.audit.outbox import prepare_row
 
 from papaia_connections.crypto import Envelope
 from papaia_connections.model import GENESIS, Account, JournalEntry, RegistryError, Target, chained
@@ -59,6 +62,18 @@ class Store(Protocol):
         ...
 
     async def journal(self) -> list[JournalEntry]: ...
+
+    async def audit(self, event: dict[str, Any]) -> None:
+        """Put one `papaia.audit/1` row into the outbox, in the open transaction.
+
+        The store numbers the rows without gaps; an event the format refuses
+        raises and nothing is written.
+        """
+        ...
+
+    async def audit_depth(self) -> int:
+        """Rows of the outbox the audit service has not acknowledged yet."""
+        ...
 
     async def uses_of(self, person: str, limit: int) -> list[JournalEntry]:
         """The latest `account.used` entries naming this person, newest first."""
@@ -127,6 +142,7 @@ class MemoryStore:
     _mandates: dict[tuple[str, str], float | None] = field(default_factory=dict)
     _exports: dict[str, tuple[int, str, str]] = field(default_factory=dict)
     _exporting: bool = False
+    audit_rows: list[dict[str, Any]] = field(default_factory=list)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _inside: ContextVar[bool] = field(default_factory=lambda: ContextVar("inside", default=False))
 
@@ -142,6 +158,7 @@ class MemoryStore:
                 dict(self._envelopes),
                 list(self._journal),
                 dict(self._mandates),
+                list(self.audit_rows),
             )
             token = self._inside.set(True)
             try:
@@ -153,6 +170,7 @@ class MemoryStore:
                     self._envelopes,
                     self._journal,
                     self._mandates,
+                    self.audit_rows,
                 ) = state
                 raise
             finally:
@@ -230,6 +248,13 @@ class MemoryStore:
 
     async def journal(self) -> list[JournalEntry]:
         return list(self._journal)
+
+    async def audit(self, event: dict[str, Any]) -> None:
+        _, body = prepare_row(event, len(self.audit_rows) + 1)
+        self.audit_rows.append(json.loads(body))
+
+    async def audit_depth(self) -> int:
+        return len(self.audit_rows)
 
     async def uses_of(self, person: str, limit: int) -> list[JournalEntry]:
         found = [

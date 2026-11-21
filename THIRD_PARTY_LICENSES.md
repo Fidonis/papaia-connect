@@ -12,6 +12,7 @@ file with a fresh rendering.
 | anyio | 4.16.0 | MIT | permissive | runtime | Python | License-Expression; files: LICENSE |
 | asn1crypto | 1.5.1 | MIT | permissive | runtime | Python | License |
 | asyncpg | 0.32.0 | Apache-2.0 | permissive | runtime | Python | License-Expression; files: LICENSE |
+| attrs | 26.1.0 | MIT | permissive | runtime | Python | License-Expression; files: LICENSE |
 | certifi | 2026.10.23 | MPL-2.0 | weak | runtime | Python | License; files: LICENSE |
 | cffi | 2.1.1 | MIT-0 | permissive | runtime | Python | License-Expression; files: LICENSE |
 | click | 8.5.1 | BSD-3-Clause | permissive | runtime | Python | License-Expression; files: LICENSE.txt |
@@ -22,6 +23,8 @@ file with a fresh rendering.
 | httpx | 0.28.1 | BSD-3-Clause | permissive | runtime | Python | License |
 | idna | 3.20 | BSD-3-Clause | permissive | runtime | Python | License-Expression; files: LICENSE.md |
 | jinja2 | 3.1.6 | BSD-3-Clause | permissive | runtime | Python | verified: https://github.com/pallets/jinja/blob/3.1.6/LICENSE.txt |
+| jsonschema | 4.26.0 | MIT | permissive | runtime | Python | License-Expression; files: COPYING |
+| jsonschema-specifications | 2025.9.1 | MIT | permissive | runtime | Python | License-Expression; files: COPYING |
 | markupsafe | 3.0.4 | BSD-3-Clause | permissive | runtime | Python | License-Expression; files: LICENSE.txt |
 | opentelemetry-api | 1.45.2 | Apache-2.0 | permissive | runtime | Python | License-Expression; files: LICENSE |
 | papaia-kit | 0.1.0 | Apache-2.0 | permissive | runtime | Python | License-Expression; files: LICENSE, NOTICE |
@@ -31,6 +34,9 @@ file with a fresh rendering.
 | pyjwt | 2.15.1 | MIT | permissive | runtime | Python | License-Expression; files: AUTHORS.rst, LICENSE |
 | python-multipart | 0.0.34 | Apache-2.0 | permissive | runtime | Python | License-Expression; files: LICENSE.txt |
 | python-pkcs11 | 0.10.1 | MIT | permissive | runtime | Python | License-Expression; files: LICENSE |
+| pyyaml | 6.0.4 | MIT | permissive | runtime | Python | License; files: LICENSE |
+| referencing | 0.37.0 | MIT | permissive | runtime | Python | License-Expression; files: COPYING |
+| rpds-py | 2026.9.1 | MIT | permissive | runtime | Python | License-Expression; files: LICENSE |
 | starlette | 1.10.0 | BSD-3-Clause | permissive | runtime | Python | License-Expression; files: LICENSE.md |
 | typing-extensions | 4.16.0 | PSF-2.0 | permissive | runtime | Python | License-Expression; files: LICENSE |
 | typing-inspection | 0.4.5 | MIT | permissive | runtime | Python | License-Expression; files: LICENSE |
@@ -66,11 +72,8 @@ None.
 | postgres | 18.3@sha256:7e32e9833a6fb1c92c32552794cb6ed569d51b445a54907d35fc112ef39684db | PostgreSQL | permissive | test | image | records |
 | zricethezav/gitleaks | v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f | MIT | permissive | build | image | records |
 | ast-serialize | 0.13.1 | MIT | permissive | build | Python | License-Expression; files: LICENSE, crates/LICENSE |
-| attrs | 26.1.0 | MIT | permissive | build | Python | License-Expression; files: LICENSE |
 | colorama | 0.4.6 | BSD-3-Clause | permissive | build | Python | verified: https://github.com/tartley/colorama/blob/0.4.6/LICENSE.txt |
 | iniconfig | 2.3.1 | MIT | permissive | build | Python | License-Expression; files: LICENSE |
-| jsonschema | 4.26.0 | MIT | permissive | build | Python | License-Expression; files: COPYING |
-| jsonschema-specifications | 2025.9.1 | MIT | permissive | build | Python | License-Expression; files: COPYING |
 | librt | 0.16.0 | MIT | permissive | build | Python | License-Expression; files: LICENSE |
 | mypy | 2.4.1 | MIT | permissive | build | Python | License-Expression; files: LICENSE, mypy/typeshed/LICENSE |
 | mypy-extensions | 1.2.0 | MIT | permissive | build | Python | License-Expression; files: LICENSE |
@@ -79,9 +82,6 @@ None.
 | pluggy | 1.7.0 | MIT | permissive | build | Python | License; files: LICENSE |
 | pygments | 2.21.0 | BSD-2-Clause | permissive | build | Python | License-Expression; files: AUTHORS, LICENSE |
 | pytest | 9.2.0 | MIT | permissive | build | Python | License-Expression; files: LICENSE |
-| pyyaml | 6.0.4 | MIT | permissive | build | Python | License; files: LICENSE |
-| referencing | 0.37.0 | MIT | permissive | build | Python | License-Expression; files: COPYING |
-| rpds-py | 2026.9.1 | MIT | permissive | build | Python | License-Expression; files: LICENSE |
 | ruff | 0.17.5 | MIT | permissive | build | Python | License-Expression; files: LICENSE |
 | types-pyyaml | 6.0.12.20261030 | Apache-2.0 | permissive | build | Python | License-Expression; files: LICENSE |
 | yamllint | 1.38.0 | GPL-3.0-or-later | strong | build | Python | License-Expression; files: LICENSE |

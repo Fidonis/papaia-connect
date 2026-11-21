@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Exit export of the connection registry (papaia.connections-export/1)",
+  "description": "Targets, accounts and mandates of one installation. Credentials are never part of it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "exported_at", "targets", "accounts", "mandates"],
+  "properties": {
+    "format": {"const": "papaia.connections-export/1"},
+    "exported_at": {"type": "string", "format": "date-time"},
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "protocol", "host", "port", "tls", "max_class", "groups", "state", "proposed_by", "approved_by"],
+        "properties": {
+          "id": {"type": "string"},
+          "protocol": {"enum": ["imap", "caldav", "carddav", "smtp", "sql", "rest", "mcp"]},
+          "host": {"type": "string"},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "tls": {"type": "boolean"},
+          "max_class": {"enum": ["public", "internal", "partner_contact", "personal", "employee", "confidential", "special", "professional_secret"]},
+          "groups": {"type": "array", "items": {"type": "string"}},
+          "state": {"enum": ["proposed", "approved", "rejected", "withdrawn"]},
+          "proposed_by": {"type": "string"},
+          "approved_by": {"type": "string"}
+        }
+      }
+    },
+    "accounts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "target", "owner", "label", "username", "path", "services", "created_by"],
+        "properties": {
+          "id": {"type": "string"},
+          "target": {"type": "string"},
+          "owner": {"type": "string", "pattern": "^(person|group):"},
+          "label": {"type": "string"},
+          "username": {"type": "string"},
+          "path": {"type": "string"},
+          "services": {"type": "array", "items": {"type": "string"}},
+          "created_by": {"type": "string"}
+        }
+      }
+    },
+    "mandates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["account", "service", "expires_at"],
+        "properties": {
+          "account": {"type": "string"},
+          "service": {"type": "string"},
+          "expires_at": {"type": ["string", "null"], "format": "date-time"}
+        }
+      }
+    }
+  }
+}

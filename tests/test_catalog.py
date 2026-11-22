@@ -25,6 +25,10 @@ def test_the_entry_passes_the_manifest_suite_of_the_kit() -> None:
     assert kit(["conformance", "manifest", "--core-profile", str(ENTRY)]) == 0
 
 
+def test_the_reader_of_the_platform_catalog_passes_the_consumer_suite_of_the_kit() -> None:
+    assert kit(["conformance", "catalog-consumer"]) == 0
+
+
 def test_the_registry_is_the_entry_connections_of_generation_9() -> None:
     e = entry()
     assert (e["id"], e["kind"], e["audience"]) == ("connections", "rest", "papaia-connections")

@@ -96,11 +96,22 @@ def refer(kind: str, ident: str) -> None:
         pending.event["object_ref"] = {"type": kind, "id": ident}
 
 
+def flag(name: str) -> None:
+    """Mark the row of the running request (`selbstfreigabe`: the proposer approved)."""
+    pending = PENDING.get()
+    if pending is not None:
+        pending.event["detail"] = {**pending.event.get("detail", {}), name: True}
+
+
 def finished(event: Mapping[str, Any], code: str | None = None) -> dict[str, Any]:
-    """The row with its time and outcome: allowed, or refused with the registry's code."""
+    """The row with its time and outcome: allowed, or refused with the registry's code.
+
+    A refused row carries no flag: what it would mark did not happen.
+    """
     out = {**event, "time": timestamp(), "result": "allowed"}
     if code is not None:
         out |= {"result": "error" if code in ERRORS else "denied", "error_code": code}
+        out.pop("detail", None)
     return out
 
 

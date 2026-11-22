@@ -32,7 +32,8 @@ rights.
   creates one, it ends after `CONNECTIONS_MANDATE_DAYS` unless the person is
   active, and the person can end it (`/api/v1/me/mandates`). Under `kritis`
   mandates end within 30 days and a service with a gate never works without
-  the person's token.
+  the person's token. Decision record:
+  [ADR 0002](docs/adr/0002-hand-over-as-person.md).
 - **Write-once copy of the journal.** `python -m papaia_connections.main
   export-journal` copies the entries after the last copied one as a batch
   (one JSON object per line) to an S3-compatible bucket with object lock

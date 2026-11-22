@@ -21,6 +21,8 @@ DATA_CLASSES = (
     "professional_secret",
 )
 ADMIN_ROLE = "connections-admin"
+# Platform role "Bestätigung": the second person of an approval while four eyes are on.
+CONFIRM_ROLE = "papaia-confirm"
 HOST = re.compile(
     r"^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
 )
@@ -60,6 +62,10 @@ class Person:
     @property
     def admin(self) -> bool:
         return ADMIN_ROLE in self.roles
+
+    @property
+    def confirms(self) -> bool:
+        return CONFIRM_ROLE in self.roles
 
 
 @dataclass(frozen=True)

@@ -26,7 +26,7 @@ LABEL org.opencontainers.image.title="papaia-connections" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}" \
-      org.opencontainers.image.papaia-kit="0.1.0"
+      org.opencontainers.image.papaia-kit="0.1.4"
 # The runtime needs neither pip nor setuptools.
 RUN python -m pip uninstall --yes pip setuptools wheel 2>/dev/null || true \
     && useradd --system --uid 10001 connections \

@@ -1,7 +1,10 @@
 """Rules of the registry.
 
-- A target is set up by an administrator. One administrator suffices by
-  default; with four eyes switched on, another one approves it.
+- A target is set up by an administrator. The platform setting
+  `approvals.four_eyes` decides whether a second person approves it: another
+  administrator or a holder of `papaia-confirm`, never the proposer. With
+  four eyes off the proposer's approval is marked `selbstfreigabe` in its
+  audit row. The profile `kritis` always needs four eyes.
 - A person adds an own account on an approved target of one of its groups,
   with no further approval. A team account belongs to a group the person is
   a member of; every member may let it be used.
@@ -30,9 +33,11 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Concatenate
 
+from papaia_kit.catalog import SELF_APPROVAL_FLAG
 from papaia_kit.correlation import new_correlation_id
 
-from papaia_connections.audit import PENDING, config_event, finished, refer
+from papaia_connections.approvals import FourEyes
+from papaia_connections.audit import PENDING, config_event, finished, flag, refer
 from papaia_connections.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
 from papaia_connections.journal import FileSigner, Signer, verify_structure
 from papaia_connections.model import (
@@ -129,7 +134,7 @@ class Registry:
         keys: KeyProvider,
         *,
         services: Iterable[str],
-        four_eyes: bool = False,
+        four_eyes: FourEyes | None = None,
         profile: str = "standard",
         signer: Signer | None = None,
         persons_per_hour: int = 0,
@@ -146,16 +151,21 @@ class Registry:
         # persons within an hour is held (0: off). Counted per process.
         self.persons_per_hour, self.clock = persons_per_hour, clock
         self._recent: dict[str, dict[str, float]] = {}
-        # A second administrator approves a target; off by default, as an
-        # installation often has only one. Critical infrastructure always
-        # needs it and never sends credentials without TLS.
-        self.four_eyes = four_eyes or profile == "kritis"
+        # Whether a second person approves a target: the platform setting,
+        # read from the catalog; without one, four eyes are on. Critical
+        # infrastructure always needs them and never sends credentials
+        # without TLS.
+        self.approvals = four_eyes or FourEyes(lambda: None, profile=profile)
         # The services of this installation that may ask for credentials.
         self.services = tuple(services)
         # Use without the person's token needs a running mandate; 0 days: no
         # end. Services named here never use an account without the person.
         self.mandate_days, self.wall = mandate_days, wall
         self.person_token_services = frozenset(person_token_services)
+
+    @property
+    def four_eyes(self) -> bool:
+        return self.profile == "kritis" or self.approvals.required()
 
     # --- journal -----------------------------------------------------------
 
@@ -187,6 +197,7 @@ class Registry:
         )
         if self.four_eyes:
             return target
+        flag(SELF_APPROVAL_FLAG)
         return await self._approve(by, target)
 
     async def _target(self, target_id: str) -> Target:
@@ -197,13 +208,16 @@ class Registry:
 
     @_atomic
     async def approve_target(self, by: Person, target_id: str) -> Target:
-        if not by.admin:
+        four_eyes = self.four_eyes  # one reading for the whole decision
+        if not (by.admin or (four_eyes and by.confirms)):
             raise RegistryError("CONNECTIONS-FORBIDDEN")
         target = await self._target(target_id)
         if target.state != "proposed":
             raise RegistryError("CONNECTIONS-STATE")
-        if self.four_eyes and target.proposed_by == by.subject:
-            raise RegistryError("CONNECTIONS-FOUR-EYES")
+        if target.proposed_by == by.subject:
+            if four_eyes:
+                raise RegistryError("CONNECTIONS-FOUR-EYES")
+            flag(SELF_APPROVAL_FLAG)
         return await self._approve(by, target)
 
     async def _approve(self, by: Person, target: Target) -> Target:
@@ -223,11 +237,22 @@ class Registry:
         return target
 
     async def targets_for(self, person: Person) -> list[Target]:
-        """Approved targets a person may add an account on; all for an administrator."""
+        """Approved targets a person may add an account on; all for an administrator.
+
+        While four eyes are on, a holder of `papaia-confirm` also sees the
+        targets waiting for a second person.
+        """
         out = await self.store.targets()
         if person.admin:
             return out
-        return [t for t in out if t.state == "approved" and set(t.groups) & person.groups]
+        # The second person sees the targets waiting for an approval.
+        waiting = person.confirms and self.four_eyes
+        return [
+            t
+            for t in out
+            if (t.state == "approved" and set(t.groups) & person.groups)
+            or (waiting and t.state == "proposed")
+        ]
 
     # --- accounts ----------------------------------------------------------
 

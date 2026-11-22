@@ -19,6 +19,7 @@ import uvicorn
 from papaia_kit.audit.transport import ThreadedIngestTransport
 
 from papaia_connections.api import create_app
+from papaia_connections.approvals import FourEyes, SettingsFollower
 from papaia_connections.audit import transport_from_env
 from papaia_connections.auth import TokenVerifier
 from papaia_connections.crypto import KeyProvider, MasterKeys, OpenBaoTransit
@@ -533,10 +534,8 @@ def main() -> None:
     owner = env.get("CONNECTIONS_MIGRATE_DB_URL", dsn)
     asyncio.run(migrate(owner))
     asyncio.run(grant_service(owner, dsn))
-    four_eyes = env["CONNECTIONS_PROFILE"] == "kritis" or (
-        env.get("CONNECTIONS_FOUR_EYES", "false").lower() == "true"
-    )
-    asyncio.run(apply_settings(owner, four_eyes=four_eyes))
+    # The four-eyes rule of the platform catalog (approvals.four_eyes).
+    four_eyes = FourEyes.from_env(env)
     services = _pairs(env.get("CONNECTIONS_SERVICE_CLIENTS", ""))
     mandate_days, person_token_services, gates = person_rules(env)
     profile = env["CONNECTIONS_PROFILE"]
@@ -561,7 +560,7 @@ def main() -> None:
             store,
             keys,
             services=sorted(set(services.values()) | set(gates.values())),
-            four_eyes=env.get("CONNECTIONS_FOUR_EYES", "false").lower() == "true",
+            four_eyes=four_eyes,
             profile=profile,
             signer=signer,
             persons_per_hour=int(env.get("CONNECTIONS_USE_PERSONS_PER_HOUR", "500")),
@@ -579,9 +578,17 @@ def main() -> None:
         # uvicorn's own TLS settings cannot demand TLS 1.3; the server uses
         # the context of the loaded configuration, so it is replaced here.
         config.ssl = tls
+        # The database setting follows the catalog: now, before the first
+        # request, and then within 60 s of every change.
+        follower = SettingsFollower(
+            four_eyes, lambda on: apply_settings(owner, four_eyes=on), store
+        )
+        await follower.tick()
+        stop = asyncio.Event()
+        following = asyncio.create_task(follower.run(stop))
         # One delivery loop for the audit outbox; without a client certificate
         # the rows wait in the outbox and its depth shows under /metrics.
-        stop, delivery = asyncio.Event(), None
+        delivery = None
         if audit_transport is None:
             logging.getLogger("papaia_connections.audit").warning(
                 "audit delivery is off (CONNECTIONS_AUDIT_*): rows stay in the outbox"
@@ -593,6 +600,7 @@ def main() -> None:
             await uvicorn.Server(config).serve()
         finally:
             stop.set()
+            await following
             if delivery is not None:
                 with suppress(asyncio.CancelledError):
                     await delivery

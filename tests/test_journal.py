@@ -7,6 +7,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from catalogs import four_eyes
+
 from papaia_connections.crypto import MasterKeys
 from papaia_connections.journal import FileSigner, verify_journal
 from papaia_connections.model import Person
@@ -30,7 +32,10 @@ def run(coro: Any) -> Any:
 def registry(tmp_path: Path) -> tuple[Registry, FileSigner]:
     keys = MasterKeys.create(tmp_path / "keys", kid="k1")
     signer = FileSigner.open_or_create(tmp_path / "keys")
-    return Registry(MemoryStore(), keys, services=["assist"], signer=signer), signer
+    reg = Registry(
+        MemoryStore(), keys, services=["assist"], signer=signer, four_eyes=four_eyes(tmp_path)
+    )
+    return reg, signer
 
 
 def test_every_entry_carries_time_and_a_keyed_mark(tmp_path: Path) -> None:

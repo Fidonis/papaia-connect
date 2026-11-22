@@ -20,7 +20,7 @@ env:
 
 jobs:
   lint:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, org-ci]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
@@ -29,7 +29,7 @@ jobs:
       - run: make lint-style
 
   typecheck:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, org-ci]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
@@ -38,7 +38,7 @@ jobs:
       - run: make typecheck
 
   test:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, org-ci]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
@@ -47,7 +47,7 @@ jobs:
       - run: make test
 
   conformance:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, org-ci]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
@@ -56,7 +56,7 @@ jobs:
       - run: make check-static
 
   licenses:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, org-ci]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
@@ -65,7 +65,7 @@ jobs:
       - run: make check-licenses
 
   words:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, org-ci]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
@@ -74,7 +74,7 @@ jobs:
       - run: make check-words
 
   pr-title:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, org-ci]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
@@ -85,7 +85,7 @@ jobs:
         run: make check-pr-title
 
   secrets:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, org-ci]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -93,7 +93,7 @@ jobs:
       - run: make secrets
 
   image:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, org-ci]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
@@ -110,7 +110,7 @@ jobs:
 
   vulnerabilities:
     needs: image
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, org-ci]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -122,7 +122,7 @@ jobs:
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [lint, typecheck, test, conformance, licenses, words, pr-title, secrets, vulnerabilities]
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, org-ci]
     permissions:
       contents: read
       packages: write

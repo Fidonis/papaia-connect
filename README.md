@@ -6,8 +6,9 @@ target once, and every service of the platform may use it within the same
 rights.
 
 - **Approved targets.** An administrator sets up a target (protocol, host,
-  port, highest data class, groups that may use it). One administrator
-  suffices; with `CONNECTIONS_FOUR_EYES=true` a second one approves it.
+  port, highest data class, groups that may use it). Whether a second person
+  approves it is the platform's four-eyes setting (see
+  [Four-eyes rule](#four-eyes-rule)).
 - **Accounts.** A person adds an own account on an approved target without
   further approval. Team and company accounts belong to a group.
 - **Credentials** are write-only. At rest every account has its own AES-256-GCM
@@ -85,6 +86,29 @@ rights.
   once and witness its output; the user PIN goes to the PIN file of the
   service (mode 0600) and is changed afterwards; the record of the ceremony
   lists who was present, the token serial and the key ids printed.
+
+## Four-eyes rule
+
+Whether a second person approves a new target is one setting of the platform,
+`approvals.four_eyes` (`on`/`off`, default `off`), which the core publishes in
+its catalog `platform/services.json`. The registry reads the catalog with the
+kit's reader (`CONNECTIONS_PLATFORM_CATALOG`, default
+`/etc/papaia/platform/services.json`, mounted read-only) and keeps no setting
+of its own; a change takes effect within 60 s.
+
+- **`off`:** the proposing administrator's own approval suffices. Its audit
+  row (`propose_target` or `approve_target`) carries
+  `"selbstfreigabe": true` in `detail`.
+- **`on`:** a second person approves: another administrator or a holder of
+  the platform role `papaia-confirm`, who then also sees the waiting targets.
+  The proposer's own approval is refused with `CONNECTIONS-FOUR-EYES` (409).
+- **Profile `kritis`, or no valid catalog:** four eyes are on, whatever the
+  catalog says.
+- **Database.** The setting `settings.four_eyes` follows the catalog at the
+  start and every 15 s, written by the owner login
+  (`CONNECTIONS_MIGRATE_DB_URL`); each change leaves a `config_changed` row. A
+  trigger refuses an approval by the proposer while it is on, also for a
+  direct write to the table.
 
 ## Catalog entry
 
@@ -219,7 +243,9 @@ targets only:
 | publish (tags `v*` only) | `publish` | push by tag, signature on the digest, SBOM attestation per platform |
 
 `make lint` additionally runs `check-manifest` (manifest suite of papaia-kit
-over the catalog entry); the unit tests run the same suite.
+over the catalog entry) and `check-catalog-consumer` (the kit's catalog reader
+vectors against the reader the registry uses for the four-eyes setting); the
+unit tests run the same suites.
 
 The tools of these jobs run in containers pinned by tag and digest (see the
 `*_IMAGE` variables of the Makefile). The image carries the labels

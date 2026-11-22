@@ -51,20 +51,28 @@ class MigrationError(RuntimeError):
     """An applied migration was changed afterwards."""
 
 
-async def apply_settings(owner_dsn: str, *, four_eyes: bool) -> None:
-    """Settings the database itself enforces, written by the owner at the start.
+async def apply_settings(owner_dsn: str, *, four_eyes: bool) -> bool:
+    """Settings the database itself enforces, written by the owner; True when changed.
 
-    With four eyes on, a trigger refuses an approval by the proposer, also
-    for a direct write. The service login can read the settings, not change
-    them.
+    The value follows the four-eyes rule of the platform catalog
+    (`approvals.SettingsFollower`). With four eyes on, a trigger refuses an
+    approval by the proposer, also for a direct write. The service login can
+    read the settings, not change them.
     """
-    con = await asyncpg.connect(owner_dsn)
+    con = await asyncpg.connect(
+        owner_dsn, timeout=COMMAND_TIMEOUT_S, command_timeout=COMMAND_TIMEOUT_S
+    )
     try:
-        await con.execute(
-            "INSERT INTO settings (id, four_eyes) VALUES (true, $1)"
-            " ON CONFLICT (id) DO UPDATE SET four_eyes = excluded.four_eyes",
-            four_eyes,
-        )
+        async with con.transaction():
+            old = await con.fetchval("SELECT four_eyes FROM settings WHERE id FOR UPDATE")
+            if old is four_eyes:
+                return False
+            await con.execute(
+                "INSERT INTO settings (id, four_eyes) VALUES (true, $1)"
+                " ON CONFLICT (id) DO UPDATE SET four_eyes = excluded.four_eyes",
+                four_eyes,
+            )
+            return True
     finally:
         await con.close()
 
@@ -290,6 +298,15 @@ class DbStore:
         return None if r is None else frozenset(r)
 
     async def put_target(self, t: Target) -> None:
+        try:
+            await self._put_target(t)
+        except asyncpg.RaiseError as exc:
+            # The trigger of migration 0007: the proposer approved with four eyes on.
+            if str(exc).startswith("four eyes:"):
+                raise RegistryError("CONNECTIONS-FOUR-EYES") from None
+            raise
+
+    async def _put_target(self, t: Target) -> None:
         await self._db().execute(
             "INSERT INTO targets (id, protocol, host, port, max_class, groups, tls, state,"
             " proposed_by, approved_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"

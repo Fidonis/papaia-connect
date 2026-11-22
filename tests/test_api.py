@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import pytest
+from catalogs import four_eyes as rule
 
 from papaia_connections.api import Caller, create_app
 from papaia_connections.crypto import MasterKeys
@@ -38,7 +39,7 @@ class Client:
             MemoryStore(),
             MasterKeys.create(tmp_path / "k", kid="k1"),
             services=["assist", "flow"],
-            four_eyes=four_eyes,
+            four_eyes=rule(tmp_path, "on" if four_eyes else "off"),
         )
         self.registry = reg
         self.app = create_app(reg, CALLERS.get, use_rate=use_rate)
@@ -181,7 +182,7 @@ def test_the_person_limits_the_services(tmp_path: Path) -> None:
     assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-NOT-ALLOWED"
 
 
-def test_four_eyes_over_the_interface_when_configured(tmp_path: Path) -> None:
+def test_four_eyes_over_the_interface_when_switched_on(tmp_path: Path) -> None:
     c = Client(tmp_path, four_eyes=True)
     t = c.call("POST", "/api/v1/targets", "dora", json=IMAP).json()["id"]
     r = c.call("POST", f"/api/v1/targets/{t}/approve", "dora")

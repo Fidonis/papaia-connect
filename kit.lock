@@ -6,10 +6,10 @@
 # takes the kit from that folder only (pyproject.toml, [tool.uv.sources]).
 # The image carries the same version in the label org.opencontainers.image.papaia-kit.
 
-version = "0.1.0"
+version = "0.1.4"
 # Commit of the kit the wheel was built from (reproducible with SOURCE_DATE_EPOCH).
-commit = "0e00311d9089f5ca6ffb5ca65a9a3ba338d0b424"
+commit = "c00443f4e510692dc7a75263958de3442bef36f2"
 
 [[files]]
-name = "papaia_kit-0.1.0-py3-none-any.whl"
-sha256 = "33d5b335cb8a7aca0fbf76f2330de7e3c5c7502d9a6fbea9165527b4c058cf54"
+name = "papaia_kit-0.1.4-py3-none-any.whl"
+sha256 = "2d0d6f60ed311338f85be87e7b34d844dad4b32ec13ce303f6948c8ac800c955"

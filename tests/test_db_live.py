@@ -13,6 +13,7 @@ from pathlib import Path
 
 import asyncpg
 import pytest
+from catalogs import four_eyes as rule
 
 from papaia_connections.crypto import MasterKeys
 from papaia_connections.db import DbStore, migrate
@@ -40,7 +41,7 @@ def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
             store,
             MasterKeys.create(tmp_path / "k", kid="k1"),
             services=["assist"],
-            four_eyes=True,
+            four_eyes=rule(tmp_path, "on"),
         )
         t = await reg.propose_target(
             ADMIN,
@@ -107,7 +108,12 @@ def test_concurrent_writers_keep_one_chain_in_the_database(tmp_path: Path) -> No
     async def run() -> None:
         await migrate(DSN)
         store = await DbStore.connect(DSN)
-        reg = Registry(store, MasterKeys.create(tmp_path / "k", kid="k1"), services=["assist"])
+        reg = Registry(
+            store,
+            MasterKeys.create(tmp_path / "k", kid="k1"),
+            services=["assist"],
+            four_eyes=rule(tmp_path),
+        )
         t = await reg.propose_target(
             ADMIN,
             {
@@ -310,7 +316,12 @@ def test_mandates_in_the_database(tmp_path: Path) -> None:
         await migrate(DSN)
         store = await DbStore.connect(DSN)
         try:
-            reg = Registry(store, MasterKeys.create(tmp_path / "k", kid="k1"), services=["probe"])
+            reg = Registry(
+                store,
+                MasterKeys.create(tmp_path / "k", kid="k1"),
+                services=["probe"],
+                four_eyes=rule(tmp_path),
+            )
             target = await reg.propose_target(
                 admin,
                 {
@@ -356,7 +367,12 @@ def test_audit_rows_commit_with_the_change_and_leave_once_acknowledged(tmp_path:
     async def run() -> None:
         await migrate(DSN)
         store = await DbStore.connect(DSN)
-        reg = Registry(store, MasterKeys.create(tmp_path / "k", kid="k1"), services=["assist"])
+        reg = Registry(
+            store,
+            MasterKeys.create(tmp_path / "k", kid="k1"),
+            services=["assist"],
+            four_eyes=rule(tmp_path),
+        )
         t = await reg.propose_target(
             ADMIN,
             {
@@ -403,5 +419,55 @@ def test_audit_rows_commit_with_the_change_and_leave_once_acknowledged(tmp_path:
         assert "pw-db" not in json.dumps(transport.lines)
         await reg.delete_account(ANNA, a.id)
         await store.pool.close()
+
+    asyncio.run(run())
+
+
+def test_the_database_setting_follows_the_catalog(tmp_path: Path) -> None:
+    """Catalog on: the trigger refuses the proposer, also for the registry's own write."""
+    from papaia_connections.approvals import SettingsFollower  # noqa: PLC0415
+    from papaia_connections.db import apply_settings  # noqa: PLC0415
+
+    async def run() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        try:
+            await apply_settings(DSN, four_eyes=False)
+            assert await apply_settings(DSN, four_eyes=False) is False  # unchanged
+            reg = Registry(
+                store,
+                MasterKeys.create(tmp_path / "k", kid="k1"),
+                services=["assist"],
+                four_eyes=rule(tmp_path, "on"),
+            )
+            follower = SettingsFollower(
+                reg.approvals, lambda on: apply_settings(DSN, four_eyes=on), store
+            )
+            assert await follower.tick() is True
+            assert await store.pool.fetchval("SELECT four_eyes FROM settings") is True
+            target = await reg.propose_target(
+                ADMIN,
+                {
+                    "protocol": "imap",
+                    "host": f"{uuid.uuid4().hex}.example.test",
+                    "port": 993,
+                    "max_class": "personal",
+                    "groups": ["staff"],
+                },
+            )
+            # The registry's own check is bypassed: the database still refuses.
+            reg.approvals = rule(tmp_path / "off", "off")
+            with pytest.raises(RegistryError) as refused:
+                await reg.approve_target(ADMIN, target.id)
+            assert refused.value.code == "CONNECTIONS-FOUR-EYES"
+            assert (await store.target(target.id)).state == "proposed"  # type: ignore[union-attr]
+            # off again: the follower switches the database off
+            follower = SettingsFollower(
+                rule(tmp_path, "off"), lambda on: apply_settings(DSN, four_eyes=on), store
+            )
+            assert await follower.tick() is True
+            assert await store.pool.fetchval("SELECT four_eyes FROM settings") is False
+        finally:
+            await store.pool.close()
 
     asyncio.run(run())

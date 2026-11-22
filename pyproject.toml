@@ -11,7 +11,7 @@ dependencies = [
     "httpx>=0.28",
     "jinja2>=3.1.6",
     # Audit rows (format, outbox, delivery) and the correlation id of the platform, see kit.lock.
-    "papaia-kit==0.1.0",
+    "papaia-kit==0.1.4",
     "pyjwt>=2.10",
     "python-multipart>=0.0.20",
     "uvicorn>=0.35",
@@ -37,16 +37,10 @@ dev = [
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
-[tool.uv]
-# The kit caps cryptography below 47 while this service runs 50. The service
-# uses the kit's audit and correlation modules, which do not touch that
-# package, and the kit's repository checks pass on the service's version.
-override-dependencies = ["cryptography>=45"]
-
 [tool.uv.sources]
 # No package index carries the kit: the wheel is vendored, uv.lock and kit.lock
 # hold its SHA-256.
-papaia-kit = { path = "vendor/papaia-kit/0.1.0/papaia_kit-0.1.0-py3-none-any.whl" }
+papaia-kit = { path = "vendor/papaia-kit/0.1.4/papaia_kit-0.1.4-py3-none-any.whl" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/papaia_connections"]

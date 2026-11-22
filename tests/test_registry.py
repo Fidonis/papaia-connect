@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from catalogs import four_eyes as rule
 
 from papaia_connections.crypto import MasterKeys
 from papaia_connections.model import Person, RegistryError
@@ -25,7 +26,8 @@ IMAP = {"protocol": "imap", "host": "mail.example.test", "port": 993, "max_class
 
 def registry(tmp_path: Path, *, four_eyes: bool = False) -> Registry:
     keys = MasterKeys.create(tmp_path / "keys", kid="k1")
-    return Registry(MemoryStore(), keys, services=SERVICES, four_eyes=four_eyes)
+    setting = "on" if four_eyes else "off"
+    return Registry(MemoryStore(), keys, services=SERVICES, four_eyes=rule(tmp_path, setting))
 
 
 def run(coro: Any) -> Any:
@@ -50,7 +52,7 @@ def approved(reg: Registry, **over: Any) -> str:
     return str(target.id)
 
 
-def test_one_administrator_suffices_by_default(tmp_path: Path) -> None:
+def test_one_administrator_suffices_with_four_eyes_off(tmp_path: Path) -> None:
     reg = registry(tmp_path)
     target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"]}))
     assert (target.state, target.proposed_by, target.approved_by) == ("approved", "dora", "dora")
@@ -393,7 +395,7 @@ class NoFullScan(MemoryStore):
 
 def test_listings_ask_only_for_the_accounts_of_the_person(tmp_path: Path) -> None:
     keys = MasterKeys.create(tmp_path / "keys", kid="k1")
-    reg = Registry(NoFullScan(), keys, services=SERVICES)
+    reg = Registry(NoFullScan(), keys, services=SERVICES, four_eyes=rule(tmp_path))
     target = approved(reg)
     run(reg.seen(ANNA))
     run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
@@ -409,7 +411,9 @@ def test_listings_ask_only_for_the_accounts_of_the_person(tmp_path: Path) -> Non
 
 def test_a_service_reaching_for_too_many_persons_is_held_until_released(tmp_path: Path) -> None:
     keys = MasterKeys.create(tmp_path / "keys", kid="k1")
-    reg = Registry(MemoryStore(), keys, services=SERVICES, persons_per_hour=2)
+    reg = Registry(
+        MemoryStore(), keys, services=SERVICES, persons_per_hour=2, four_eyes=rule(tmp_path)
+    )
     target = approved(reg)
     _, public = recipient_key()
     ids = []
@@ -455,7 +459,9 @@ def test_a_person_sees_which_service_used_their_accounts(tmp_path: Path) -> None
 def mandated(tmp_path: Path, **kw: Any) -> tuple[Registry, Any, list[float]]:
     now = [1_000_000.0]
     keys = MasterKeys.create(tmp_path / "keys", kid="k1")
-    reg = Registry(MemoryStore(), keys, services=SERVICES, wall=lambda: now[0], **kw)
+    reg = Registry(
+        MemoryStore(), keys, services=SERVICES, wall=lambda: now[0], four_eyes=rule(tmp_path), **kw
+    )
     target = approved(reg)
     run(reg.seen(ANNA))
     account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from catalogs import four_eyes
 
 from papaia_connections.api import Caller, create_app
 from papaia_connections.crypto import MasterKeys
@@ -35,7 +36,10 @@ class Client:
     def __init__(self, tmp_path: Path, store: MemoryStore | None = None) -> None:
         self.store = store or MemoryStore()
         self.registry = Registry(
-            self.store, MasterKeys.create(tmp_path / "k", kid="k1"), services=["assist", "flow"]
+            self.store,
+            MasterKeys.create(tmp_path / "k", kid="k1"),
+            services=["assist", "flow"],
+            four_eyes=four_eyes(tmp_path),
         )
         self.app = create_app(self.registry, CALLERS.get)
 

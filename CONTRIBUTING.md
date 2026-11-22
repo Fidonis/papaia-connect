@@ -44,9 +44,10 @@ work of the platform, a `stage:` label.
    - `ci/<short-name>` — CI/CD changes
    - `chore/<short-name>` — maintenance
 3. Make your change in small, reviewable commits. Every commit carries a
-   `Signed-off-by:` line (`git commit -s`); `make check-commits
-   RANGE=releases/<x.y.z>..HEAD` checks author, committer, sign-off and
-   wording.
+   `Signed-off-by:` line (`git commit -s`), author and committer use an
+   `@fidonis.de` address, and no `Co-authored-by:` trailer is allowed.
+   `make check-commits RANGE=releases/<x.y.z>..HEAD` checks author,
+   committer, sign-off and wording; run it before you push.
 4. Open a pull request against the branch you started from. The PR template is
    filled in automatically; please complete each section, especially **Linked
    issues** (`Closes #<n>`), **Type of change**, and **Test plan**.

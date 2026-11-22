@@ -101,10 +101,12 @@ check-pr-title: ## Conventional Commits and wording of PR_TITLE
 
 # The scan reads the whole history, so the git directory of a worktree is
 # mounted at its own path next to the checkout. It reads every ref; a shallow
-# clone, or a scan that read fewer commits than the refs hold, fails.
+# clone, or a scan that read fewer commits than the refs hold, fails. Merge
+# commits carry no diff of their own and are not scanned, so they are not
+# counted either (a self-hosted runner keeps old pull request merge refs).
 secrets: ## Secret scan over the full git history
 	$(STRICT) [[ "$$(git rev-parse --is-shallow-repository)" == false ]] || { echo "secrets: shallow clone"; exit 2; }; \
-	expected="$$(git rev-list --count --all)"; \
+	expected="$$(git rev-list --count --all --no-merges)"; \
 	git_dir="$$(cd "$$(git rev-parse --git-common-dir)" && pwd)"; \
 	log="$$($(DOCKER_RUN) -v "$(CURDIR):$(CURDIR):ro" -v "$$git_dir:$$git_dir:ro" -w "$(CURDIR)" \
 		-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \

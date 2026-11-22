@@ -1,0 +1,35 @@
+name: Release Drafter
+
+on:
+  push:
+    branches: [main]
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  autolabel:
+    name: Label pull request
+    if: github.event_name == 'pull_request_target'
+    runs-on: [self-hosted, org-ci]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write # apply labels derived from the PR title
+    steps:
+      # No checkout: pull_request_target must never execute code from the PR.
+      - uses: release-drafter/release-drafter/autolabeler@978bb0b30c5ee8cdd332ced253758157150d43f0 # v7.10.0
+
+  update-release-draft:
+    name: Update release draft
+    if: github.event_name != 'pull_request_target'
+    runs-on: [self-hosted, org-ci]
+    timeout-minutes: 5
+    permissions:
+      contents: write # create/update the draft release
+      pull-requests: read
+    steps:
+      - uses: release-drafter/release-drafter@978bb0b30c5ee8cdd332ced253758157150d43f0 # v7.10.0

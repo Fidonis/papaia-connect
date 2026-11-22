@@ -267,6 +267,12 @@ its version and the SHA-256 of each file, and the tests compare both.
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) is generated with `make
 notice` from the lock file and `licenses/images.json`.
 
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the pull request workflow and
+[SECURITY.md](SECURITY.md) for reporting a vulnerability. Changes are listed in
+[CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Name and logo: [TRADEMARK.md](TRADEMARK.md).

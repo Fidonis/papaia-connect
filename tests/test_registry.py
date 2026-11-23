@@ -528,3 +528,58 @@ def test_removing_a_service_removes_its_mandate(tmp_path: Path) -> None:
     reg, account, _ = mandated(tmp_path)
     run(reg.set_services(ANNA, account.id, ["flow"]))
     assert {m["service"] for m in run(reg.mandates_of(ANNA))} == {"flow"}
+
+
+def test_an_ended_mandate_stays_ended_when_the_person_comes_back(tmp_path: Path) -> None:
+    reg, account, now = mandated(tmp_path, mandate_days=30)
+    _, public = recipient_key()
+    run(reg.end_mandate(ANNA, account.id, "assist"))
+    now[0] += 3600
+    run(reg.seen(ANNA))  # the person's next request renews running mandates only
+    with pytest.raises(RegistryError) as seen:
+        run(reg.use("assist", "anna", account.id, public, "n-1"))
+    assert seen.value.code == "CONNECTIONS-CONSENT-MISSING"
+    # working with the person's own token does not give the mandate back either
+    assert run(reg.use("assist", "anna", account.id, public, "n-2", by_person=True)).reference
+    with pytest.raises(RegistryError) as used:
+        run(reg.use("assist", "anna", account.id, public, "n-3"))
+    assert used.value.code == "CONNECTIONS-CONSENT-MISSING"
+    assert run(reg.usable("assist", "anna")) == []
+    # the other services keep their mandates and are renewed
+    assert run(reg.use("flow", "anna", account.id, public, "n-4")).reference
+
+
+def test_keeping_the_service_chosen_does_not_give_the_mandate_back(tmp_path: Path) -> None:
+    reg, account, now = mandated(tmp_path, mandate_days=30)
+    _, public = recipient_key()
+    run(reg.end_mandate(ANNA, account.id, "assist"))
+    run(reg.set_services(ANNA, account.id, list(account.services)))  # same choice again
+    run(reg.seen(ANNA))
+    with pytest.raises(RegistryError) as kept:
+        run(reg.use("assist", "anna", account.id, public, "n-1"))
+    assert kept.value.code == "CONNECTIONS-CONSENT-MISSING"
+
+
+def test_choosing_the_service_again_gives_a_new_mandate(tmp_path: Path) -> None:
+    reg, account, now = mandated(tmp_path, mandate_days=30)
+    _, public = recipient_key()
+    run(reg.end_mandate(ANNA, account.id, "assist"))
+    run(reg.set_services(ANNA, account.id, ["flow"]))
+    before = len([e for e in run(reg.journal()) if e.kind == "account.services"])
+    run(reg.set_services(ANNA, account.id, ["assist", "flow"]))
+    changes = [e for e in run(reg.journal()) if e.kind == "account.services"]
+    assert len(changes) == before + 1
+    assert changes[-1].facts == {"account": account.id, "services": "assist,flow"}
+    now[0] += 20 * 86400
+    run(reg.seen(ANNA))  # the new mandate is renewed like any running one
+    now[0] += 20 * 86400
+    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
+
+
+def test_ending_a_mandate_the_account_does_not_have_changes_nothing(tmp_path: Path) -> None:
+    reg, account, _ = mandated(tmp_path, mandate_days=30)
+    _, public = recipient_key()
+    run(reg.set_services(ANNA, account.id, ["flow"]))
+    run(reg.end_mandate(ANNA, account.id, "assist"))
+    run(reg.set_services(ANNA, account.id, ["assist", "flow"]))
+    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference

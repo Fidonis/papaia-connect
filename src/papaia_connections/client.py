@@ -42,8 +42,9 @@ class ConnectionsError(Exception):
     @property
     def consent_missing(self) -> bool:
         """The person lets the service use the account, but not without them:
-        the mandate ended or ran out. Until the person works with the service
-        themselves or chooses it for the account anew, nothing is handed over."""
+        the mandate ended or ran out. One that ran out runs again once the
+        person works with the service themselves; one the person ended only
+        once they remove the service and choose it for the account anew."""
         return self.code == CONSENT_MISSING
 
 

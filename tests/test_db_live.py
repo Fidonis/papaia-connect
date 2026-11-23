@@ -471,3 +471,169 @@ def test_the_database_setting_follows_the_catalog(tmp_path: Path) -> None:
             await store.pool.close()
 
     asyncio.run(run())
+
+
+def test_an_ended_mandate_stays_ended_in_the_database(tmp_path: Path) -> None:
+    anna = Person(f"anna-{uuid.uuid4().hex[:6]}", frozenset({"staff"}))
+    _, public = recipient_key()
+
+    async def run() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        try:
+            reg = Registry(
+                store,
+                MasterKeys.create(tmp_path / "k", kid="k1"),
+                services=["probe", "other"],
+                four_eyes=rule(tmp_path),
+                mandate_days=30,
+            )
+            target = await reg.propose_target(
+                ADMIN,
+                {
+                    "protocol": "imap",
+                    "host": f"{uuid.uuid4().hex}.example.test",
+                    "port": 993,
+                    "max_class": "personal",
+                    "groups": ["staff"],
+                },
+            )
+            await reg.seen(anna)
+            account = await reg.add_account(
+                anna, target.id, label="P", username="a", secret={"password": "p"}
+            )
+            await reg.end_mandate(anna, account.id, "probe")
+            await reg.seen(anna)  # the person's next request
+            with pytest.raises(RegistryError) as seen:
+                await reg.use("probe", anna.subject, account.id, public, "n-1")
+            assert seen.value.code == "CONNECTIONS-CONSENT-MISSING"
+            await reg.use("probe", anna.subject, account.id, public, "n-2", by_person=True)
+            with pytest.raises(RegistryError) as used:
+                await reg.use("probe", anna.subject, account.id, public, "n-3")
+            assert used.value.code == "CONNECTIONS-CONSENT-MISSING"
+            assert await reg.use("other", anna.subject, account.id, public, "n-4")
+            # the same choice again keeps it ended; choosing the service anew gives one
+            await reg.set_services(anna, account.id, ["other", "probe"])
+            with pytest.raises(RegistryError):
+                await reg.use("probe", anna.subject, account.id, public, "n-5")
+            await reg.set_services(anna, account.id, ["other"])
+            await reg.set_services(anna, account.id, ["other", "probe"])
+            assert await reg.use("probe", anna.subject, account.id, public, "n-6")
+            # fail closed: an ended row counts as ended whatever its end time says
+            await reg.end_mandate(anna, account.id, "probe")
+            await store.pool.execute(
+                "UPDATE mandates SET expires_at = NULL WHERE account_id = $1", account.id
+            )
+            assert await store.mandate(account.id, "probe") == (False, None)
+            with pytest.raises(RegistryError):
+                await reg.use("probe", anna.subject, account.id, public, "n-7")
+            await reg.delete_account(anna, account.id)
+        finally:
+            await store.pool.close()
+
+    asyncio.run(run())
+
+
+async def _journal_entry(
+    con: asyncpg.Connection, seq: int, kind: str, facts: dict[str, str]
+) -> None:
+    await con.execute(
+        "INSERT INTO journal (seq, kind, actor, facts, prev, digest, at)"
+        " VALUES ($1, $2, 'anna', $3::jsonb, '', $4, now() - make_interval(secs => $5))",
+        seq,
+        kind,
+        json.dumps(facts),
+        uuid.uuid4().hex,
+        100.0 - seq,
+    )
+
+
+async def _populated_before_ended_mandates(dsn: str) -> None:
+    """Migrations up to 0011 and mandates as the person left them before 0012."""
+    from importlib import resources  # noqa: PLC0415
+
+    con = await asyncpg.connect(dsn)
+    try:
+        await con.execute("CREATE TABLE schema_migrations (version integer PRIMARY KEY)")
+        for f in sorted(
+            (
+                f
+                for f in resources.files("papaia_connections.migrations").iterdir()
+                if f.name.endswith(".sql") and int(f.name.split("_", 1)[0]) < 12  # noqa: PLR2004
+            ),
+            key=lambda f: f.name,
+        ):
+            await con.execute(f.read_text())
+            await con.execute(
+                "INSERT INTO schema_migrations VALUES ($1)", int(f.name.split("_", 1)[0])
+            )
+        await con.execute(
+            "INSERT INTO targets (id, protocol, host, port, max_class, groups, state,"
+            " proposed_by, approved_by) VALUES ('t', 'imap', 'm.example.test', 993,"
+            " 'personal', '{staff}', 'approved', 'dora', 'erik')"
+        )
+        await con.execute(
+            "INSERT INTO accounts (id, target_id, owner, label, username, services,"
+            " created_by) VALUES ('a', 't', 'person:anna', 'P', 'a',"
+            " '{ended,revived,again,running,lapsed}', 'anna')"
+        )
+        await con.execute(
+            "INSERT INTO mandates (account_id, service, expires_at) VALUES"
+            " ('a', 'ended', now() - interval '1 hour'),"
+            " ('a', 'revived', now() + interval '30 days'),"
+            " ('a', 'again', now() + interval '30 days'),"
+            " ('a', 'running', now() + interval '30 days'),"
+            " ('a', 'lapsed', now() - interval '1 hour')"
+        )
+        await _journal_entry(con, 1, "mandate.ended", {"account": "a", "service": "ended"})
+        # ended, then renewed by the person's next request before 0012
+        await _journal_entry(con, 2, "mandate.ended", {"account": "a", "service": "revived"})
+        await _journal_entry(
+            con, 3, "account.services", {"account": "a", "services": "ended,revived"}
+        )
+        # ended, then removed and chosen again: a new mandate
+        await _journal_entry(con, 4, "mandate.ended", {"account": "a", "service": "again"})
+        await _journal_entry(
+            con, 5, "account.services", {"account": "a", "services": "ended,revived"}
+        )
+        await _journal_entry(
+            con, 6, "account.services", {"account": "a", "services": "again,ended,revived"}
+        )
+    finally:
+        await con.close()
+
+
+def test_the_migration_keeps_ended_mandates_ended() -> None:
+    """Applied to a populated database, mandates the person ended stay ended."""
+    name = f"itk_mandates_{uuid.uuid4().hex[:8]}"
+    dsn = DSN.rsplit("/", 1)[0] + "/" + name
+
+    async def run() -> None:
+        admin = await asyncpg.connect(DSN)
+        await admin.execute(f'CREATE DATABASE "{name}"')
+        try:
+            await _populated_before_ended_mandates(dsn)
+            assert 12 in await migrate(dsn)  # noqa: PLR2004
+            store = await DbStore.connect(dsn)
+            try:
+                assert (await store.mandate("a", "ended"))[0] is False
+                assert (await store.mandate("a", "revived"))[0] is False
+                assert (await store.mandate("a", "again"))[0] is True
+                assert (await store.mandate("a", "running"))[0] is True
+                assert (await store.mandate("a", "lapsed"))[0] is True
+                listed = {s: e or 0.0 for _, s, e in await store.mandates(["a"])}
+                assert set(listed) == {"ended", "revived", "again", "running", "lapsed"}
+                # the revived one ends at the time the person ended it
+                assert 0 < listed["revived"] < listed["running"] - 29 * 86400
+                renewed = listed["running"] + 90 * 86400
+                await store.renew_mandates(["a"], renewed)
+                assert (await store.mandate("a", "ended"))[0] is False
+                assert (await store.mandate("a", "revived"))[0] is False
+                assert (await store.mandate("a", "lapsed"))[1] == pytest.approx(renewed)
+            finally:
+                await store.pool.close()
+        finally:
+            await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            await admin.close()
+
+    asyncio.run(run())

@@ -47,7 +47,9 @@ for an account creates one. It ends after `CONNECTIONS_MANDATE_DAYS` (0: no
 end) unless the person is active: a call with the person's own token, or a
 use as the person, renews it. The person lists and ends mandates under
 `/api/v1/me/mandates`; ending keeps the service chosen, so the service can go
-on working with the person present. A missing mandate is refused with
+on working with the person present. An ended mandate is recorded as ended
+(`mandates.ended_at`) and is never renewed by the person's activity; only
+removing the service and choosing it again gives a new mandate. A missing mandate is refused with
 `CONNECTIONS-CONSENT-MISSING`, which is only told apart from
 `CONNECTIONS-NOT-ALLOWED` once the person owns the account and chose the
 service.

@@ -363,9 +363,14 @@ class Registry:
 
     @_atomic
     async def end_mandate(self, by: Person, account_id: str, service: str) -> None:
-        """Without a mandate the service uses the account only with the person's token."""
+        """Without a mandate the service uses the account only with the person's token.
+
+        The mandate stays ended: neither the person's activity nor the same
+        choice of services renews it. Only removing the service and choosing
+        it again gives a new one.
+        """
         account = await self._own_account(by, account_id)
-        await self.store.put_mandate(account.id, service, self.wall())
+        await self.store.end_mandate(account.id, service, self.wall())
         await self._log("mandate.ended", by.subject, {"account": account.id, "service": service})
 
     @_atomic
@@ -386,7 +391,8 @@ class Registry:
             await self.store.put_person(person.subject, person.groups)
         until = self._until()
         if until is not None:
-            # An active person keeps the mandates on their accounts running.
+            # An active person keeps the running mandates on their accounts
+            # running; one the person ended stays ended.
             ids = [a.id for a in await self.accounts_of(person)]
             await self.store.renew_mandates(ids, until)
 

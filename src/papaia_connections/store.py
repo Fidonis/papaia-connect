@@ -82,19 +82,28 @@ class Store(Protocol):
     async def holds(self) -> set[str]: ...
 
     async def put_mandate(self, account_id: str, service: str, expires: float | None) -> None:
-        """A service may use the account without the person's token until `expires`."""
+        """A new mandate: the service may use the account without the person until `expires`."""
+        ...
+
+    async def end_mandate(self, account_id: str, service: str, at: float) -> None:
+        """The person ended the mandate at `at`; it stays ended until a new one is put."""
         ...
 
     async def drop_mandates(self, account_id: str, keep: Iterable[str]) -> None: ...
 
     async def mandate(self, account_id: str, service: str) -> tuple[bool, float | None]:
-        """(exists, expiry as epoch seconds or None for no limit)."""
+        """(runs, expiry as epoch seconds or None for no limit); an ended one does not run."""
         ...
 
-    async def mandates(self, account_ids: Iterable[str]) -> list[tuple[str, str, float | None]]: ...
+    async def mandates(self, account_ids: Iterable[str]) -> list[tuple[str, str, float | None]]:
+        """Every mandate of these accounts, ended ones included."""
+        ...
 
     async def renew_mandates(self, account_ids: Iterable[str], until: float) -> None:
-        """Move limited mandates of these accounts to `until` where they end sooner."""
+        """Move limited mandates of these accounts to `until` where they end sooner.
+
+        A mandate the person ended is never renewed.
+        """
         ...
 
     async def put_hold(self, service: str, reason: str) -> None: ...
@@ -140,6 +149,7 @@ class MemoryStore:
     _persons: dict[str, frozenset[str]] = field(default_factory=dict)
     _holds: dict[str, str] = field(default_factory=dict)
     _mandates: dict[tuple[str, str], float | None] = field(default_factory=dict)
+    _ended: set[tuple[str, str]] = field(default_factory=set)
     _exports: dict[str, tuple[int, str, str]] = field(default_factory=dict)
     _exporting: bool = False
     audit_rows: list[dict[str, Any]] = field(default_factory=list)
@@ -158,6 +168,7 @@ class MemoryStore:
                 dict(self._envelopes),
                 list(self._journal),
                 dict(self._mandates),
+                set(self._ended),
                 list(self.audit_rows),
             )
             token = self._inside.set(True)
@@ -170,6 +181,7 @@ class MemoryStore:
                     self._envelopes,
                     self._journal,
                     self._mandates,
+                    self._ended,
                     self.audit_rows,
                 ) = state
                 raise
@@ -209,15 +221,25 @@ class MemoryStore:
 
     async def put_mandate(self, account_id: str, service: str, expires: float | None) -> None:
         self._mandates[(account_id, service)] = expires
+        self._ended.discard((account_id, service))
+
+    async def end_mandate(self, account_id: str, service: str, at: float) -> None:
+        key = (account_id, service)
+        if key in self._mandates and key not in self._ended:
+            self._mandates[key] = at
+            self._ended.add(key)
 
     async def drop_mandates(self, account_id: str, keep: Iterable[str]) -> None:
         kept = set(keep)
         for key in [k for k in self._mandates if k[0] == account_id and k[1] not in kept]:
             del self._mandates[key]
+            self._ended.discard(key)
 
     async def mandate(self, account_id: str, service: str) -> tuple[bool, float | None]:
         key = (account_id, service)
-        return (key in self._mandates, self._mandates.get(key))
+        if key not in self._mandates or key in self._ended:
+            return (False, None)
+        return (True, self._mandates[key])
 
     async def mandates(self, account_ids: Iterable[str]) -> list[tuple[str, str, float | None]]:
         ids = set(account_ids)
@@ -226,7 +248,7 @@ class MemoryStore:
     async def renew_mandates(self, account_ids: Iterable[str], until: float) -> None:
         ids = set(account_ids)
         for key, expires in self._mandates.items():
-            if key[0] in ids and expires is not None and expires < until:
+            if key[0] in ids and key not in self._ended and expires is not None and expires < until:
                 self._mandates[key] = until
 
     async def envelope(self, account_id: str) -> Envelope | None:

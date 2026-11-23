@@ -425,10 +425,20 @@ class DbStore:
         await self._db().execute(
             "INSERT INTO mandates (account_id, service, expires_at)"
             " VALUES ($1, $2, to_timestamp($3))"
-            " ON CONFLICT (account_id, service) DO UPDATE SET expires_at = excluded.expires_at",
+            " ON CONFLICT (account_id, service)"
+            " DO UPDATE SET expires_at = excluded.expires_at, ended_at = NULL",
             account_id,
             service,
             expires,
+        )
+
+    async def end_mandate(self, account_id: str, service: str, at: float) -> None:
+        await self._db().execute(
+            "UPDATE mandates SET expires_at = to_timestamp($3), ended_at = to_timestamp($3)"
+            " WHERE account_id = $1 AND service = $2 AND ended_at IS NULL",
+            account_id,
+            service,
+            at,
         )
 
     async def drop_mandates(self, account_id: str, keep: Iterable[str]) -> None:
@@ -440,8 +450,9 @@ class DbStore:
 
     async def mandate(self, account_id: str, service: str) -> tuple[bool, float | None]:
         r = await self._db().fetchrow(
+            # An ended mandate does not run, whatever its expiry says.
             "SELECT extract(epoch FROM expires_at)::float8 AS e FROM mandates"
-            " WHERE account_id = $1 AND service = $2",
+            " WHERE account_id = $1 AND service = $2 AND ended_at IS NULL",
             account_id,
             service,
         )
@@ -449,7 +460,8 @@ class DbStore:
 
     async def mandates(self, account_ids: Iterable[str]) -> list[tuple[str, str, float | None]]:
         rows = await self._db().fetch(
-            "SELECT account_id, service, extract(epoch FROM expires_at)::float8 AS e"
+            "SELECT account_id, service,"
+            " extract(epoch FROM coalesce(ended_at, expires_at))::float8 AS e"
             " FROM mandates WHERE account_id = ANY($1::text[]) ORDER BY account_id, service",
             list(account_ids),
         )
@@ -459,7 +471,7 @@ class DbStore:
         # Only rows that end sooner: a person's every request does not rewrite them.
         await self._db().execute(
             "UPDATE mandates SET expires_at = to_timestamp($2)"
-            " WHERE account_id = ANY($1::text[])"
+            " WHERE account_id = ANY($1::text[]) AND ended_at IS NULL"
             " AND expires_at < to_timestamp($2) - interval '1 day'",
             list(account_ids),
             until,

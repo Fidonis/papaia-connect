@@ -30,7 +30,13 @@ rights.
   (`CONNECTIONS_DELEGATE_CLIENTS`); the person then comes from the token, not
   from the request. Without it a service needs a mandate: choosing a service
   creates one, it ends after `CONNECTIONS_MANDATE_DAYS` unless the person is
-  active, and the person can end it (`/api/v1/me/mandates`). Under `kritis`
+  active, and the person can end it (`/api/v1/me/mandates`). An ended mandate
+  stays ended: the person's later requests and uses with her own token do
+  not renew it, and saving the same choice of services does not bring it
+  back. Only removing the service from the account and choosing it again
+  gives a new mandate (one journal entry `account.services` and one audit
+  row per change). Migration `0012` marks mandates ended before it existed
+  as ended from the journal. Under `kritis`
   mandates end within 30 days and a service with a gate never works without
   the person's token. Decision record:
   [ADR 0002](docs/adr/0002-hand-over-as-person.md).

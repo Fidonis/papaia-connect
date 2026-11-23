@@ -399,3 +399,22 @@ def test_a_person_lists_and_ends_mandates(tmp_path: Path) -> None:
     assert r.status_code == 204
     r = c.call("DELETE", f"/api/v1/me/mandates/{acc}/assist", "ben")
     assert r.status_code == 404
+
+
+def test_an_ended_mandate_stays_ended_after_the_persons_next_request(tmp_path: Path) -> None:
+    c = Client(tmp_path)
+    c.registry.mandate_days = 30
+    t = setup(c)
+    acc = c.call(
+        "POST",
+        "/api/v1/me/accounts",
+        "anna",
+        json={"target": t, "label": "P", "username": "a", "secret": {"password": "p"}},
+    ).json()["id"]
+    assert c.call("DELETE", f"/api/v1/me/mandates/{acc}/assist", "anna").status_code == 204
+    assert c.call("GET", "/api/v1/me/accounts", "anna").status_code == 200  # renews the rest
+    _, public = recipient_key()
+    body = {"account": acc, "person": "anna", "public_key": public, "client_nonce": "n"}
+    r = c.call("POST", "/api/v1/use", "assist", json=body)
+    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-CONSENT-MISSING"
+    assert c.call("POST", "/api/v1/use", "flow", json=body).status_code == 200

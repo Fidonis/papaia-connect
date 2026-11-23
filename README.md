@@ -226,9 +226,12 @@ writes targets, accounts and mandates as one JSON document
 new file only its owner can read. Credentials are not part of it.
 
 The service runs as a core service of the platform. Development: `make lint
-test`; against the development database `make test-live`, against SoftHSM2
-`make test-hsm`, against an S3 server with object lock `make test-s3` (both
-in containers).
+test`; against PostgreSQL and OpenBao `make test-live`, against SoftHSM2
+`make test-hsm`, against an S3 server with object lock `make test-s3`. Each of
+the three starts throw-away containers with credentials made for the run,
+on free ports of 127.0.0.1, and removes them afterwards; `TEST_PREFIX` names
+the containers. Against the running development compose
+(`deploy/dev/compose.yaml`) `uv run pytest -m live` runs the same tests.
 
 ## Continuous integration
 
@@ -240,6 +243,9 @@ targets only:
 | lint | `lint-style` | ruff, yamllint, shellcheck, hadolint |
 | typecheck | `typecheck` | mypy `--strict` |
 | test | `test` | unit tests |
+| test-live | `test-live` | database, append-only journal, journal export and OpenBao against PostgreSQL and OpenBao in throw-away containers |
+| test-hsm | `test-hsm` | key provider and journal marks against SoftHSM2 in a container |
+| test-s3 | `test-s3` | journal export against an S3 server with object lock in a throw-away container |
 | conformance | `check-static` | static suite of papaia-kit over `src/` (exceptions in `static-exceptions.toml`) |
 | licenses | `check-licenses` | licenses of the locked packages and of the images against the policy of papaia-kit (exceptions in `license-exceptions.toml`), `THIRD_PARTY_LICENSES.md` current |
 | words | `check-words` | denied terms in every tracked and new file |
@@ -248,6 +254,12 @@ targets only:
 | image | `image sbom` | image for `linux/amd64` and `linux/arm64` as OCI archive, CycloneDX SBOM per platform |
 | vulnerabilities | `vulns` | no critical finding in the image |
 | publish (tags `v*` only) | `publish` | push by tag, signature on the digest, SBOM attestation per platform |
+
+Every job except publish runs on each push to `main` and `releases/*` and on
+each pull request, and is a required check for merging into `releases/*`;
+publish needs all of them. No test is skipped or marked as expected to fail:
+the tests marked `live`, `hsm` and `s3` are left out of `make test` only
+because the jobs test-live, test-hsm and test-s3 run them.
 
 `make lint` additionally runs `check-manifest` (manifest suite of papaia-kit
 over the catalog entry) and `check-catalog-consumer` (the kit's catalog reader

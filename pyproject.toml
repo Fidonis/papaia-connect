@@ -74,7 +74,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests", "ci"]
 markers = [
-    "live: needs the development database",
+    "live: needs PostgreSQL and OpenBao, started by `make test-live`",
     "hsm: needs SoftHSM2, runs in the container of `make test-hsm`",
     "s3: needs the S3 server with object lock started by `make test-s3`",
 ]

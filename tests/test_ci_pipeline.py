@@ -151,3 +151,68 @@ def test_the_license_is_decided(undecided: str) -> None:
     text = (ROOT / "LICENSE").read_text(encoding="utf-8")
     assert text.startswith("MIT License")
     assert undecided.lower() not in text.lower()
+
+
+# Suites against live backends: job name and make target; each starts its own
+# throw-away containers, so a job needs nothing but docker on the runner.
+LIVE_SUITES = {"test-live": "test-live", "test-hsm": "test-hsm", "test-s3": "test-s3"}
+LIVE_SCRIPTS = [
+    ROOT / "deploy" / "dev" / "test-live.sh",
+    ROOT / "deploy" / "dev" / "seaweedfs" / "test-s3.sh",
+]
+
+
+def test_the_live_suites_are_jobs_on_every_release_push_and_pull_request() -> None:
+    data: dict[Any, Any] = workflow()
+    triggers: dict[str, Any] = data[True]  # YAML 1.1 reads the key `on` as true
+    assert "releases/**" in triggers["push"]["branches"]
+    assert "pull_request" in triggers and not triggers["pull_request"]
+    jobs = data["jobs"]
+    for name, target in LIVE_SUITES.items():
+        assert name in jobs, f"job {name} missing"
+        assert "if" not in jobs[name], f"job {name} must run on every push and pull request"
+        assert run_lines(jobs[name]) == [f"make {target}"]
+
+
+def test_a_release_is_published_only_after_the_live_suites_passed() -> None:
+    needs = workflow()["jobs"]["publish"]["needs"]
+    for name in LIVE_SUITES:
+        assert name in needs, f"publish does not need {name}"
+
+
+@pytest.mark.parametrize("script", LIVE_SCRIPTS, ids=lambda p: p.name)
+def test_the_live_containers_get_credentials_made_for_the_run(script: Path) -> None:
+    text = script.read_text(encoding="utf-8")
+    assert "dev-only" not in text, "fixed development credentials in a CI script"
+    assert "/dev/urandom" in text, "credentials are not generated per run"
+    # values reach the containers through the environment, never the command line
+    assert not re.search(r'-e [A-Z_]+="?\$', text)
+    # only on the loopback interface, removed afterwards, no named volume
+    for line in re.findall(r"docker run .*", text):
+        assert "--rm" in line, line
+    assert re.findall(r"-p \S+", text) and all(
+        p.startswith('-p "127.0.0.1:') for p in re.findall(r"-p \S+", text)
+    )
+    assert "trap " in text and "docker rm" in text
+    assert not re.search(r"--volume [a-z]", text) and "docker volume" not in text
+
+
+def test_no_fixed_s3_credentials_are_tracked() -> None:
+    assert not (ROOT / "deploy" / "dev" / "seaweedfs" / "s3.json").exists()
+
+
+def test_the_live_tests_take_their_backends_from_the_environment() -> None:
+    for name, variables in {
+        "test_db_live.py": ["CONNECTIONS_TEST_DB_URL"],
+        "test_worm_live.py": ["CONNECTIONS_TEST_DB_URL"],
+        "test_openbao_live.py": ["CONNECTIONS_TEST_BAO_URL", "CONNECTIONS_TEST_BAO_TOKEN"],
+        "test_worm_s3_live.py": [
+            "CONNECTIONS_TEST_S3_URL",
+            "CONNECTIONS_TEST_S3_ACCESS_KEY",
+            "CONNECTIONS_TEST_S3_SECRET_KEY",
+        ],
+    }.items():
+        text = (ROOT / "tests" / name).read_text(encoding="utf-8")
+        for variable in variables:
+            assert variable in text, f"{name} does not read {variable}"
+        assert "dev-only-svc" not in text and "dev-only-worm" not in text, name

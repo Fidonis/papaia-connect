@@ -1,6 +1,7 @@
-"""The registry against the development database (deploy/dev/compose.yaml).
+"""The registry against a live database (`make test-live`).
 
-`CONNECTIONS_TEST_DB_URL` names another database for the run.
+`CONNECTIONS_TEST_DB_URL` names the database of the run; without it the
+development database of deploy/dev/compose.yaml.
 """
 
 from __future__ import annotations
@@ -8,8 +9,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
 import pytest
@@ -201,7 +204,12 @@ async def _count_marked() -> int:
 def test_the_service_login_gets_data_rights_only() -> None:
     from papaia_connections.db import grant_service  # noqa: PLC0415
 
-    service_dsn = DSN.replace("connections:dev-only-db@", "connections_service:dev-only-svc@")
+    # a password made for this run; hex only, so it needs no quoting in SQL or the URL
+    password = secrets.token_hex(16)
+    parts = urlsplit(DSN)
+    service_dsn = urlunsplit(
+        parts._replace(netloc=f"connections_service:{password}@{parts.netloc.rpartition('@')[2]}")
+    )
 
     async def run() -> None:
         owner = await asyncpg.connect(DSN)
@@ -209,8 +217,8 @@ def test_the_service_login_gets_data_rights_only() -> None:
             exists = await owner.fetchval(
                 "SELECT 1 FROM pg_roles WHERE rolname = 'connections_service'"
             )
-            if not exists:
-                await owner.execute("CREATE ROLE connections_service LOGIN PASSWORD 'dev-only-svc'")
+            verb = "ALTER" if exists else "CREATE"
+            await owner.execute(f"{verb} ROLE connections_service LOGIN PASSWORD '{password}'")
         finally:
             await owner.close()
         await migrate(DSN)

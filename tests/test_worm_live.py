@@ -1,4 +1,4 @@
-"""Journal export against the development database (deploy/dev/compose.yaml).
+"""Journal export against a live database (`make test-live`).
 
 Each run uses a database of its own, dropped afterwards: the shared test
 database holds entries marked with keys of earlier runs.
@@ -7,10 +7,12 @@ database holds entries marked with keys of earlier runs.
 from __future__ import annotations
 
 import asyncio
+import os
 import stat
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
 import pytest
@@ -22,7 +24,12 @@ from papaia_connections.model import RegistryError
 
 pytestmark = pytest.mark.live
 
-SERVER = "postgresql://connections:dev-only-db@127.0.0.1:56732"
+# The database of the run (as in test_db_live); each test makes its own next to it.
+TEST_DB = os.environ.get(
+    "CONNECTIONS_TEST_DB_URL",
+    "postgresql://connections:dev-only-db@127.0.0.1:56732/connections_test",
+)
+SERVER = urlunsplit(urlsplit(TEST_DB)._replace(path=""))
 
 
 @pytest.fixture
@@ -30,7 +37,7 @@ def dsn() -> Iterator[str]:
     name = f"connections_worm_{uuid.uuid4().hex[:8]}"
 
     async def admin(sql: str) -> None:
-        con = await asyncpg.connect(f"{SERVER}/connections_test")
+        con = await asyncpg.connect(TEST_DB)
         try:
             await con.execute(sql)
         finally:
@@ -163,23 +170,38 @@ def test_the_export_runs_every_interval_until_stopped(dsn: str, tmp_path: Path) 
     env = _setup(dsn, tmp_path)
     worm = tmp_path / "worm"
 
+    def exported() -> list[tuple[int, int]]:
+        # journal-<first>-<last>-...: the sequences each batch holds
+        if not worm.exists():
+            return []
+        return sorted((int(f.name[8:20]), int(f.name[21:33])) for f in worm.iterdir())
+
+    async def wait_for_sequence(last: int) -> None:
+        for _ in range(50):
+            await asyncio.sleep(0.1)
+            if exported() and exported()[-1][1] == last:
+                return
+
     async def go() -> int:
+        # the first batch is in the journal before the exporter starts, so
+        # its first run cannot fall between two appends of that batch
+        await _append(dsn, tmp_path / "keys", 2)
         stop = asyncio.Event()
         task = asyncio.create_task(export_command(env, every=0.2, stop=stop))
-        for n in (2, 3):
-            await _append(dsn, tmp_path / "keys", n)
-            for _ in range(50):
-                await asyncio.sleep(0.1)
-                if worm.exists() and len(list(worm.iterdir())) == (1 if n == 2 else 2):  # noqa: PLR2004
-                    break
+        await wait_for_sequence(2)
+        # a later batch may be exported in more than one run
+        await _append(dsn, tmp_path / "keys", 3)
+        await wait_for_sequence(5)
         stop.set()
         return await asyncio.wait_for(task, 5)
 
     assert asyncio.run(go()) == 0
-    assert [f.name[:34] for f in sorted(worm.iterdir())] == [
-        "journal-000000000001-000000000002-",
-        "journal-000000000003-000000000005-",
-    ]
+    batches = exported()
+    assert len(batches) >= 2  # noqa: PLR2004 - one run per interval, not one at the end
+    # every sequence from 1 to 5 exactly once, without a gap
+    covered = [seq for first, last in batches for seq in range(first, last + 1)]
+    assert covered == [1, 2, 3, 4, 5]
+    assert batches[0] == (1, 2)
 
 
 def test_the_export_service_stops_cleanly_on_sigterm(dsn: str, tmp_path: Path) -> None:

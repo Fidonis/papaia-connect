@@ -56,14 +56,20 @@ typecheck: ## mypy --strict
 test: ## Unit tests
 	$(UV_RUN) pytest -q
 
-test-live: ## Tests against the development database
-	$(UV_RUN) pytest -q -m live
+# The suites against live backends start throw-away containers with
+# credentials made per run and remove them afterwards (CI jobs of the same
+# name). TEST_PREFIX names the containers and the test image.
+TEST_PREFIX ?= papaia-connections-test
+export TEST_PREFIX
+
+test-live: ## Tests against PostgreSQL and OpenBao in containers
+	deploy/dev/test-live.sh
 
 # PKCS#11 against SoftHSM2 in a container; the source is mounted read-only.
 test-hsm: ## Tests against SoftHSM2 in a container
-	docker build --quiet --tag papaia-connections-softhsm-test --file deploy/dev/softhsm/Dockerfile .
+	docker build --quiet --tag $(TEST_PREFIX)-softhsm --file deploy/dev/softhsm/Dockerfile .
 	docker run --rm --network none --read-only --tmpfs /tmp \
-		--volume "$(CURDIR):/src:ro" papaia-connections-softhsm-test tests/test_hsm_live.py
+		--volume "$(CURDIR):/src:ro" $(TEST_PREFIX)-softhsm tests/test_hsm_live.py
 
 test-s3: ## Tests against an S3 server with object lock in a container
 	deploy/dev/seaweedfs/test-s3.sh

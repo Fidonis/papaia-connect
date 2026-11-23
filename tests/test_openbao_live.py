@@ -1,8 +1,13 @@
-"""Key provider and journal marks against a live OpenBao (development compose)."""
+"""Key provider and journal marks against a live OpenBao (`make test-live`).
+
+`CONNECTIONS_TEST_BAO_URL` and `CONNECTIONS_TEST_BAO_TOKEN` name the server of
+the run; without them the development server of deploy/dev/compose.yaml.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
 
 import httpx
@@ -14,8 +19,9 @@ from papaia_connections.model import RegistryError
 
 pytestmark = pytest.mark.live
 
-BAO = "http://127.0.0.1:56782"
-TOKEN = "dev-only-bao"  # noqa: S105 - fixed development value of deploy/dev
+BAO = os.environ.get("CONNECTIONS_TEST_BAO_URL", "http://127.0.0.1:56782")
+# fixed development value of deploy/dev/compose.yaml unless the run made one
+TOKEN = os.environ.get("CONNECTIONS_TEST_BAO_TOKEN", "dev-only-bao")
 HEADERS = {"X-Vault-Token": TOKEN}
 # A fresh key per run: the in-memory server keeps rotations between runs.
 RUN = uuid.uuid4().hex[:8]
@@ -26,7 +32,7 @@ def _prepare() -> None:
     try:
         httpx.get(f"{BAO}/v1/sys/health", timeout=2).raise_for_status()
     except httpx.HTTPError:
-        pytest.fail("OpenBao of deploy/dev does not run on 127.0.0.1:56782")
+        pytest.fail(f"no OpenBao on {BAO}; run `make test-live`")
     httpx.post(f"{BAO}/v1/sys/mounts/transit", headers=HEADERS, json={"type": "transit"})
     for name, body in (
         (DATA_KEY, {"type": "aes256-gcm96", "derived": True, "exportable": False}),

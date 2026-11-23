@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,12 +19,15 @@ from papaia_connections.worm import S3Target, decode, export_journal, sign_v4, v
 
 pytestmark = pytest.mark.s3
 
-ENDPOINT = "http://127.0.0.1:56791"
-# Fixed development values of deploy/dev/seaweedfs/s3.json.
-ACCESS, SECRET = "dev-only-worm", "dev-only-worm-secret"
+# Server and credentials of the run, made by `make test-s3`.
+ENDPOINT = os.environ.get("CONNECTIONS_TEST_S3_URL", "")
+ACCESS = os.environ.get("CONNECTIONS_TEST_S3_ACCESS_KEY", "")
+SECRET = os.environ.get("CONNECTIONS_TEST_S3_SECRET_KEY", "")
 
 
 async def _bucket(http: httpx.AsyncClient, *, lock: bool) -> str:
+    if not (ENDPOINT and ACCESS and SECRET):
+        pytest.fail("no S3 server of the run; run `make test-s3`")
     name = f"journal-{uuid.uuid4().hex[:8]}"
     headers = {"x-amz-bucket-object-lock-enabled": "true"} if lock else {}
     url = f"{ENDPOINT}/{name}"

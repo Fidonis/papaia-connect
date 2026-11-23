@@ -46,6 +46,32 @@ jobs:
           version: ${{ env.UV_VERSION }}
       - run: make test
 
+  # Suites against live backends: each target starts its own throw-away
+  # containers with credentials made for the run and removes them afterwards.
+  test-live:
+    runs-on: [self-hosted, org-ci]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: make test-live
+
+  test-hsm:
+    runs-on: [self-hosted, org-ci]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: make test-hsm
+
+  test-s3:
+    runs-on: [self-hosted, org-ci]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: make test-s3
+
   conformance:
     runs-on: [self-hosted, org-ci]
     steps:
@@ -121,7 +147,19 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [lint, typecheck, test, conformance, licenses, words, pr-title, secrets, vulnerabilities]
+    needs:
+      - lint
+      - typecheck
+      - test
+      - test-live
+      - test-hsm
+      - test-s3
+      - conformance
+      - licenses
+      - words
+      - pr-title
+      - secrets
+      - vulnerabilities
     runs-on: [self-hosted, org-ci]
     permissions:
       contents: read

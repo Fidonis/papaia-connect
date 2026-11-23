@@ -26,7 +26,7 @@ def test_a_service_lists_and_fetches_an_account(tmp_path: Path) -> None:
             MemoryStore(),
             MasterKeys.create(tmp_path / "k", kid="k1"),
             signer=ephemeral_signer(),
-            services=["assist"],
+            services=["flow"],
             four_eyes=four_eyes(tmp_path),
         )
         t = await reg.propose_target(
@@ -45,7 +45,7 @@ def test_a_service_lists_and_fetches_an_account(tmp_path: Path) -> None:
         app = create_app(
             reg,
             lambda tok: (
-                Caller.service("assist", client="assist-core", subject="svc-1")
+                Caller.service("flow", client="flow-control", subject="svc-1")
                 if tok == "svc"
                 else None
             ),
@@ -55,7 +55,7 @@ def test_a_service_lists_and_fetches_an_account(tmp_path: Path) -> None:
         async def token() -> str:
             return "svc"
 
-        client = ConnectionsClient(http, token, service="assist")
+        client = ConnectionsClient(http, token, service="flow")
         [found] = await client.accounts("anna", protocol="imap")
         assert found.id == a.id and found.host == "mail.example.test" and found.port == 993
         creds = await client.credentials("anna", a.id)
@@ -77,7 +77,7 @@ def test_a_destination_changed_on_the_way_is_not_used(tmp_path: Path) -> None:
             MemoryStore(),
             MasterKeys.create(tmp_path / "k", kid="k1"),
             signer=ephemeral_signer(),
-            services=["assist"],
+            services=["flow"],
             four_eyes=four_eyes(tmp_path),
         )
         t = await reg.propose_target(
@@ -96,7 +96,7 @@ def test_a_destination_changed_on_the_way_is_not_used(tmp_path: Path) -> None:
         app = create_app(
             reg,
             lambda tok: (
-                Caller.service("assist", client="assist-core", subject="svc-1")
+                Caller.service("flow", client="flow-control", subject="svc-1")
                 if tok == "svc"
                 else None
             ),
@@ -118,7 +118,7 @@ def test_a_destination_changed_on_the_way_is_not_used(tmp_path: Path) -> None:
         async def token() -> str:
             return "svc"
 
-        creds = await ConnectionsClient(http, token, service="assist").credentials("anna", a.id)
+        creds = await ConnectionsClient(http, token, service="flow").credentials("anna", a.id)
         assert creds.account.host == "mail.example.test"
         await http.aclose()
 

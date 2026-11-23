@@ -29,7 +29,9 @@ verified (`auth.py`, `TokenVerifier`):
    groups and realm roles. Lists and changes the person's own accounts,
    mandates and uses. A person token can never fetch credentials.
 2. **Service** (`azp` in the service clients): the service's own token. The
-   service names the person in the request.
+   service names the person in the request. The client must be a service
+   account of the service's module in the kit's naming register; journal
+   and audit name the service by it.
 3. **Delegated, "as the person"** (`azp` in `CONNECTIONS_DELEGATE_CLIENTS`,
    `gate=service`): the service's gate exchanges the person's standing grant
    for a token whose only audience is the registry. The person is the token's
@@ -62,7 +64,8 @@ every service with a gate in `CONNECTIONS_DELEGATE_CLIENTS` is added to the
 services that never work without the person's token.
 
 Each hand-over is recorded in the journal (`account.used` with service,
-account, person and `by`: `person-token` or `service`) and in the audit
+account, person and `by`: `person-token` or `service`; the entry names the
+person for a delegated use, else the registered service account) and in the audit
 (`use_account`, subject the person for a delegated call, the token's client
 as `azp`). The person sees it under `GET /api/v1/me/uses`.
 

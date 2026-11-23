@@ -4,7 +4,9 @@
   person or service holds for another service cannot be replayed here.
 - A person token counts only from a client on the allow list (the pages of the
   services); a service token only from the client of a known service, mapped
-  to the service's name.
+  to the service's name. That client must be a service account of the
+  service's module in the kit's naming register, and a gate a registered
+  client with token exchange; the verifier refuses any other configuration.
 - The administrator right comes only from the realm role `connections-admin`
   in `realm_access.roles`. Groups keep their full path, so `/a/x` and `/b/x`
   stay apart and no group can pose as a role.
@@ -23,6 +25,7 @@ import httpx
 import jwt
 
 from papaia_connections.api import Caller
+from papaia_connections.service_accounts import check_gates, check_service_clients
 
 ALGORITHMS = ["RS256", "PS256", "ES256", "ES384", "PS384", "EdDSA"]
 FETCH_TIMEOUT_S = 3.0
@@ -69,6 +72,8 @@ class TokenVerifier:
         service_clients: Mapping[str, str],
         delegate_clients: Mapping[str, str] | None = None,
     ) -> None:
+        check_service_clients(service_clients)
+        check_gates(delegate_clients or {})
         self.issuer, self.audience, self.keys = issuer, audience, keys
         self.person_clients = frozenset(person_clients)
         self.service_clients = dict(service_clients)
@@ -107,9 +112,10 @@ class TokenVerifier:
                 self.delegate_clients[client], str(claims["sub"]), client=client
             )
         if client in self.service_clients:
-            return Caller.service(
+            caller = Caller.service(
                 self.service_clients[client], client=client, subject=str(claims["sub"])
             )
+            return caller if caller.account else None
         if client in self.person_clients:
             access = claims.get("realm_access")
             roles = access.get("roles", []) if isinstance(access, dict) else []

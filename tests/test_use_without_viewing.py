@@ -139,10 +139,8 @@ def test_without_the_consent_of_the_person_the_registry_refuses_with_a_code_of_i
     body = {"services": ["assist", "flow"]}
     assert c.call("PATCH", f"/api/v1/me/accounts/{account}", "anna", json=body).status_code == 200
     assert use(c, account, "flow").status_code == 200
-    # The other service keeps working, and Anna's own token needs no mandate.
-    assert use(c, account, "assist").status_code == 200
+    # The assistant works with Anna's own token, which needs no mandate.
     assert c.call("DELETE", f"/api/v1/me/mandates/{account}/assist", "anna").status_code == 204
-    assert use(c, account, "assist").json() == {"code": "CONNECTIONS-CONSENT-MISSING"}
     assert use(c, account, "gate-anna", None).status_code == 200
 
 

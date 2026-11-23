@@ -21,8 +21,8 @@ CALLERS = {
     "t-erik": Caller.person("erik", {"staff"}, {"connections-admin"}, client="connections-web"),
     "t-anna": Caller.person("anna", {"staff"}, client="connections-web"),
     "t-ben": Caller.person("ben", {"staff"}, client="connections-web"),
-    "t-assist": Caller.service("assist", client="assist-core", subject="svc-assist-core"),
-    "t-flow": Caller.service("flow", client="flow-control", subject="svc-flow-control"),
+    # services by their registered service account; the assistant only through its gate
+    "t-flow": Caller.service("flow", client="flow-control", subject="f3a1c0de"),
     "t-gate-anna": Caller.delegated("assist", "anna", client="assist-gate"),
 }
 
@@ -111,7 +111,7 @@ def test_a_service_uses_the_account_for_its_person(tmp_path: Path) -> None:
         json={"target": t, "label": "Post", "username": "anna", "secret": {"password": "pw-1"}},
     ).json()["id"]
     usable = c.call(
-        "POST", "/api/v1/use/accounts", "assist", json={"person": "anna", "protocol": "imap"}
+        "POST", "/api/v1/use/accounts", "flow", json={"person": "anna", "protocol": "imap"}
     ).json()
     assert [a["id"] for a in usable["accounts"]] == [acc]
     assert usable["accounts"][0]["target"]["host"] == "mail.example.test"
@@ -119,7 +119,7 @@ def test_a_service_uses_the_account_for_its_person(tmp_path: Path) -> None:
     r = c.call(
         "POST",
         "/api/v1/use",
-        "assist",
+        "flow",
         json={"person": "anna", "account": acc, "public_key": public, "client_nonce": "n-1"},
     )
     assert r.status_code == 200 and "pw-1" not in r.text
@@ -128,7 +128,7 @@ def test_a_service_uses_the_account_for_its_person(tmp_path: Path) -> None:
         body["sealed"],
         private,
         reference=body["reference"],
-        service="assist",
+        service="flow",
         account=acc,
         person="anna",
         client_nonce="n-1",
@@ -158,8 +158,8 @@ def test_a_person_token_cannot_fetch_credentials(tmp_path: Path) -> None:
 
 def test_a_service_token_cannot_manage_accounts(tmp_path: Path) -> None:
     c = Client(tmp_path)
-    assert c.call("GET", "/api/v1/me/accounts", "assist").status_code == 403
-    assert c.call("POST", "/api/v1/targets", "assist", json=IMAP).status_code == 403
+    assert c.call("GET", "/api/v1/me/accounts", "flow").status_code == 403
+    assert c.call("POST", "/api/v1/targets", "flow", json=IMAP).status_code == 403
 
 
 def test_the_person_limits_the_services(tmp_path: Path) -> None:
@@ -246,7 +246,7 @@ def test_the_path_of_an_account_is_listed(tmp_path: Path) -> None:
             "secret": {"password": "pw-1"},
         },
     )
-    [acc] = c.call("POST", "/api/v1/use/accounts", "assist", json={"person": "anna"}).json()[
+    [acc] = c.call("POST", "/api/v1/use/accounts", "flow", json={"person": "anna"}).json()[
         "accounts"
     ]
     assert acc["path"] == "/cal/anna/"
@@ -305,9 +305,9 @@ def test_a_service_is_slowed_down_beyond_its_rate(tmp_path: Path) -> None:
     ).json()["id"]
     _, public = recipient_key()
     body = {"person": "anna", "account": acc, "public_key": public, "client_nonce": "n"}
-    codes = [c.call("POST", "/api/v1/use", "assist", json=body).status_code for _ in range(3)]
+    codes = [c.call("POST", "/api/v1/use", "flow", json=body).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
-    assert c.call("POST", "/api/v1/use", "flow", json=body).status_code != 429  # per service
+    assert c.call("POST", "/api/v1/use", "gate-anna", json=body).status_code != 429  # per service
 
 
 def test_a_person_lists_the_uses_of_their_accounts(tmp_path: Path) -> None:
@@ -321,11 +321,11 @@ def test_a_person_lists_the_uses_of_their_accounts(tmp_path: Path) -> None:
     ).json()["id"]
     _, public = recipient_key()
     body = {"person": "anna", "account": acc, "public_key": public, "client_nonce": "n"}
-    assert c.call("POST", "/api/v1/use", "assist", json=body).status_code == 200
+    assert c.call("POST", "/api/v1/use", "flow", json=body).status_code == 200
     uses = c.call("GET", "/api/v1/me/uses", "anna").json()["uses"]
-    assert [(u["service"], u["account"]) for u in uses] == [("assist", acc)]
+    assert [(u["service"], u["account"]) for u in uses] == [("flow", acc)]
     assert c.call("GET", "/api/v1/me/uses", "ben").json()["uses"] == []
-    assert c.call("GET", "/api/v1/me/uses", "assist").status_code == 403
+    assert c.call("GET", "/api/v1/me/uses", "flow").status_code == 403
 
 
 def test_only_an_administrator_releases_a_held_service(tmp_path: Path) -> None:
@@ -341,11 +341,11 @@ def test_only_an_administrator_releases_a_held_service(tmp_path: Path) -> None:
             json={"target": t, "label": "P", "username": who, "secret": {"password": "p"}},
         ).json()["id"]
         body = {"person": who, "account": acc, "public_key": public, "client_nonce": "n"}
-        last = c.call("POST", "/api/v1/use", "assist", json=body)
+        last = c.call("POST", "/api/v1/use", "flow", json=body)
     assert last.status_code == 423 and last.json()["code"] == "CONNECTIONS-SERVICE-HELD"
-    assert c.call("GET", "/api/v1/services/held", "dora").json()["held"] == ["assist"]
-    assert c.call("POST", "/api/v1/services/assist/release", "anna").status_code == 403
-    assert c.call("POST", "/api/v1/services/assist/release", "dora").status_code == 204
+    assert c.call("GET", "/api/v1/services/held", "dora").json()["held"] == ["flow"]
+    assert c.call("POST", "/api/v1/services/flow/release", "anna").status_code == 403
+    assert c.call("POST", "/api/v1/services/flow/release", "dora").status_code == 204
     assert c.call("GET", "/api/v1/services/held", "dora").json()["held"] == []
 
 
@@ -412,10 +412,12 @@ def test_an_ended_mandate_stays_ended_after_the_persons_next_request(tmp_path: P
         "anna",
         json={"target": t, "label": "P", "username": "a", "secret": {"password": "p"}},
     ).json()["id"]
-    assert c.call("DELETE", f"/api/v1/me/mandates/{acc}/assist", "anna").status_code == 204
+    assert c.call("DELETE", f"/api/v1/me/mandates/{acc}/flow", "anna").status_code == 204
     assert c.call("GET", "/api/v1/me/accounts", "anna").status_code == 200  # renews the rest
     _, public = recipient_key()
     body = {"account": acc, "person": "anna", "public_key": public, "client_nonce": "n"}
-    r = c.call("POST", "/api/v1/use", "assist", json=body)
+    r = c.call("POST", "/api/v1/use", "flow", json=body)
     assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-CONSENT-MISSING"
-    assert c.call("POST", "/api/v1/use", "flow", json=body).status_code == 200
+    # a use with the person's token (the assistant's gate) does not bring it back
+    assert c.call("POST", "/api/v1/use", "gate-anna", json=body).status_code == 200
+    assert c.call("POST", "/api/v1/use", "flow", json=body).status_code == 403

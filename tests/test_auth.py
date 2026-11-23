@@ -41,7 +41,7 @@ def verifier() -> TokenVerifier:
         audience=AUD,
         keys=StaticKeys(),
         person_clients={"assist-web", "flow-console"},
-        service_clients={"assist-core": "assist", "flow-control": "flow"},
+        service_clients={"flow-control": "flow", "svc-flow-events": "flow"},
         delegate_clients={"assist-gate": "assist"},
     )
 
@@ -80,9 +80,19 @@ def test_the_administrator_comes_only_from_the_realm_role() -> None:
 
 
 def test_a_service_by_its_client() -> None:
-    c = check(token(sub="sa-1", azp="assist-core"))
-    assert c is not None and c.kind == "service" and c.name == "assist"
-    assert c.acting() == ("sa-1", "assist-core")  # subject and service account for the audit
+    c = check(token(sub="sa-1", azp="flow-control"))
+    assert c is not None and c.kind == "service" and c.name == "flow"
+    # subject and the registered service account, for journal and audit
+    assert c.acting() == ("sa-1", "flow-control")
+    events = check(token(sub="sa-2", azp="svc-flow-events"))
+    assert events is not None and events.acting() == ("sa-2", "svc-flow-events")
+
+
+def test_a_client_the_register_does_not_list_is_refused() -> None:
+    # the assistant's core used to call with its client id; the register has no such account
+    assert check(token(sub="sa-1", azp="assist-core")) is None
+    # a service account named in the token's claims does not count, only the client
+    assert check(token(sub="sa-1", azp="assist-core", service_account="flow-control")) is None
 
 
 @pytest.mark.parametrize(

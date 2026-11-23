@@ -25,6 +25,18 @@ rights.
   a key outside the database; triggers refuse UPDATE, DELETE and TRUNCATE;
   the service role may only read and append (see [Installation](#installation)). `python -m
   papaia_connections.main verify-journal` checks chain and marks.
+  Each entry names who acted: a person by the subject of her token, or a
+  service by its service account from the naming register of papaia-kit
+  (`svc-<module>-<purpose>` or a registered existing name such as
+  `flow-control`). A use with the person's own token names the person; a use
+  with the service's own token names the service account of the client the
+  token was issued to, and a hold of the brake the account whose call
+  tripped it. The audit row carries the same account as `service_account`.
+  Every client in `CONNECTIONS_SERVICE_CLIENTS` must be a registered service
+  account of its service's module and every gate in
+  `CONNECTIONS_DELEGATE_CLIENTS` a registered client with token exchange,
+  otherwise the registry does not start; a token of any other client is
+  refused (401). No field of a request names an account.
 - **The person's own token.** A service's gate exchanges the person's
   standing grant for a token meant only for the registry
   (`CONNECTIONS_DELEGATE_CLIENTS`); the person then comes from the token, not

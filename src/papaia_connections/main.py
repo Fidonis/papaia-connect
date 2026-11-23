@@ -28,6 +28,7 @@ from papaia_connections.db import DbStore, MigrationError, grant_service, migrat
 from papaia_connections.journal import FileSigner, OpenBaoSigner, Signer, verify_journal
 from papaia_connections.model import RegistryError
 from papaia_connections.registry import Registry
+from papaia_connections.service_accounts import check_gates, check_service_clients
 from papaia_connections.store import Store
 from papaia_connections.tls import openssl_conf_for, server_context
 from papaia_connections.worm import (
@@ -643,6 +644,20 @@ async def service_store(env: Mapping[str, str], dsn: str) -> DbStore:
     return store
 
 
+def registered_callers(services: Mapping[str, str], gates: Mapping[str, str]) -> None:
+    """Stop the start unless the kit's naming register lists every caller.
+
+    Service clients must be service accounts, gates clients with token
+    exchange, each of the module of its service; exit 1 otherwise.
+    """
+    try:
+        check_service_clients(services)
+        check_gates(gates)
+    except RegistryError as exc:
+        start_log.error("not started: %s", exc)
+        raise SystemExit(1) from None
+
+
 def main() -> None:
     env = {**os.environ}
     env["CONNECTIONS_PROFILE"] = profile_of(env)
@@ -668,6 +683,7 @@ def main() -> None:
     four_eyes = FourEyes.from_env(env)
     services = _pairs(env.get("CONNECTIONS_SERVICE_CLIENTS", ""))
     mandate_days, person_token_services, gates = person_rules(env)
+    registered_callers(services, gates)
     profile = env["CONNECTIONS_PROFILE"]
     tls = server_context(env)
     audience = env.get("CONNECTIONS_AUDIENCE", "papaia-connections")

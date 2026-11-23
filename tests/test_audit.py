@@ -24,7 +24,7 @@ from papaia_connections.sealing import recipient_key
 CID = "X-Papaia-Correlation-Id"
 
 
-def use(c: Client, account: str, who: str = "assist", person: str = "anna", **kw: Any) -> Any:
+def use(c: Client, account: str, who: str = "flow", person: str = "anna", **kw: Any) -> Any:
     _, public = recipient_key()
     body = {"person": person, "account": account, "public_key": public, "client_nonce": "n-1"}
     if who.startswith("gate"):
@@ -52,10 +52,10 @@ def test_every_use_leaves_one_row_with_the_correlation_id(tmp_path: Path) -> Non
         "effect": "read",
         "result": "allowed",
         "correlation_id": "run-42-step-3",
-        "sub": "svc-assist-core",
+        "sub": "f3a1c0de",
         "identity_kind": "service",
-        "service_account": "assist-core",
-        "azp": "assist-core",
+        "service_account": "flow-control",
+        "azp": "flow-control",
         "aud": "papaia-connections",
         "object_ref": {"type": "account", "id": account},
     }
@@ -107,7 +107,7 @@ def test_writes_and_service_calls_are_recorded_reads_of_persons_are_not(tmp_path
     account = c.account(target, "pw-1")
     for url in ("/api/v1/me/accounts", "/api/v1/targets", "/api/v1/me/uses", "/api/v1/services"):
         assert c.call("GET", url, "anna").status_code == 200
-    r = c.call("POST", "/api/v1/use/accounts", "assist", json={"person": "anna"})
+    r = c.call("POST", "/api/v1/use/accounts", "flow", json={"person": "anna"})
     assert r.status_code == 200
     body = {"services": ["assist"]}
     assert c.call("PATCH", f"/api/v1/me/accounts/{account}", "anna", json=body).status_code == 200
@@ -116,7 +116,7 @@ def test_writes_and_service_calls_are_recorded_reads_of_persons_are_not(tmp_path
     assert rows == [
         ("propose_target", "write", "allowed", "dora"),
         ("add_account", "write", "allowed", "anna"),
-        ("list_usable_accounts", "read", "allowed", "svc-assist-core"),
+        ("list_usable_accounts", "read", "allowed", "f3a1c0de"),
         ("set_account_services", "write", "allowed", "anna"),
         ("delete_account", "delete", "allowed", "anna"),
     ]
@@ -139,11 +139,16 @@ def test_no_row_carries_a_value_and_a_bad_correlation_id_is_replaced(tmp_path: P
 
 def test_a_caller_whose_client_is_unknown_is_not_signed_in(tmp_path: Path) -> None:
     c = Client(tmp_path)
-    app = create_app(c.registry, {"t-x": Caller.service("assist")}.get)
-    c.app = app
-    r = c.call("POST", "/api/v1/use/accounts", "x", json={"person": "anna"})
-    assert r.status_code == 401 and c.rows() == []
-    assert CALLERS["t-assist"].client == "assist-core"
+    callers = {
+        "t-x": Caller.service("flow"),
+        # a client id the naming register lists as no service account
+        "t-y": Caller.service("assist", client="assist-core", subject="a7b2c9d4"),
+    }
+    c.app = create_app(c.registry, callers.get)
+    for who in ("x", "y"):
+        r = c.call("POST", "/api/v1/use/accounts", who, json={"person": "anna"})
+        assert r.status_code == 401 and c.rows() == []
+    assert CALLERS["t-flow"].account == "flow-control"
 
 
 def test_the_outbox_depth_is_a_metric(tmp_path: Path) -> None:

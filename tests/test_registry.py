@@ -40,6 +40,18 @@ def run(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
+# Registered service accounts of the modules (the kit's naming register); the
+# interface passes the one of the calling client for a call with the
+# service's own token. A use with the person's token names the person.
+ACCOUNTS = {"assist": "svc-assist-notify", "flow": "flow-control", "studio": "svc-studio-notify"}
+
+
+def use(reg: Registry, service: str, *args: str, by_person: bool = False) -> Any:
+    """`Registry.use` with the service account of `service` (person, account, key, nonce)."""
+    actor = None if by_person else ACCOUNTS.get(service)
+    return reg.use(service, *args, by_person=by_person, actor=actor)
+
+
 def opened(handed: Any, private: Any, person: str = "anna", service: str = "assist") -> Any:
     return open_sealed(
         handed.sealed,
@@ -144,7 +156,7 @@ def test_a_service_gets_the_credentials_sealed_for_one_call(tmp_path: Path) -> N
         reg.add_account(ANNA, target, label="Post", username="anna", secret={"password": "pw-1"})
     )
     private, public = recipient_key()
-    handed = run(reg.use("assist", "anna", account.id, public, "n-1"))
+    handed = run(use(reg, "assist", "anna", account.id, public, "n-1"))
     assert "pw-1" not in repr(handed)
     claims = opened(handed, private)
     assert claims["values"] == {"password": "pw-1", "username": "anna"}
@@ -171,9 +183,9 @@ def test_a_service_the_person_excluded_gets_nothing(tmp_path: Path) -> None:
     run(reg.set_services(ANNA, account.id, ["assist"]))
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("flow", "anna", account.id, public, "n-1"))
+        run(use(reg, "flow", "anna", account.id, public, "n-1"))
     assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"
-    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
+    assert run(use(reg, "assist", "anna", account.id, public, "n-1")).reference
 
 
 def test_a_service_cannot_use_the_account_of_another_person(tmp_path: Path) -> None:
@@ -182,7 +194,7 @@ def test_a_service_cannot_use_the_account_of_another_person(tmp_path: Path) -> N
     account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("assist", "ben", account.id, public, "n-1"))
+        run(use(reg, "assist", "ben", account.id, public, "n-1"))
     assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"
 
 
@@ -192,7 +204,7 @@ def test_an_unknown_service_gets_nothing(tmp_path: Path) -> None:
     account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
     _, public = recipient_key()
     with pytest.raises(RegistryError):
-        run(reg.use("unknown", "anna", account.id, public, "n-1"))
+        run(use(reg, "unknown", "anna", account.id, public, "n-1"))
 
 
 def test_a_team_account_serves_the_members_of_the_team(tmp_path: Path) -> None:
@@ -212,12 +224,12 @@ def test_a_team_account_serves_the_members_of_the_team(tmp_path: Path) -> None:
     _, public = recipient_key()
     # memberships come from the person's own token, never from the service
     with pytest.raises(RegistryError):
-        run(reg.use("assist", "anna", account.id, public, "n-1"))
+        run(use(reg, "assist", "anna", account.id, public, "n-1"))
     run(reg.seen(ANNA))
     run(reg.seen(BEN))
-    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
+    assert run(use(reg, "assist", "anna", account.id, public, "n-1")).reference
     with pytest.raises(RegistryError):
-        run(reg.use("assist", "ben", account.id, public, "n-1"))
+        run(use(reg, "assist", "ben", account.id, public, "n-1"))
 
 
 def test_only_a_member_creates_a_team_account(tmp_path: Path) -> None:
@@ -241,7 +253,7 @@ def test_the_owner_deletes_the_account_and_no_service_gets_it_again(tmp_path: Pa
     run(reg.delete_account(ANNA, account.id))
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("assist", "anna", account.id, public, "n-1"))
+        run(use(reg, "assist", "anna", account.id, public, "n-1"))
     assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"
 
 
@@ -262,7 +274,7 @@ def test_withdrawing_a_target_stops_its_accounts(tmp_path: Path) -> None:
     run(reg.withdraw_target(ADMIN, target))
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("assist", "anna", account.id, public, "n-1"))
+        run(use(reg, "assist", "anna", account.id, public, "n-1"))
     assert exc.value.code == "CONNECTIONS-TARGET-NOT-APPROVED"
 
 
@@ -278,7 +290,7 @@ def test_the_master_key_rotates_while_values_stay_readable(tmp_path: Path) -> No
     assert run(reg.rotate_master()) == 1
     run(reg.retire_master("k1"))
     private, public = recipient_key()
-    handed = run(reg.use("assist", "anna", account.id, public, "n-1"))
+    handed = run(use(reg, "assist", "anna", account.id, public, "n-1"))
     assert opened(handed, private)["values"]["password"] == "pw-1"
 
 
@@ -302,7 +314,7 @@ def test_credentials_are_bound_to_their_account(tmp_path: Path) -> None:
     store._envelopes[b.id] = replace(store._envelopes[a.id], account_id=b.id)
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
-        run(reg.use("assist", "anna", b.id, public, "n-1"))
+        run(use(reg, "assist", "anna", b.id, public, "n-1"))
     assert exc.value.code == "CONNECTIONS-KEYS"
 
 
@@ -317,7 +329,7 @@ def test_a_master_key_still_in_use_cannot_be_retired(tmp_path: Path) -> None:
         run(reg.retire_master("k1"))  # not rotated yet
     assert exc.value.code == "CONNECTIONS-KEYS"
     _, public = recipient_key()
-    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
+    assert run(use(reg, "assist", "anna", account.id, public, "n-1")).reference
 
 
 def test_a_calendar_account_names_the_path_of_its_collection(tmp_path: Path) -> None:
@@ -438,20 +450,20 @@ def test_a_service_reaching_for_too_many_persons_is_held_until_released(tmp_path
         ids.append(
             run(reg.add_account(p, target, label="P", username=name, secret={"password": "p"})).id
         )
-    run(reg.use("assist", "anna", ids[0], public, "n-1"))
-    run(reg.use("assist", "anna", ids[0], public, "n-2"))  # same person again: no new count
-    run(reg.use("assist", "ben", ids[1], public, "n-3"))
+    run(use(reg, "assist", "anna", ids[0], public, "n-1"))
+    run(use(reg, "assist", "anna", ids[0], public, "n-2"))  # same person again: no new count
+    run(use(reg, "assist", "ben", ids[1], public, "n-3"))
     with pytest.raises(RegistryError) as held:
-        run(reg.use("assist", "carl", ids[2], public, "n-4"))
+        run(use(reg, "assist", "carl", ids[2], public, "n-4"))
     assert held.value.code == "CONNECTIONS-SERVICE-HELD"
     with pytest.raises(RegistryError):  # held for everyone now, also known persons
-        run(reg.use("assist", "anna", ids[0], public, "n-5"))
-    assert run(reg.use("flow", "anna", ids[0], public, "n-6")).reference  # other services go on
+        run(use(reg, "assist", "anna", ids[0], public, "n-5"))
+    assert run(use(reg, "flow", "anna", ids[0], public, "n-6")).reference  # other services go on
     assert "service.held" in [e.kind for e in run(reg.journal())]
     with pytest.raises(RegistryError):
         run(reg.release_service(ANNA, "assist"))  # only an administrator
     run(reg.release_service(ADMIN, "assist"))
-    assert run(reg.use("assist", "carl", ids[2], public, "n-7")).reference
+    assert run(use(reg, "assist", "carl", ids[2], public, "n-7")).reference
 
 
 def test_a_person_sees_which_service_used_their_accounts(tmp_path: Path) -> None:
@@ -460,8 +472,8 @@ def test_a_person_sees_which_service_used_their_accounts(tmp_path: Path) -> None
     run(reg.seen(ANNA))
     account = run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
     _, public = recipient_key()
-    run(reg.use("assist", "anna", account.id, public, "n-1"))
-    run(reg.use("flow", "anna", account.id, public, "n-2"))
+    run(use(reg, "assist", "anna", account.id, public, "n-1"))
+    run(use(reg, "flow", "anna", account.id, public, "n-2"))
     uses = run(reg.uses_of(ANNA))
     assert [(u["service"], u["account"]) for u in uses] == [
         ("flow", account.id),
@@ -494,13 +506,13 @@ def test_with_the_persons_token_the_service_needs_no_standing_mandate(tmp_path: 
     _, public = recipient_key()
     now[0] += 31 * 86400  # the mandate for use without the person ran out
     with pytest.raises(RegistryError) as alone:
-        run(reg.use("assist", "anna", account.id, public, "n-1"))
+        run(use(reg, "assist", "anna", account.id, public, "n-1"))
     assert alone.value.code == "CONNECTIONS-CONSENT-MISSING"
-    assert run(reg.use("assist", "anna", account.id, public, "n-2", by_person=True)).reference
+    assert run(use(reg, "assist", "anna", account.id, public, "n-2", by_person=True)).reference
     entry = run(reg.journal())[-1]
     assert entry.kind == "account.used" and entry.facts["by"] == "person-token"
     # using it with the person renews the mandate for later work without them
-    assert run(reg.use("assist", "anna", account.id, public, "n-3")).reference
+    assert run(use(reg, "assist", "anna", account.id, public, "n-3")).reference
 
 
 def test_a_mandate_runs_out_unless_the_person_is_active(tmp_path: Path) -> None:
@@ -511,14 +523,14 @@ def test_a_mandate_runs_out_unless_the_person_is_active(tmp_path: Path) -> None:
     now[0] += 20 * 86400
     run(reg.seen(ANNA))  # the person signs in: mandates renew
     now[0] += 20 * 86400
-    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
+    assert run(use(reg, "assist", "anna", account.id, public, "n-1")).reference
 
 
 def test_without_a_limit_a_mandate_does_not_run_out(tmp_path: Path) -> None:
     reg, account, now = mandated(tmp_path)
     _, public = recipient_key()
     now[0] += 3650 * 86400
-    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
+    assert run(use(reg, "assist", "anna", account.id, public, "n-1")).reference
     assert all(m["expires_at"] == "" for m in run(reg.mandates_of(ANNA)))
 
 
@@ -529,8 +541,8 @@ def test_the_person_ends_the_mandate_but_keeps_the_service(tmp_path: Path) -> No
         run(reg.end_mandate(BEN, account.id, "assist"))
     run(reg.end_mandate(ANNA, account.id, "assist"))
     with pytest.raises(RegistryError):
-        run(reg.use("assist", "anna", account.id, public, "n-1"))
-    assert run(reg.use("assist", "anna", account.id, public, "n-2", by_person=True)).reference
+        run(use(reg, "assist", "anna", account.id, public, "n-1"))
+    assert run(use(reg, "assist", "anna", account.id, public, "n-2", by_person=True)).reference
     assert "mandate.ended" in [e.kind for e in run(reg.journal())]
 
 
@@ -538,11 +550,11 @@ def test_services_named_need_the_persons_token_always(tmp_path: Path) -> None:
     reg, account, _ = mandated(tmp_path, person_token_services=frozenset({"assist"}))
     _, public = recipient_key()
     with pytest.raises(RegistryError):
-        run(reg.use("assist", "anna", account.id, public, "n-1"))
+        run(use(reg, "assist", "anna", account.id, public, "n-1"))
     assert run(reg.usable("assist", "anna")) == []
     assert [a.id for a in run(reg.usable("assist", "anna", by_person=True))] == [account.id]
-    assert run(reg.use("assist", "anna", account.id, public, "n-2", by_person=True)).reference
-    assert run(reg.use("flow", "anna", account.id, public, "n-3")).reference
+    assert run(use(reg, "assist", "anna", account.id, public, "n-2", by_person=True)).reference
+    assert run(use(reg, "flow", "anna", account.id, public, "n-3")).reference
 
 
 def test_removing_a_service_removes_its_mandate(tmp_path: Path) -> None:
@@ -558,16 +570,16 @@ def test_an_ended_mandate_stays_ended_when_the_person_comes_back(tmp_path: Path)
     now[0] += 3600
     run(reg.seen(ANNA))  # the person's next request renews running mandates only
     with pytest.raises(RegistryError) as seen:
-        run(reg.use("assist", "anna", account.id, public, "n-1"))
+        run(use(reg, "assist", "anna", account.id, public, "n-1"))
     assert seen.value.code == "CONNECTIONS-CONSENT-MISSING"
     # working with the person's own token does not give the mandate back either
-    assert run(reg.use("assist", "anna", account.id, public, "n-2", by_person=True)).reference
+    assert run(use(reg, "assist", "anna", account.id, public, "n-2", by_person=True)).reference
     with pytest.raises(RegistryError) as used:
-        run(reg.use("assist", "anna", account.id, public, "n-3"))
+        run(use(reg, "assist", "anna", account.id, public, "n-3"))
     assert used.value.code == "CONNECTIONS-CONSENT-MISSING"
     assert run(reg.usable("assist", "anna")) == []
     # the other services keep their mandates and are renewed
-    assert run(reg.use("flow", "anna", account.id, public, "n-4")).reference
+    assert run(use(reg, "flow", "anna", account.id, public, "n-4")).reference
 
 
 def test_keeping_the_service_chosen_does_not_give_the_mandate_back(tmp_path: Path) -> None:
@@ -577,7 +589,7 @@ def test_keeping_the_service_chosen_does_not_give_the_mandate_back(tmp_path: Pat
     run(reg.set_services(ANNA, account.id, list(account.services)))  # same choice again
     run(reg.seen(ANNA))
     with pytest.raises(RegistryError) as kept:
-        run(reg.use("assist", "anna", account.id, public, "n-1"))
+        run(use(reg, "assist", "anna", account.id, public, "n-1"))
     assert kept.value.code == "CONNECTIONS-CONSENT-MISSING"
 
 
@@ -594,7 +606,7 @@ def test_choosing_the_service_again_gives_a_new_mandate(tmp_path: Path) -> None:
     now[0] += 20 * 86400
     run(reg.seen(ANNA))  # the new mandate is renewed like any running one
     now[0] += 20 * 86400
-    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
+    assert run(use(reg, "assist", "anna", account.id, public, "n-1")).reference
 
 
 def test_ending_a_mandate_the_account_does_not_have_changes_nothing(tmp_path: Path) -> None:
@@ -603,4 +615,4 @@ def test_ending_a_mandate_the_account_does_not_have_changes_nothing(tmp_path: Pa
     run(reg.set_services(ANNA, account.id, ["flow"]))
     run(reg.end_mandate(ANNA, account.id, "assist"))
     run(reg.set_services(ANNA, account.id, ["assist", "flow"]))
-    assert run(reg.use("assist", "anna", account.id, public, "n-1")).reference
+    assert run(use(reg, "assist", "anna", account.id, public, "n-1")).reference

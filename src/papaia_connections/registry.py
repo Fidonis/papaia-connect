@@ -56,6 +56,7 @@ from papaia_connections.model import (
     Target,
 )
 from papaia_connections.sealing import SealingError, claims_for, new_reference, seal
+from papaia_connections.service_accounts import belongs_to
 from papaia_connections.store import Store
 
 log = logging.getLogger("papaia_connections.journal")
@@ -446,7 +447,7 @@ class Registry:
                 out.append(account)
         return out
 
-    async def _brake(self, service: str, person: str) -> None:
+    async def _brake(self, service: str, person: str, actor: str) -> None:
         if service in await self.store.holds():
             raise RegistryError("CONNECTIONS-SERVICE-HELD")
         if not self.persons_per_hour:
@@ -459,7 +460,7 @@ class Registry:
         if len(seen) > self.persons_per_hour:
             reason = f"more than {self.persons_per_hour} persons within an hour"
             await self.store.put_hold(service, reason)
-            await self._log("service.held", "registry", {"service": service, "reason": reason})
+            await self._log("service.held", actor, {"service": service, "reason": reason})
             log.warning("service %s held: %s", service, reason)
             raise RegistryError("CONNECTIONS-SERVICE-HELD")
 
@@ -492,15 +493,23 @@ class Registry:
         client_nonce: str,
         *,
         by_person: bool = False,
+        actor: str | None = None,
     ) -> Handed:
         """Credentials sealed for one call, unless the service is held.
 
+        The journal names who acted: the person for a use with the person's
+        token, else `actor`, the service account of the calling service,
+        which the kit's naming register must list for the service's module.
         The brake runs outside the transaction of the hand-over, so a hold it
         sets stays when the call is refused.
         """
-        await self._brake(service, person)
+        if by_person:
+            actor = person
+        elif actor is None or not belongs_to(actor, service):
+            raise RegistryError("CONNECTIONS-FORBIDDEN")
+        await self._brake(service, person, actor)
         return await self._use(
-            service, person, account_id, recipient, client_nonce, by_person=by_person
+            service, person, account_id, recipient, client_nonce, actor=actor, by_person=by_person
         )
 
     @_atomic
@@ -512,6 +521,7 @@ class Registry:
         recipient: str,
         client_nonce: str,
         *,
+        actor: str,
         by_person: bool = False,
     ) -> Handed:
         """Credentials sealed for one call; a missing and a foreign account look alike."""
@@ -551,7 +561,7 @@ class Registry:
             await self.store.renew_mandates([account.id], self._until() or 0.0)
         await self._log(
             "account.used",
-            service,
+            actor,
             {
                 "account": account.id,
                 "service": service,

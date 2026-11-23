@@ -18,8 +18,8 @@ CALLERS = {
     "t-dora": Caller.person("dora", {"staff"}, {"connections-admin"}, client="connections-web"),
     "t-anna": Caller.person("anna", {"staff"}, client="connections-web"),
     "t-ben": Caller.person("ben", {"staff"}, client="connections-web"),
-    "t-assist": Caller.service("assist", client="assist-core", subject="svc-assist-core"),
-    "t-flow": Caller.service("flow", client="flow-control", subject="svc-flow-control"),
+    # services by their registered service account; the assistant only through its gate
+    "t-flow": Caller.service("flow", client="flow-control", subject="f3a1c0de"),
     "t-gate-anna": Caller.delegated("assist", "anna", client="assist-gate"),
 }
 ROLES = tuple(name.removeprefix("t-") for name in CALLERS)

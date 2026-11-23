@@ -81,7 +81,7 @@ def test_an_unknown_field_is_refused(tmp_path: Path) -> None:
     body = {"target": target, "label": "P", "username": "a", "secret": {"password": "p"}}
     r = c.call("POST", "/api/v1/me/accounts", "anna", json={**body, "reveal": True})
     assert r.status_code == 422 and r.json()["code"] == "CONNECTIONS-INVALID"
-    r = c.call("POST", "/api/v1/use/accounts", "assist", json={"person": "anna", "values": 1})
+    r = c.call("POST", "/api/v1/use/accounts", "flow", json={"person": "anna", "values": 1})
     assert r.status_code == 422
     assert c.call("POST", "/api/v1/me/accounts", "anna", json=body).status_code == 201
 
@@ -120,14 +120,14 @@ def test_a_key_change_reencrypts_and_the_old_key_opens_nothing(tmp_path: Path) -
     r = c.call(
         "POST",
         "/api/v1/use",
-        "assist",
+        "flow",
         json={"person": "anna", "account": account, "public_key": public, "client_nonce": "n-2"},
     )
     claims = open_sealed(
         r.json()["sealed"],
         private,
         reference=r.json()["reference"],
-        service="assist",
+        service="flow",
         account=account,
         person="anna",
         client_nonce="n-2",

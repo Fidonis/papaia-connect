@@ -47,6 +47,7 @@ from papaia_connections.model import (
     Target,
 )
 from papaia_connections.registry import NONCE_MAX, Registry
+from papaia_connections.service_accounts import service_account
 
 READY_TIMEOUT_S = 2.0
 # Requests are small; anything larger is refused before it is parsed.
@@ -87,6 +88,9 @@ class Caller:
 
     `client` is the client the token was issued to and `subject` the subject
     of a service's token; both only name the caller in the audit row.
+    `account` is the service account of a service, taken from the naming
+    register of the kit by its client; empty when the register lists none,
+    and such a service is not signed in.
     """
 
     kind: str
@@ -96,6 +100,7 @@ class Caller:
     on_behalf: str = ""
     client: str = ""
     subject: str = ""
+    account: str = ""
 
     @classmethod
     def person(
@@ -112,7 +117,8 @@ class Caller:
 
     @classmethod
     def service(cls, name: str, *, client: str = "", subject: str = "") -> Caller:
-        return cls("service", name, client=client, subject=subject)
+        account = service_account(client) or ""
+        return cls("service", name, client=client, subject=subject, account=account)
 
     @classmethod
     def delegated(cls, service: str, person: str, *, client: str = "") -> Caller:
@@ -121,7 +127,7 @@ class Caller:
     def acting(self) -> tuple[str, str | None]:
         """Subject and, for a service, its service account, as the audit names them."""
         if self.kind == "service":
-            return self.subject, self.client
+            return self.subject, self.account
         return (self.on_behalf if self.kind == "delegated" else self.name), None
 
     def as_person(self) -> Person:
@@ -328,9 +334,15 @@ def create_app(  # noqa: C901, PLR0915
                 if auth.startswith("Bearer "):
                     found = verify(auth.removeprefix("Bearer "))
                     caller = await found if inspect.isawaitable(found) else found
-                # A caller the token check cannot name by client and subject
-                # could not be recorded, so it is not signed in.
-                if caller is None or not caller.client or not caller.acting()[0]:
+                # A caller the token check cannot name by client and subject,
+                # or a service without a registered service account, could
+                # not be recorded, so it is not signed in.
+                if (
+                    caller is None
+                    or not caller.client
+                    or not caller.acting()[0]
+                    or (caller.kind == "service" and not caller.account)
+                ):
                     return _error("CONNECTIONS-UNAUTHENTICATED")
                 sub, account = caller.acting()
                 pending = Pending(
@@ -518,6 +530,7 @@ def create_app(  # noqa: C901, PLR0915
             _text(body, "public_key", PUBLIC_KEY_MAX),
             _text(body, "client_nonce", NONCE_MAX),
             by_person=caller.kind == "delegated",
+            actor=caller.account or None,
         )
         # Only the sealed claims count for the destination; the clear part is
         # for display and logs.

@@ -116,7 +116,7 @@ def test_catalog_on_the_proposer_is_refused_and_a_second_person_approves(tmp_pat
     assert r.status_code == 201 and r.json()["state"] == "proposed"
     t = r.json()["id"]
     r = c.call("POST", f"/api/v1/targets/{t}/approve", "dora")
-    assert r.status_code == 409 and r.json()["code"] == "CONNECTIONS-FOUR-EYES"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-FOUR-EYES"
     r = c.call("POST", f"/api/v1/targets/{t}/approve", "erik")
     assert r.status_code == 200 and r.json()["approved_by"] == "erik"
     refused, approved = c.rows("approve_target")
@@ -163,7 +163,7 @@ def test_a_refused_row_never_carries_the_flag(tmp_path: Path) -> None:
     c = Client(tmp_path, four_eyes(tmp_path, "off"))
     c.store = c.registry.store = Refusing()
     r = c.call("POST", "/api/v1/targets", "dora", json=IMAP)
-    assert r.status_code == 409
+    assert r.status_code == 403
     [row] = c.rows("propose_target")
     assert row["result"] == "denied" and "detail" not in row
 
@@ -176,7 +176,7 @@ def test_kritis_refuses_the_proposer_with_the_catalog_off(tmp_path: Path) -> Non
     t = c.call("POST", "/api/v1/targets", "dora", json={**IMAP, "tls": True}).json()
     assert t["state"] == "proposed"
     r = c.call("POST", f"/api/v1/targets/{t['id']}/approve", "dora")
-    assert r.status_code == 409 and r.json()["code"] == "CONNECTIONS-FOUR-EYES"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-FOUR-EYES"
     # also when the rule object was built for another profile: the registry's profile counts
     reg = Registry(
         MemoryStore(),

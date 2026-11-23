@@ -133,6 +133,23 @@ def test_the_vendored_kit_matches_kit_lock_and_uv_lock() -> None:
     assert [p["version"] for p in kit] == [version]
 
 
+def test_the_conformance_job_checks_the_error_codes_against_the_kit() -> None:
+    lines = run_lines(workflow()["jobs"]["conformance"])
+    assert any("check-error-codes" in line.split() for line in lines)
+    lint = re.search(r"^lint:(.*?)##", MAKEFILE.read_text(encoding="utf-8"), re.M | re.S)
+    assert lint and "check-error-codes" in lint.group(1).split()
+
+
+def test_the_kit_is_listed_under_its_license_without_a_notice_duty() -> None:
+    """Kit 0.1.0 is MIT licensed and ships no NOTICE file; the list follows the lock."""
+    version = kit_lock()["version"]
+    third = (ROOT / "THIRD_PARTY_LICENSES.md").read_text(encoding="utf-8")
+    [row] = [line for line in third.splitlines() if line.startswith("| papaia-kit |")]
+    cells = [cell.strip() for cell in row.strip("|").split("|")]
+    assert cells[1:3] == [version, "MIT"], cells
+    assert "NOTICE" not in cells[-1]
+
+
 def test_the_image_carries_the_kit_version_label() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert f'org.opencontainers.image.papaia-kit="{kit_lock()["version"]}"' in dockerfile

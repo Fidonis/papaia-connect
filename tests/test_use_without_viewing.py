@@ -90,12 +90,15 @@ def test_the_account_of_another_person_is_refused(tmp_path: Path) -> None:
     # like an account that does not exist.
     for who, person in (("flow", "ben"), ("gate-ben", None)):
         r = use(c, account, who, person)
-        assert r.status_code == 403 and r.json() == {"code": "CONNECTIONS-NOT-ALLOWED"}, who
+        assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-NOT-ALLOWED", who
     missing = use(c, "0" * 32, "flow", "ben")
-    assert (missing.status_code, missing.json()) == (403, {"code": "CONNECTIONS-NOT-ALLOWED"})
+    assert missing.status_code == 403
+    # Same answer apart from the correlation id of each request.
+    alike = [{k: v for k, v in x.json().items() if k != "correlation_id"} for x in (r, missing)]
+    assert alike[0] == alike[1] and alike[0]["code"] == "CONNECTIONS-NOT-ALLOWED"
     # Anna's token does not open the way for a person named in the request.
     r = use(c, account, "gate-anna", "ben")
-    assert r.status_code == 403 and r.json() == {"code": "CONNECTIONS-FORBIDDEN"}
+    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-FORBIDDEN"
     listed = c.call("POST", "/api/v1/use/accounts", "flow", json={"person": "ben"})
     assert listed.json() == {"accounts": []}
     rows = of(c, "use_account")
@@ -121,7 +124,7 @@ def test_without_the_consent_of_the_person_the_registry_refuses_with_a_code_of_i
     assert c.call("DELETE", f"/api/v1/me/mandates/{account}/flow", "anna").status_code == 204
 
     r = use(c, account, "flow")
-    assert r.status_code == 403 and r.json() == {"code": "CONNECTIONS-CONSENT-MISSING"}
+    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-CONSENT-MISSING"
     row = of(c, "use_account")[-1]
     assert (row["result"], row["error_code"]) == ("denied", "CONNECTIONS-CONSENT-MISSING")
     assert row["object_ref"] == {"type": "account", "id": account}
@@ -131,10 +134,10 @@ def test_without_the_consent_of_the_person_the_registry_refuses_with_a_code_of_i
     assert listed.json() == {"accounts": []}
     # The code tells nothing about the accounts of others: for Ben the account
     # looks as before, and a service Anna excluded learns nothing either.
-    assert use(c, account, "flow", "ben").json() == {"code": "CONNECTIONS-NOT-ALLOWED"}
+    assert use(c, account, "flow", "ben").json()["code"] == "CONNECTIONS-NOT-ALLOWED"
     body = {"services": ["assist"]}
     assert c.call("PATCH", f"/api/v1/me/accounts/{account}", "anna", json=body).status_code == 200
-    assert use(c, account, "flow").json() == {"code": "CONNECTIONS-NOT-ALLOWED"}
+    assert use(c, account, "flow").json()["code"] == "CONNECTIONS-NOT-ALLOWED"
     # Choosing the service again is the consent: a new mandate.
     body = {"services": ["assist", "flow"]}
     assert c.call("PATCH", f"/api/v1/me/accounts/{account}", "anna", json=body).status_code == 200
@@ -280,7 +283,7 @@ def test_a_malformed_use_is_refused_before_any_account_is_read(
     _, public = recipient_key()
     body = {"person": "anna", "account": account, "public_key": public, "client_nonce": "n-1"}
     r = c.call("POST", "/api/v1/use", "flow", json={**body, field: value})
-    assert r.status_code == 422 and r.json() == {"code": "CONNECTIONS-INVALID"}
+    assert r.status_code == 422 and r.json()["code"] == "CONNECTIONS-INVALID"
     [row] = of(c, "use_account")
     assert (row["result"], row["error_code"]) == ("denied", "CONNECTIONS-INVALID")
     assert "account.used" not in [e.kind for e in c.store._journal]

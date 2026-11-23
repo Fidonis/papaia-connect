@@ -187,7 +187,7 @@ def test_four_eyes_over_the_interface_when_switched_on(tmp_path: Path) -> None:
     c = Client(tmp_path, four_eyes=True)
     t = c.call("POST", "/api/v1/targets", "dora", json=IMAP).json()["id"]
     r = c.call("POST", f"/api/v1/targets/{t}/approve", "dora")
-    assert r.status_code == 409 and r.json()["code"] == "CONNECTIONS-FOUR-EYES"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-FOUR-EYES"
     r = c.call("POST", f"/api/v1/targets/{t}/approve", "erik")
     assert r.status_code == 200 and r.json()["state"] == "approved"
 
@@ -279,7 +279,7 @@ def test_an_oversized_request_is_refused(tmp_path: Path) -> None:
         content=b"{" + b" " * 20000 + b"}",
         headers={"Content-Type": "application/json"},
     )
-    assert r.status_code == 413
+    assert r.status_code == 422 and r.json()["code"] == "CONNECTIONS-TOO-LARGE"
 
 
 def test_an_oversized_secret_is_refused(tmp_path: Path) -> None:
@@ -342,7 +342,7 @@ def test_only_an_administrator_releases_a_held_service(tmp_path: Path) -> None:
         ).json()["id"]
         body = {"person": who, "account": acc, "public_key": public, "client_nonce": "n"}
         last = c.call("POST", "/api/v1/use", "flow", json=body)
-    assert last.status_code == 423 and last.json()["code"] == "CONNECTIONS-SERVICE-HELD"
+    assert last.status_code == 429 and last.json()["code"] == "CONNECTIONS-SERVICE-HELD"
     assert c.call("GET", "/api/v1/services/held", "dora").json()["held"] == ["flow"]
     assert c.call("POST", "/api/v1/services/flow/release", "anna").status_code == 403
     assert c.call("POST", "/api/v1/services/flow/release", "dora").status_code == 204

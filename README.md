@@ -217,6 +217,44 @@ the sealed form, and services open it with the client of this package
 A request body holds the fields of its operation only; an unknown field is
 refused with `CONNECTIONS-INVALID`.
 
+## Error answers
+
+Every refusal and failure, including an unknown route or method, answers with
+the error envelope of the platform: `error.v1` of papaia-kit as
+`application/problem+json`.
+
+```json
+{
+  "type": "https://schemas.papaia.dev/errors/forbidden_or_not_found",
+  "title": "...",
+  "status": 403,
+  "code": "CONNECTIONS-CONSENT-MISSING",
+  "class": "forbidden_or_not_found",
+  "message": "...",
+  "hint": "...",
+  "correlation_id": "0192f5d4-7c1e-7a3b-9f00-c0ffee000001",
+  "retryable": false
+}
+```
+
+- `code` is the registry's code as before; clients that read it need no
+  change. `class` is the class of that code in the error list of the kit.
+- `title`, `message` and `hint` come from the message catalog of the kit, in
+  German, or in English when `Accept-Language` asks for it. They never carry
+  a target, an account, a credential or the detail of a refusal; a client
+  shows a person the text it rebuilds from `code` and `class`.
+- `correlation_id` is the id of the request, the same as in the header
+  `X-Papaia-Correlation-Id` and in the audit row.
+- The status follows the class: `CONNECTIONS-FOUR-EYES` and
+  `CONNECTIONS-TARGET-NOT-APPROVED` answer 403, `CONNECTIONS-TOO-LARGE` 422,
+  `CONNECTIONS-SERVICE-HELD` 429 (`budget_exceeded`, not retryable),
+  `CONNECTIONS-RATE` 429 with `Retry-After`, failures of the key provider, TLS
+  and journal 503, an unexpected failure 500 (`CONNECTIONS-ERROR`).
+
+`make check-error-codes` (part of `make lint` and of the conformance job)
+fails when the server code holds a `CONNECTIONS-*` code that is not in the
+error list of the kit.
+
 ## Use by a service, without viewing
 
 A service of the platform uses an account through the client of this package
@@ -329,7 +367,7 @@ targets only:
 | test-live | `test-live` | database, append-only journal, journal export and OpenBao against PostgreSQL and OpenBao in throw-away containers |
 | test-hsm | `test-hsm` | key provider and journal marks against SoftHSM2 in a container |
 | test-s3 | `test-s3` | journal export against an S3 server with object lock in a throw-away container |
-| conformance | `check-static` | static suite of papaia-kit over `src/` (exceptions in `static-exceptions.toml`) |
+| conformance | `check-static check-error-codes` | static suite of papaia-kit over `src/` (exceptions in `static-exceptions.toml`); every `CONNECTIONS-*` code of `src/` in the error list of the kit |
 | licenses | `check-licenses` | licenses of the locked packages and of the images against the policy of papaia-kit (exceptions in `license-exceptions.toml`), `THIRD_PARTY_LICENSES.md` current |
 | words | `check-words` | denied terms in every tracked and new file |
 | pr-title | `check-pr-title` | Conventional Commits title (`PR_TITLE`) |

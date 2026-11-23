@@ -223,7 +223,7 @@ def test_an_unregistered_client_is_refused_and_leaves_no_journal_entry(tmp_path:
     before = run(a.registry.journal())
     r = a.use("assist-core", account)
     assert r.status_code == 401
-    assert r.json() == {"code": "CONNECTIONS-UNAUTHENTICATED"}
+    assert r.json()["code"] == "CONNECTIONS-UNAUTHENTICATED"
     assert run(a.registry.journal()) == before
     listed = a.call("POST", "/api/v1/use/accounts", "assist-core", json={"person": "anna"})
     assert listed.status_code == 401
@@ -243,7 +243,7 @@ def test_the_brake_names_the_service_account_that_tripped_it(tmp_path: Path) -> 
     account = a.account()
     assert a.use("flow", account, "n-1").status_code == 200
     r = a.use("flow", account, "n-2", person="ben")
-    assert r.status_code == 423
+    assert r.status_code == 429
     [held] = [e for e in run(a.registry.journal()) if e.kind == "service.held"]
     assert held.actor == "flow-control"
     assert held.facts["service"] == "flow"
@@ -257,7 +257,7 @@ def test_every_journal_row_names_a_registered_service_account_or_a_person(
     assert a.use("flow", account, "n-1").status_code == 200
     assert a.use("gate-anna", account, "n-2").status_code == 200
     assert a.use("assist-core", account, "n-3").status_code == 401
-    assert a.use("flow", account, "n-4", person="ben").status_code == 423
+    assert a.use("flow", account, "n-4", person="ben").status_code == 429
     entries = run(a.registry.journal())
     assert {e.kind for e in entries} >= {"account.used", "service.held", "account.added"}
     assert [e.actor for e in entries if not names_a_registered_account_or_a_person(e.actor)] == []

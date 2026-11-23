@@ -13,6 +13,14 @@ Every route is one operation of the catalog entry `connections`
 of its operation only. Uses, writes, deletes, refusals and calls of services
 leave an audit row with the correlation id of the request
 (`X-Papaia-Correlation-Id`), which the answer repeats.
+
+Every refusal and failure answers with the error envelope of the platform
+(`error.v1` of papaia-kit, `application/problem+json`): the registry's code
+(`code`, unchanged for existing clients), its class in the kit list, title,
+message and hint from the kit's message catalog in the language of
+`Accept-Language` (German unless English is asked for) and the correlation id.
+The envelope carries no free text, so no target, account, credential or detail
+of the refusal reaches it.
 """
 
 from __future__ import annotations
@@ -20,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
@@ -28,6 +37,8 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from papaia_kit.correlation import correlation_id_from_headers
+from papaia_kit.errors import build_envelope, is_known_code
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from papaia_connections.audit import (
     PENDING,
@@ -49,6 +60,8 @@ from papaia_connections.model import (
 from papaia_connections.registry import NONCE_MAX, Registry
 from papaia_connections.service_accounts import service_account
 
+log = logging.getLogger("papaia_connections.api")
+
 READY_TIMEOUT_S = 2.0
 # Requests are small; anything larger is refused before it is parsed.
 BODY_MAX = 16 * 1024
@@ -63,22 +76,24 @@ CORRELATION_HEADER = "X-Papaia-Correlation-Id"
 # Calls of one service to the use endpoints: burst and refill per second.
 USE_RATE = (100, 50.0)
 
+# HTTP status of a code where it is not the default of its class in the kit
+# (forbidden_or_not_found: 404). Refusals of a known object answer 403; every
+# status must be one the kit allows for the class of the code (tests).
 STATUS = {
-    "CONNECTIONS-UNAUTHENTICATED": 401,
     "CONNECTIONS-FORBIDDEN": 403,
     "CONNECTIONS-NOT-ALLOWED": 403,
     CONSENT_MISSING: 403,
-    "CONNECTIONS-NOT-FOUND": 404,
-    "CONNECTIONS-FOUR-EYES": 409,
-    "CONNECTIONS-STATE": 409,
-    "CONNECTIONS-TARGET-NOT-APPROVED": 409,
-    "CONNECTIONS-INVALID": 422,
-    "CONNECTIONS-TOO-LARGE": 413,
-    "CONNECTIONS-RATE": 429,
-    "CONNECTIONS-SERVICE-HELD": 423,
-    "CONNECTIONS-KEYS": 503,
-    "CONNECTIONS-TLS": 503,
+    "CONNECTIONS-FOUR-EYES": 403,
+    "CONNECTIONS-TARGET-NOT-APPROVED": 403,
 }
+# Code of a failure the registry did not expect; its text is never shown.
+GENERIC_CODE = "CONNECTIONS-ERROR"
+# Answers of the framework itself (no route, method not served).
+FRAMEWORK_CODES = {404: "CONNECTIONS-NOT-FOUND"}
+FRAMEWORK_DEFAULT = "CONNECTIONS-INVALID"
+CLIENT_ERRORS = (400, 500)
+LANGUAGES = ("de", "en")
+ACCEPT_LANGUAGE_MAX = 256
 
 
 @dataclass(frozen=True)
@@ -173,8 +188,35 @@ def _account(a: Account, target: Target | None) -> dict[str, Any]:
     }
 
 
-def _error(code: str) -> JSONResponse:
-    return JSONResponse({"code": code}, STATUS.get(code, 400))
+def _language(request: Request) -> str:
+    """The first language of `Accept-Language` the kit has texts in; German otherwise."""
+    header = request.headers.get("Accept-Language", "")[:ACCEPT_LANGUAGE_MAX]
+    for part in header.split(","):
+        tag = part.split(";", 1)[0].strip().lower()
+        primary = tag.split("-", 1)[0]
+        if primary in LANGUAGES:
+            return primary
+    return LANGUAGES[0]
+
+
+def _error(code: str, correlation_id: str, lang: str) -> JSONResponse:
+    """The `error.v1` answer of a code; a code outside the kit list counts as a failure."""
+    if not is_known_code(code):
+        log.error("error code outside the kit list correlation_id=%s", correlation_id)
+        code = GENERIC_CODE
+    envelope = build_envelope(
+        code, correlation_id=correlation_id, lang=lang, status=STATUS.get(code)
+    )
+    response = JSONResponse(envelope.to_dict(), envelope.status)
+    response.headers.update(envelope.http_headers())
+    return response
+
+
+def _answered(response: Response, correlation_id: str) -> Response:
+    response.headers[CORRELATION_HEADER] = correlation_id
+    # No answer is kept on the way, least of all a sealed hand-over.
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0)
@@ -300,6 +342,17 @@ def create_app(  # noqa: C901, PLR0915
 
     metrics = Metrics()
     app = FastAPI(title="papaia-connections", openapi_url=None, docs_url=None, redoc_url=None)
+
+    async def framework_error(request: Request, exc: Exception) -> Response:
+        """No route or method not served: the same envelope as every other refusal."""
+        status = exc.status_code if isinstance(exc, StarletteHTTPException) else 0
+        code = FRAMEWORK_CODES.get(status, GENERIC_CODE)
+        if code == GENERIC_CODE and CLIENT_ERRORS[0] <= status < CLIENT_ERRORS[1]:
+            code = FRAMEWORK_DEFAULT
+        correlation_id = correlation_id_from_headers(request.headers)
+        return _answered(_error(code, correlation_id, _language(request)), correlation_id)
+
+    app.add_exception_handler(StarletteHTTPException, framework_error)
     # The operations served, for the comparison with the catalog entry.
     app.state.operations = []
 
@@ -321,10 +374,15 @@ def create_app(  # noqa: C901, PLR0915
             async def endpoint(request: Request) -> Response:
                 started = time.monotonic()
                 correlation_id = correlation_id_from_headers(request.headers)
-                response = await handle(request, correlation_id)
-                response.headers[CORRELATION_HEADER] = correlation_id
-                # No answer is kept on the way, least of all a sealed hand-over.
-                response.headers["Cache-Control"] = "no-store"
+                try:
+                    response = await handle(request, correlation_id)
+                except Exception as exc:  # noqa: BLE001 - every failure answers with the envelope
+                    # The type only: the text of an exception may name a target or a value.
+                    log.error(
+                        "%s failed: %s correlation_id=%s", path, type(exc).__name__, correlation_id
+                    )
+                    response = _error(GENERIC_CODE, correlation_id, _language(request))
+                _answered(response, correlation_id)
                 metrics.observe(path, response.status_code, time.monotonic() - started)
                 return response
 
@@ -343,7 +401,7 @@ def create_app(  # noqa: C901, PLR0915
                     or not caller.acting()[0]
                     or (caller.kind == "service" and not caller.account)
                 ):
-                    return _error("CONNECTIONS-UNAUTHENTICATED")
+                    return _error("CONNECTIONS-UNAUTHENTICATED", correlation_id, _language(request))
                 sub, account = caller.acting()
                 pending = Pending(
                     operation_event(
@@ -365,7 +423,18 @@ def create_app(  # noqa: C901, PLR0915
                     return response
                 except RegistryError as exc:
                     await record(pending, exc.code)
-                    return _error(exc.code)
+                    return _error(exc.code, correlation_id, _language(request))
+                except Exception:
+                    # The row of the failed call, as far as the storage still takes it.
+                    try:
+                        await record(pending, GENERIC_CODE)
+                    except Exception as failed:  # noqa: BLE001 - the answer goes out regardless
+                        log.error(
+                            "audit row of a failed call not written: %s correlation_id=%s",
+                            type(failed).__name__,
+                            correlation_id,
+                        )
+                    raise
                 finally:
                     PENDING.reset(token)
 

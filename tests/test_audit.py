@@ -83,8 +83,10 @@ def test_a_use_that_cannot_be_recorded_does_not_happen(tmp_path: Path) -> None:
     c = Client(tmp_path, store)
     account = c.account(c.target(), "pw-1")
     store.failing = True
-    with pytest.raises(RuntimeError):
-        use(c, account)
+    # The call fails as a whole: an internal error, no credential handed over.
+    r = use(c, account)
+    assert r.status_code == 500 and r.json()["code"] == "CONNECTIONS-ERROR"
+    assert "sealed" not in r.json()
     assert "account.used" not in [e.kind for e in store._journal]
 
 

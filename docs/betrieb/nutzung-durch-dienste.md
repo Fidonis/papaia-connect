@@ -29,7 +29,11 @@ Das Register prüft bei jedem Abruf selbst:
 | `CONNECTIONS-INVALID` | Der Abruf ist fehlerhaft aufgebaut. | Fehler im aufrufenden Dienst; mit der Korrelationskennung an den Betrieb melden. |
 
 In jedem dieser Fälle übergibt das Register nichts. Der aufrufende Dienst
-erhält nur den Code und kann der Person damit den Grund nennen.
+erhält das gemeinsame Fehlerformat der Plattform (`error.v1`): den Code, seine
+Fehlerklasse, eine Meldung aus dem Meldungskatalog der Plattform und die
+Korrelationskennung der Anfrage. Die Antwort nennt weder Ziel noch Zugang noch
+Einzelheiten der Ablehnung; der Dienst nennt der Person damit den Grund und die
+Kennung, unter der der Betrieb den Vorgang im Audit findet.
 
 ## Nachvollziehen
 

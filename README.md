@@ -108,6 +108,12 @@ rights.
 
 ## Installation
 
+Within papaia, the core's optional profile `connections` (setup option
+`--connections`) runs the registry, its init container and its database with
+the settings below, the certificates of the platform PKI and the backup of
+database and key volume together; see the core's README. This section
+describes a stand-alone installation with Docker Compose.
+
 The registry uses two database logins and an init container:
 
 - **The owner of the schema** (`CONNECTIONS_MIGRATE_DB_URL`) is used only by
@@ -130,6 +136,41 @@ development only, `CONNECTIONS_DEV_OWNER_LOGIN=true` lets one login do both,
 with a warning at every start; the profile `kritis` refuses the flag. The
 messages name the setting, never a URL or a password.
 
+**1. Pick the image by digest** and check its signature first (see
+[Verifying the image](#verifying-the-image)). `CONNECTIONS_IMAGE` names version
+and digest, never a tag alone:
+`ghcr.io/fidonis/papaia-connections:0.1.0@sha256:<digest of the release>`.
+
+**2. Passwords** of the two logins go into two files in a directory only the
+operator can enter; the files stay readable for the database user inside the
+container:
+
+```sh
+mkdir -p secrets && chmod 700 secrets
+openssl rand -hex 32 > secrets/connections-owner-db-password
+openssl rand -hex 32 > secrets/connections-service-db-password
+chmod 644 secrets/*
+```
+
+`.env` (mode 0600) carries the same two values as
+`CONNECTIONS_OWNER_DB_PASSWORD` (for the init container) and
+`CONNECTIONS_SERVICE_DB_PASSWORD` (for the service), and `CONNECTIONS_IMAGE`.
+
+**3. The service login** is created once, on the empty database, by
+`initdb/10-service-login.sh` (mode 0755); psql reads the password from the
+secret file itself, so it is in no variable and no argument:
+
+```sh
+#!/usr/bin/env bash
+set -euo pipefail
+psql -v ON_ERROR_STOP=1 --username "${POSTGRES_USER}" --dbname "${POSTGRES_DB}" <<'SQL'
+\set pw `cat /run/secrets/connections-service-db-password`
+CREATE ROLE connections_service LOGIN PASSWORD :'pw';
+SQL
+```
+
+**4. Compose file.** Each login reaches only the container that uses it:
+
 ```yaml
 services:
   connections-db:
@@ -137,9 +178,13 @@ services:
     environment:
       POSTGRES_DB: connections
       POSTGRES_USER: connections_owner
-      POSTGRES_PASSWORD: ${CONNECTIONS_OWNER_DB_PASSWORD}
+      POSTGRES_PASSWORD_FILE: /run/secrets/connections-owner-db-password
+    secrets:
+      - connections-owner-db-password
+      - connections-service-db-password
     volumes:
       - connections-db:/var/lib/postgresql
+      - ./initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "connections_owner", "-d", "connections"]
   connections-migrate:
@@ -149,11 +194,15 @@ services:
     environment:
       CONNECTIONS_MIGRATE_DB_URL: postgresql://connections_owner:${CONNECTIONS_OWNER_DB_PASSWORD}@connections-db:5432/connections
       CONNECTIONS_DB_URL: postgresql://connections_service@connections-db:5432/connections
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
     depends_on:
       connections-db:
         condition: service_healthy
   connections:
     image: ${CONNECTIONS_IMAGE}
+    restart: unless-stopped
     environment:
       CONNECTIONS_DB_URL: postgresql://connections_service:${CONNECTIONS_SERVICE_DB_PASSWORD}@connections-db:5432/connections
       CONNECTIONS_OIDC_ISSUER: ${CONNECTIONS_OIDC_ISSUER}
@@ -161,20 +210,143 @@ services:
     volumes:
       - connections-keys:/var/lib/connections/keys
       - ./platform/services.json:/etc/papaia/platform/services.json:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
     depends_on:
       connections-migrate:
         condition: service_completed_successfully
+secrets:
+  connections-owner-db-password:
+    file: ./secrets/connections-owner-db-password
+  connections-service-db-password:
+    file: ./secrets/connections-service-db-password
 volumes:
   connections-db:
   connections-keys:
 ```
 
-The init container reads only the login name of `CONNECTIONS_DB_URL`, so it
-needs no password of the service. The remaining settings are in
-[`.env.example`](.env.example). After an update of the image, the init
-container runs first; the service waits for it and does not start on a
-schema it does not know. The steps for operators (German):
+The image runs as user 10001 without root, with a read-only file system, no
+capabilities and `no-new-privileges`. The init container reads only the
+login name of `CONNECTIONS_DB_URL`, so it needs no password of the service.
+The remaining settings (clients, TLS, key provider, audit delivery, journal
+copy) are in [`.env.example`](.env.example); TLS with client certificates is
+required in the profile `kritis`. The steps for operators (German):
 [`docs/betrieb/datenbank-anmeldungen.md`](docs/betrieb/datenbank-anmeldungen.md).
+
+## Upgrade
+
+1. Read the CHANGELOG of every version in between and take a backup (see
+   [Backup and restore](#backup-and-restore)).
+2. Check the signature of the new image and set `CONNECTIONS_IMAGE` to its
+   version and digest.
+3. `docker compose up -d`. The init container runs first and applies the new
+   migrations as the owner of the schema; the service waits for it and does
+   not start on a schema with a missing or changed migration.
+4. Check: `docker compose logs connections-migrate` names the applied
+   migrations, and `docker compose run --rm --no-deps connections
+   verify-journal` reports an intact journal.
+
+**Rollback.** Migrations only move forward, and an older image does not
+notice a newer schema. To go back, stop the registry, restore the backup taken
+in step 1 (database and key volume) and set `CONNECTIONS_IMAGE` to the
+previous digest. Uses and changes after the backup are lost from the registry;
+their audit rows stay with the audit service.
+
+## Backup and restore
+
+The database holds the sealed credentials and the wrapped data keys; the key
+volume `connections-keys` holds the master keys and the journal key. Neither
+is of use without the other, so both are always saved and restored together,
+from the same moment. With the key provider `openbao` or `pkcs11` the master
+key stays in the key service or the token: back it up there by its own
+procedure and keep the volume with the database all the same.
+
+**Backup.** Stop the registry, so no write and no key change falls between the
+two copies, and start it again afterwards:
+
+```sh
+docker compose stop connections
+docker compose exec -T connections-db \
+  pg_dump --username connections_owner --dbname connections --format custom \
+  > connections-db.dump
+docker compose run --rm --no-deps -T --entrypoint tar connections \
+  -C /var/lib/connections/keys -cf - . > connections-keys.tar
+docker compose start connections
+```
+
+Both files hold secrets: keep them encrypted and apart from the database
+password files. Do not run `rotate-keys` between a backup and its restore
+check; it removes master key files that the older dump still needs.
+
+**Restore** into an installation with new, empty volumes and the same
+password files:
+
+```sh
+docker compose up -d connections-db
+docker compose run --rm connections-migrate
+docker compose exec -T connections-db \
+  pg_restore --username connections_owner --dbname connections \
+  --clean --if-exists --single-transaction < connections-db.dump
+docker compose run --rm --no-deps -T --entrypoint tar connections \
+  -C /var/lib/connections/keys -xf - < connections-keys.tar
+docker compose run --rm --no-deps connections verify-journal
+docker compose up -d connections
+```
+
+The init container creates the roles of the schema before the dump replaces
+its objects. `verify-journal` checks chain and marks with the restored journal
+key; afterwards let a service use one account once, which opens a credential
+with the restored master key.
+
+The same steps for operators (German):
+[`docs/betrieb/sicherung-und-aktualisierung.md`](docs/betrieb/sicherung-und-aktualisierung.md).
+
+## Verifying the image
+
+Images are published only for a tag `vX.Y.Z`, as
+`ghcr.io/fidonis/papaia-connections:X.Y.Z`, and signed with cosign on their
+digest. The public key `cosign.pub` is attached to every release of this
+repository. Check an image by digest before you run it:
+
+```sh
+cosign verify --key cosign.pub \
+  ghcr.io/fidonis/papaia-connections@sha256:<index digest>
+cosign verify-attestation --key cosign.pub --type cyclonedx \
+  ghcr.io/fidonis/papaia-connections@sha256:<platform manifest digest>
+```
+
+The first command checks the signature of the multi-platform index; the
+second the CycloneDX SBOM attached to the manifest of one platform (`docker
+buildx imagetools inspect` lists the manifests). Inside the image,
+`/usr/share/licenses/papaia-connections/` holds the license, the third-party
+list, the package list of the base image and the license texts.
+
+## Release
+
+The steps for whoever cuts a release; the tag itself is pushed by hand.
+
+1. The version in `pyproject.toml` and the `ARG VERSION` default of the
+   Dockerfile name the release, the CHANGELOG has a dated section for it, and
+   every decision record and exception is accepted and countersigned.
+   `uv run --locked python ci/release.py check --tag vX.Y.Z` checks all of
+   this.
+2. Build the release commit on a clean tree, `make image VERSION=X.Y.Z`, and
+   read the index digest: `jq -r '."containerimage.digest"'
+   dist/image-metadata.json`. Builds are reproducible (base images by digest,
+   locked packages, timestamps of the commit), so a second build, on another
+   machine as well, gives the same digest.
+3. Record it in the annotated tag and push the tag:
+   `git tag -a vX.Y.Z -m "papaia-connections X.Y.Z" -m "Image-Digest: sha256:<hex>"`.
+4. The job publish runs after every other job passed: it repeats the check of
+   step 1, builds the image without pushing and stops when the digest differs
+   from the recorded one. Only then it pushes the same build, compares the
+   pushed digest once more, signs it and attaches the SBOM of each platform.
+   `dist/published.txt` names image, version and digest.
+5. Pin the published digest in the core and attach `cosign.pub` to the
+   release.
 
 ## Four-eyes rule
 
@@ -374,7 +546,7 @@ targets only:
 | secrets | `secrets` | secret scan over the full history |
 | image | `image sbom` | image for `linux/amd64` and `linux/arm64` as OCI archive, CycloneDX SBOM per platform |
 | vulnerabilities | `vulns` | no critical finding in the image |
-| publish (tags `v*` only) | `publish` | push by tag, signature on the digest, SBOM attestation per platform |
+| publish (tags `v*` only) | `publish` | release check, build compared with the digest recorded in the tag, push, signature on the digest, SBOM attestation per platform (see [Release](#release)) |
 
 Every job except publish runs on each push to `main` and `releases/*` and on
 each pull request, and is a required check for merging into `releases/*`;
@@ -405,8 +577,18 @@ its version and the SHA-256 of each file, and the tests compare both.
 ## Third-party components
 
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) is generated with `make
-notice` from the lock file and `licenses/images.json`.
+notice` from the lock file and `licenses/images.json`. The Debian packages of
+the base image, with the licenses their copyright files declare, are listed in
+[licenses/base-image-packages.md](licenses/base-image-packages.md), generated
+with `make base-image-packages` from the image of the Dockerfile's `FROM`
+line; a test fails when the two name different images.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the pull request workflow and
+[SECURITY.md](SECURITY.md) for reporting a vulnerability. Changes are listed in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Name and logo: [TRADEMARK.md](TRADEMARK.md).

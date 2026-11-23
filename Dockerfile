@@ -15,7 +15,7 @@ RUN uv sync --locked --no-dev --no-editable --extra hsm \
     && /app/.venv/bin/python /tmp/license_texts.py /app/license-texts
 
 FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
-ARG VERSION=0.1.0.dev0
+ARG VERSION=0.1.0
 ARG REVISION=unknown
 ARG CREATED=1970-01-01T00:00:00Z
 # The kit version equals kit.lock; the tests compare both.
@@ -34,9 +34,11 @@ RUN python -m pip uninstall --yes pip setuptools wheel 2>/dev/null || true \
 COPY --from=build /app/.venv /app/.venv
 # Software bill of materials of the installed packages (CycloneDX 1.5).
 COPY --from=build /app/sbom.cdx.json /app/sbom.cdx.json
-# Own license, third-party list and the full license text of every package.
+# Own license, third-party list, the packages of the base image and the full
+# license text of every Python package.
 COPY LICENSE /usr/share/licenses/papaia-connections/LICENSE
 COPY THIRD_PARTY_LICENSES.md /usr/share/licenses/papaia-connections/THIRD_PARTY_LICENSES.md
+COPY licenses/base-image-packages.md /usr/share/licenses/papaia-connections/BASE_IMAGE_PACKAGES.md
 COPY --from=build /app/license-texts /usr/share/licenses/papaia-connections/texts/
 # Key exchange groups of TLS (hybrid post-quantum first); see deploy/.
 COPY deploy/openssl-connections.cnf deploy/openssl-connections-kritis.cnf /app/

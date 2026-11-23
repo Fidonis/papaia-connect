@@ -33,7 +33,7 @@ LICENSE_INPUTS := --python-project . --records licenses/images.json
 
 .PHONY: help lint lint-style typecheck test test-live test-hsm test-s3 check-words check-static \
 	check-error-codes check-manifest check-catalog-consumer \
-	check-licenses notice check-commits check-pr-title secrets image sbom vulns publish ci-local
+	check-licenses notice base-image-packages check-commits check-pr-title secrets image sbom vulns publish ci-local
 
 help: ## List the targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -101,6 +101,19 @@ check-licenses: ## Licenses of dependencies and images; THIRD_PARTY_LICENSES.md 
 notice: ## Regenerate THIRD_PARTY_LICENSES.md
 	$(KIT) licenses render $(LICENSE_INPUTS)
 
+# The base image of the Dockerfile, read from its FROM line; the list is taken
+# without network from the image itself.
+BASE_REF = $(shell sed -n 's/^FROM \([^ ]*\).*/\1/p' Dockerfile | head -n 1)
+BASE_PLATFORM ?= linux/amd64
+base-image-packages: ## Regenerate licenses/base-image-packages.md from the base image
+	mkdir -p $(DIST)
+	$(STRICT) docker run --rm --name $(TEST_PREFIX)-base-packages --platform $(BASE_PLATFORM) \
+		--network none --read-only --user "$$(id -u):$$(id -g)" \
+		-v "$(CURDIR)/deploy/base_image_packages.py:/tmp/base_image_packages.py:ro" \
+		$(BASE_REF) python /tmp/base_image_packages.py "$(BASE_REF)" "$(BASE_PLATFORM)" \
+		> $(DIST)/base-image-packages.md; \
+	cp $(DIST)/base-image-packages.md licenses/base-image-packages.md
+
 check-commits: ## Author, committer, sign-off and wording for RANGE (e.g. releases/0.1.0..HEAD)
 	@test -n "$(RANGE)" || { echo "usage: make check-commits RANGE=releases/0.1.0..HEAD"; exit 2; }
 	$(KIT) repo commits "$(RANGE)"
@@ -155,18 +168,35 @@ vulns: ## Trivy scan per platform of the built image
 			--input "/dist/image.$$arch.tar"; \
 	done
 
-# On a tag only: push by tag, sign the digest and attach each platform's SBOM
-# as attestation to its manifest. REGISTRY (e.g. ghcr.io/<owner>), VERSION (the
-# tag), COSIGN_PRIVATE_KEY and COSIGN_PASSWORD come from the environment of the
-# job, which has logged in to the registry; the key never touches the disk.
-# COSIGN_FLAGS takes further options of cosign; REGISTRY_AUTH is the docker
-# configuration with the registry login that cosign reads.
+# On a tag only. The digest of the release is recorded before the tag is
+# pushed: the annotated tag carries the line `Image-Digest: sha256:<hex>` of
+# `make image VERSION=X.Y.Z` on the tagged commit (README, "Release"). The job
+# checks version, changelog and open decisions (ci/release.py), builds the
+# image without pushing and refuses when its digest differs from the recorded
+# one. Only then it pushes the same build (from the build cache), compares the
+# pushed digest once more, signs it and attaches each platform's SBOM as
+# attestation to its manifest. The image is tagged and labelled with the
+# version without the leading v (0.1.0 for v0.1.0).
+# REGISTRY (e.g. ghcr.io/<owner>), VERSION (the tag), COSIGN_PRIVATE_KEY and
+# COSIGN_PASSWORD come from the environment of the job, which has logged in to
+# the registry; the key never touches the disk. COSIGN_FLAGS takes further
+# options of cosign; REGISTRY_AUTH is the docker configuration with the
+# registry login that cosign reads.
 REGISTRY_AUTH ?= $${DOCKER_CONFIG:-$$HOME/.docker}
-publish: ## Push, sign and attest the image (tags only)
+RELEASE_VERSION = $(patsubst v%,%,$(VERSION))
+RELEASE := $(UV_RUN) python ci/release.py
+publish: ## Check, build, compare with the recorded digest, push, sign, attest (tags only)
 	@[[ "$(VERSION)" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$$ ]] || { echo "publish: VERSION must be a tag vX.Y.Z"; exit 2; }
 	@[[ -n "$(REGISTRY)" && -n "$${COSIGN_PRIVATE_KEY:-}" ]] || { echo "publish: REGISTRY and COSIGN_PRIVATE_KEY required"; exit 2; }
-	$(MAKE) image sbom VERSION=$(VERSION) \
-		BUILD_FLAGS="--output type=registry,name=$(REGISTRY)/$(IMAGE_NAME):$(VERSION),rewrite-timestamp=true"
+	$(RELEASE) check --tag $(VERSION)
+	$(STRICT) [[ "$$(git cat-file -t "refs/tags/$(VERSION)" 2>/dev/null)" == tag ]] \
+		|| git fetch --force --no-tags origin "+refs/tags/$(VERSION):refs/tags/$(VERSION)"
+	$(RELEASE) recorded-digest --tag $(VERSION)
+	$(MAKE) image sbom VERSION=$(RELEASE_VERSION)
+	$(RELEASE) compare --tag $(VERSION) --metadata $(DIST)/image-metadata.json
+	$(MAKE) image VERSION=$(RELEASE_VERSION) \
+		BUILD_FLAGS="--output type=registry,name=$(REGISTRY)/$(IMAGE_NAME):$(RELEASE_VERSION),rewrite-timestamp=true"
+	$(RELEASE) compare --tag $(VERSION) --metadata $(DIST)/image-metadata.json
 	$(STRICT) repo="$(REGISTRY)/$(IMAGE_NAME)"; \
 	index="$$(jq -er '."containerimage.digest"' $(DIST)/image-metadata.json)"; \
 	cosign=(docker run --rm --network host -e COSIGN_PRIVATE_KEY -e COSIGN_PASSWORD \
@@ -179,7 +209,7 @@ publish: ## Push, sign and attest the image (tags only)
 		"$${cosign[@]}" attest --yes --key env://COSIGN_PRIVATE_KEY $(COSIGN_FLAGS) --type cyclonedx \
 			--predicate "/dist/sbom.$$arch.cdx.json" "$$repo@$$manifest"; \
 	done; \
-	echo "$$repo:$(VERSION)@$$index" | tee $(DIST)/published.txt
+	echo "$$repo:$(RELEASE_VERSION)@$$index" | tee $(DIST)/published.txt
 
 ci-local: ## CI-L: every job of the workflow here, protocol in dist/ci-l/
 	$(UV_RUN) python ci/ci_local.py

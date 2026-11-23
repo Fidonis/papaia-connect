@@ -1,0 +1,58 @@
+name: Close milestone issues on release
+
+# Counterpart to label-issues-on-milestone-merge.yml: an issue closed by a PR
+# into releases/x.y.z stays open with the label merged-to-milestone, because
+# GitHub closes issues only against the default branch. When the release
+# vx.y.z is published, every open issue linked from a PR merged into
+# releases/x.y.z is closed with a link to the release and loses the label.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  close:
+    name: Close released issues
+    runs-on: [self-hosted, org-ci]
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: read
+    steps:
+      # No checkout: only release and PR metadata are read.
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const release = context.payload.release;
+            const branch = `releases/${release.tag_name.replace(/^v/, '')}`;
+            const pattern = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b/gi;
+
+            const prs = await github.paginate(github.rest.pulls.list, {
+              ...context.repo, state: 'closed', base: branch, per_page: 100,
+            });
+            const issues = new Set();
+            for (const pr of prs.filter((p) => p.merged_at)) {
+              for (const m of (pr.body || '').matchAll(pattern)) issues.add(Number(m[1]));
+            }
+            if (issues.size === 0) {
+              core.notice(`No issues linked from PRs into ${branch}.`);
+              return;
+            }
+
+            for (const issue_number of issues) {
+              const { data: issue } = await github.rest.issues.get({ ...context.repo, issue_number });
+              if (issue.pull_request || issue.state !== 'open') continue;
+              await github.rest.issues.createComment({
+                ...context.repo, issue_number,
+                body: `Released in **${release.name || release.tag_name}** (${release.html_url}).`,
+              });
+              await github.rest.issues.removeLabel({ ...context.repo, issue_number, name: 'merged-to-milestone' })
+                .catch((err) => core.info(`#${issue_number}: ${err.message}`));
+              await github.rest.issues.update({
+                ...context.repo, issue_number, state: 'closed', state_reason: 'completed',
+              });
+              core.info(`Closed #${issue_number}.`);
+            }

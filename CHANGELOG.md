@@ -1,0 +1,68 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Release notes are generated automatically by [release-drafter](https://github.com/release-drafter/release-drafter)
+based on merged pull requests; this file mirrors the published releases.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-11-23
+
+First release of the connection registry of the papaia platform.
+
+### Added
+
+- **Targets and accounts.** An administrator sets up an approved target
+  (protocol, host, port, highest data class, groups that may use it); a
+  person adds an own account on it, team and company accounts belong to a
+  group. Whether a second person approves a target follows the platform's
+  four-eyes setting; the profile `kritis` always asks for one.
+- **Write-only credentials.** Every account has its own AES-256-GCM data key,
+  wrapped by key files, the Transit engine of OpenBao or a hardware security
+  module over PKCS#11. No route returns a credential.
+- **Use without viewing.** A service gets a credential only sealed to a key
+  valid for one call (hybrid post-quantum HPKE, ML-KEM-1024 with P-384) and
+  opens it with the client of this package; the value never reaches a log, a
+  queue or the state of a run.
+- **Consent of the person.** A service works with the person's own token
+  (through its gate) or with a mandate the person gave by choosing the
+  service. The person can end a mandate; it stays ended until she chooses the
+  service again. Every person can list which service used her accounts.
+- **Brake on mass retrieval.** A service asking for credentials of too many
+  persons within an hour is held until an administrator releases it.
+- **Journal.** Hash chain with an HMAC-SHA384 mark under a key outside the
+  database, append-only in the database, checked by `verify-journal`. A
+  write-once copy to S3 with object lock or a directory (`export-journal`,
+  once or at an interval) is checked by `verify-export`.
+- **Audit.** Every use, write, delete and refusal leaves one `papaia.audit/1`
+  row with the correlation id, delivered to the audit service over mutual TLS.
+- **Error answers** in the error envelope of the platform (`error.v1`), in
+  German or English.
+- **Operations.** Two database logins (the schema owner only in the init
+  container `connections-migrate`), TLS 1.3 with client certificates, key
+  change in one step (`rotate-keys`), key ceremony for the token
+  (`init-pkcs11-keys`), exit export without credentials (`export-exit`),
+  metrics under `/metrics`.
+- **Image** for `linux/amd64` and `linux/arm64` with SBOM, license texts and
+  the package list of the base image, signed on release.
+
+### Known limitations
+
+- Approving targets and releasing a held service are possible through the
+  interface only (`POST /api/v1/targets/<id>/approve`,
+  `POST /api/v1/services/<name>/release`); there are no pages for them yet.
+- There is no earlier version, so no upgrade path has been exercised yet.
+- Open before the tag: the decision record on the hand-over as the person
+  ([ADR 0002](docs/adr/0002-hand-over-as-person.md)) is still proposed, and
+  the security officer's countersignature of
+  [ADR 0001](docs/adr/0001-certifi-weak-copyleft.md) and of the exceptions in
+  `license-exceptions.toml` and `static-exceptions.toml` is pending. The
+  release check (`ci/release.py check`) refuses the tag until both are
+  recorded.
+
+[Unreleased]: https://github.com/Fidonis/papaia-connections/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Fidonis/papaia-connections/releases/tag/v0.1.0

@@ -32,7 +32,6 @@ file with a fresh rendering.
 | pydantic | 2.14.3 | MIT | permissive | runtime | Python | License-Expression; files: LICENSE |
 | pydantic-core | 2.50.4 | MIT | permissive | runtime | Python | License-Expression; files: LICENSE |
 | pyjwt | 2.15.1 | MIT | permissive | runtime | Python | License-Expression; files: AUTHORS.rst, LICENSE |
-| python-multipart | 0.0.34 | Apache-2.0 | permissive | runtime | Python | License-Expression; files: LICENSE.txt |
 | python-pkcs11 | 0.10.1 | MIT | permissive | runtime | Python | License-Expression; files: LICENSE |
 | pyyaml | 6.0.4 | MIT | permissive | runtime | Python | License; files: LICENSE |
 | referencing | 0.37.0 | MIT | permissive | runtime | Python | License-Expression; files: COPYING |

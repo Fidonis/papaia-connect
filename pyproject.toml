@@ -1,6 +1,6 @@
 [project]
 name = "papaia-connections"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Connection registry of the papaia platform"
 license = "MIT"
 requires-python = ">=3.12"
@@ -13,7 +13,6 @@ dependencies = [
     # Audit rows (format, outbox, delivery) and the correlation id of the platform, see kit.lock.
     "papaia-kit==0.1.0",
     "pyjwt>=2.10",
-    "python-multipart>=0.0.20",
     "uvicorn>=0.35",
 ]
 

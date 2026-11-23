@@ -9,12 +9,12 @@ from typing import Any
 
 import pytest
 from catalogs import four_eyes as rule
+from memory_store import MemoryStore, ephemeral_signer
 
 from papaia_connections.crypto import MasterKeys
 from papaia_connections.model import Person, RegistryError
 from papaia_connections.registry import Registry, verify_chain
 from papaia_connections.sealing import open_sealed, recipient_key
-from papaia_connections.store import MemoryStore
 
 ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
 ADMIN2 = Person("erik", frozenset({"staff"}), frozenset({"connections-admin"}))
@@ -27,7 +27,13 @@ IMAP = {"protocol": "imap", "host": "mail.example.test", "port": 993, "max_class
 def registry(tmp_path: Path, *, four_eyes: bool = False) -> Registry:
     keys = MasterKeys.create(tmp_path / "keys", kid="k1")
     setting = "on" if four_eyes else "off"
-    return Registry(MemoryStore(), keys, services=SERVICES, four_eyes=rule(tmp_path, setting))
+    return Registry(
+        MemoryStore(),
+        keys,
+        signer=ephemeral_signer(),
+        services=SERVICES,
+        four_eyes=rule(tmp_path, setting),
+    )
 
 
 def run(coro: Any) -> Any:
@@ -377,7 +383,9 @@ def test_a_failed_change_leaves_no_journal_entry(tmp_path: Path) -> None:
 
 def test_critical_infrastructure_needs_four_eyes_and_tls(tmp_path: Path) -> None:
     keys = MasterKeys.create(tmp_path / "keys", kid="k1")
-    reg = Registry(MemoryStore(), keys, services=SERVICES, profile="kritis")
+    reg = Registry(
+        MemoryStore(), keys, signer=ephemeral_signer(), services=SERVICES, profile="kritis"
+    )
     assert reg.four_eyes  # cannot be switched off in this profile
     target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"]}))
     assert target.state == "proposed"
@@ -395,7 +403,9 @@ class NoFullScan(MemoryStore):
 
 def test_listings_ask_only_for_the_accounts_of_the_person(tmp_path: Path) -> None:
     keys = MasterKeys.create(tmp_path / "keys", kid="k1")
-    reg = Registry(NoFullScan(), keys, services=SERVICES, four_eyes=rule(tmp_path))
+    reg = Registry(
+        NoFullScan(), keys, signer=ephemeral_signer(), services=SERVICES, four_eyes=rule(tmp_path)
+    )
     target = approved(reg)
     run(reg.seen(ANNA))
     run(reg.add_account(ANNA, target, label="P", username="a", secret={"password": "p"}))
@@ -412,7 +422,12 @@ def test_listings_ask_only_for_the_accounts_of_the_person(tmp_path: Path) -> Non
 def test_a_service_reaching_for_too_many_persons_is_held_until_released(tmp_path: Path) -> None:
     keys = MasterKeys.create(tmp_path / "keys", kid="k1")
     reg = Registry(
-        MemoryStore(), keys, services=SERVICES, persons_per_hour=2, four_eyes=rule(tmp_path)
+        MemoryStore(),
+        keys,
+        signer=ephemeral_signer(),
+        services=SERVICES,
+        persons_per_hour=2,
+        four_eyes=rule(tmp_path),
     )
     target = approved(reg)
     _, public = recipient_key()
@@ -460,7 +475,13 @@ def mandated(tmp_path: Path, **kw: Any) -> tuple[Registry, Any, list[float]]:
     now = [1_000_000.0]
     keys = MasterKeys.create(tmp_path / "keys", kid="k1")
     reg = Registry(
-        MemoryStore(), keys, services=SERVICES, wall=lambda: now[0], four_eyes=rule(tmp_path), **kw
+        MemoryStore(),
+        keys,
+        services=SERVICES,
+        signer=ephemeral_signer(),
+        wall=lambda: now[0],
+        four_eyes=rule(tmp_path),
+        **kw,
     )
     target = approved(reg)
     run(reg.seen(ANNA))

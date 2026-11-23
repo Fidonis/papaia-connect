@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from api_client import CALLERS, Client
+from memory_store import MemoryStore
 from papaia_kit.audit import validate_event
 from papaia_kit.audit.outbox import outbox_ddl
 from papaia_kit.correlation import is_valid_correlation_id
@@ -19,7 +20,6 @@ from papaia_connections.audit import transport_from_env
 from papaia_connections.db import numbered
 from papaia_connections.model import RegistryError
 from papaia_connections.sealing import recipient_key
-from papaia_connections.store import MemoryStore
 
 CID = "X-Papaia-Correlation-Id"
 

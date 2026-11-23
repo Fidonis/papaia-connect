@@ -17,6 +17,7 @@ from urllib.parse import urlsplit, urlunsplit
 import asyncpg
 import pytest
 from catalogs import four_eyes as rule
+from memory_store import ephemeral_signer
 
 from papaia_connections.crypto import MasterKeys
 from papaia_connections.db import DbStore, migrate
@@ -43,6 +44,7 @@ def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
         reg = Registry(
             store,
             MasterKeys.create(tmp_path / "k", kid="k1"),
+            signer=ephemeral_signer(),
             services=["assist"],
             four_eyes=rule(tmp_path, "on"),
         )
@@ -114,6 +116,7 @@ def test_concurrent_writers_keep_one_chain_in_the_database(tmp_path: Path) -> No
         reg = Registry(
             store,
             MasterKeys.create(tmp_path / "k", kid="k1"),
+            signer=ephemeral_signer(),
             services=["assist"],
             four_eyes=rule(tmp_path),
         )
@@ -201,37 +204,49 @@ async def _count_marked() -> int:
         await con.close()
 
 
-def test_the_service_login_gets_data_rights_only() -> None:
+# a password made for this run; hex only, so it needs no quoting in SQL or the URL
+_SERVICE_PASSWORD = secrets.token_hex(16)
+_PARTS = urlsplit(DSN)
+SERVICE_DSN = urlunsplit(
+    _PARTS._replace(
+        netloc=f"connections_service:{_SERVICE_PASSWORD}@{_PARTS.netloc.rpartition('@')[2]}"
+    )
+)
+
+
+async def _service_login() -> str:
+    """The service's own login, migrated and granted as the init container does it."""
     from papaia_connections.db import grant_service  # noqa: PLC0415
 
-    # a password made for this run; hex only, so it needs no quoting in SQL or the URL
-    password = secrets.token_hex(16)
-    parts = urlsplit(DSN)
-    service_dsn = urlunsplit(
-        parts._replace(netloc=f"connections_service:{password}@{parts.netloc.rpartition('@')[2]}")
-    )
+    owner = await asyncpg.connect(DSN)
+    try:
+        exists = await owner.fetchval(
+            "SELECT 1 FROM pg_roles WHERE rolname = 'connections_service'"
+        )
+        verb = "ALTER" if exists else "CREATE"
+        await owner.execute(f"{verb} ROLE connections_service LOGIN PASSWORD '{_SERVICE_PASSWORD}'")
+    finally:
+        await owner.close()
+    await migrate(DSN)
+    await grant_service(DSN, "connections_service")
+    await grant_service(DSN, "connections_service")  # idempotent
+    return SERVICE_DSN
 
+
+def test_the_service_login_gets_data_rights_only() -> None:
     async def run() -> None:
-        owner = await asyncpg.connect(DSN)
-        try:
-            exists = await owner.fetchval(
-                "SELECT 1 FROM pg_roles WHERE rolname = 'connections_service'"
-            )
-            verb = "ALTER" if exists else "CREATE"
-            await owner.execute(f"{verb} ROLE connections_service LOGIN PASSWORD '{password}'")
-        finally:
-            await owner.close()
-        await migrate(DSN)
-        await grant_service(DSN, service_dsn)
-        await grant_service(DSN, service_dsn)  # idempotent
-        svc = await asyncpg.connect(service_dsn)
+        svc = await asyncpg.connect(await _service_login())
         try:
             assert await svc.fetchval("SELECT count(*) FROM journal") >= 0
             for sql in (
                 "DROP TRIGGER journal_no_change ON journal",
                 "ALTER TABLE journal DISABLE TRIGGER ALL",
+                "ALTER TABLE targets ADD COLUMN intruder int",
                 "DROP TABLE journal",
                 "CREATE TABLE intruder (x int)",
+                "CREATE FUNCTION intruder() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+                "DROP FUNCTION set_four_eyes(boolean)",
+                "UPDATE settings SET four_eyes = NOT four_eyes",
             ):
                 with pytest.raises(asyncpg.InsufficientPrivilegeError):
                     await svc.execute(sql)
@@ -241,18 +256,57 @@ def test_the_service_login_gets_data_rights_only() -> None:
     asyncio.run(run())
 
 
-def test_the_owner_as_service_needs_no_grant() -> None:
-    from papaia_connections.db import grant_service  # noqa: PLC0415
+def test_the_serving_login_follows_four_eyes_through_the_function_only(tmp_path: Path) -> None:
+    """No owner login in the service: the follower sets the database setting all the same."""
+    from papaia_connections.approvals import SettingsFollower  # noqa: PLC0415
+    from papaia_connections.main import check_service_login  # noqa: PLC0415
 
-    asyncio.run(grant_service(DSN, DSN))
+    async def run() -> None:
+        store = await DbStore.connect(await _service_login())
+        owner = await DbStore.connect(DSN)
+        try:
+            assert await store.can_change_schema() is False
+            assert await owner.can_change_schema() is True
+            assert await store.pending_migrations() == []
+            assert await check_service_login({"CONNECTIONS_DB_URL": SERVICE_DSN}, store) is False
+            with pytest.raises(RegistryError):
+                await check_service_login({"CONNECTIONS_DB_URL": DSN}, owner)
+            for wanted in (True, False):
+                follower = SettingsFollower(
+                    rule(tmp_path / str(wanted), "on" if wanted else "off"),
+                    store.set_four_eyes,
+                    store,
+                )
+                await follower.tick()
+                assert await store.pool.fetchval("SELECT four_eyes FROM settings") is wanted
+            assert await store.set_four_eyes(False) is False  # unchanged
+            with pytest.raises(asyncpg.PostgresError):
+                await store.pool.fetchval("SELECT set_four_eyes(NULL)")
+        finally:
+            await store.pool.close()
+            await owner.pool.close()
+
+    asyncio.run(run())
 
 
-def test_the_database_holds_four_eyes_when_the_setting_says_so() -> None:
-    from papaia_connections.db import apply_settings  # noqa: PLC0415
+def test_the_owner_is_never_granted_as_service() -> None:
+    from papaia_connections.db import MigrationError, grant_service  # noqa: PLC0415
 
     async def run() -> None:
         await migrate(DSN)
+        with pytest.raises(MigrationError):
+            await grant_service(DSN, "connections")
+        with pytest.raises(MigrationError):
+            await grant_service(DSN, "no_such_login")
+
+    asyncio.run(run())
+
+
+def test_the_database_holds_four_eyes_when_the_setting_says_so() -> None:
+    async def run() -> None:
+        await migrate(DSN)
         con = await asyncpg.connect(DSN)
+        store = await DbStore.connect(await _service_login())
         try:
             await con.execute("DELETE FROM accounts WHERE target_id = 'fe-1'")
             await con.execute("DELETE FROM targets WHERE id = 'fe-1'")
@@ -260,7 +314,7 @@ def test_the_database_holds_four_eyes_when_the_setting_says_so() -> None:
                 "INSERT INTO targets (id, protocol, host, port, max_class, groups, state,"
                 " proposed_by) VALUES ('fe-1','imap','h',993,'personal','{}','proposed','dora')"
             )
-            await apply_settings(DSN, four_eyes=True)
+            await store.set_four_eyes(True)
             with pytest.raises(asyncpg.RaiseError):
                 await con.execute(
                     "UPDATE targets SET state='approved', approved_by='dora' WHERE id='fe-1'"
@@ -268,7 +322,7 @@ def test_the_database_holds_four_eyes_when_the_setting_says_so() -> None:
             await con.execute(
                 "UPDATE targets SET state='approved', approved_by='erik' WHERE id='fe-1'"
             )
-            await apply_settings(DSN, four_eyes=False)
+            await store.set_four_eyes(False)
             await con.execute("UPDATE targets SET state='proposed', approved_by='' WHERE id='fe-1'")
             await con.execute(
                 "UPDATE targets SET state='approved', approved_by='dora' WHERE id='fe-1'"
@@ -276,12 +330,12 @@ def test_the_database_holds_four_eyes_when_the_setting_says_so() -> None:
             await con.execute("DELETE FROM targets WHERE id = 'fe-1'")
         finally:
             await con.close()
+            await store.pool.close()
 
     asyncio.run(run())
 
 
 def test_holds_and_uses_in_the_database() -> None:
-    from papaia_connections.journal import FileSigner  # noqa: PLC0415
 
     async def run() -> None:
         await migrate(DSN)
@@ -294,7 +348,7 @@ def test_holds_and_uses_in_the_database() -> None:
             await store.drop_hold("probe-service")
             assert "probe-service" not in await store.holds()
             who = f"probe-{uuid.uuid4().hex[:8]}"
-            signer = FileSigner.ephemeral()
+            signer = ephemeral_signer()
             await store.append(
                 "account.used",
                 "assist",
@@ -327,6 +381,7 @@ def test_mandates_in_the_database(tmp_path: Path) -> None:
             reg = Registry(
                 store,
                 MasterKeys.create(tmp_path / "k", kid="k1"),
+                signer=ephemeral_signer(),
                 services=["probe"],
                 four_eyes=rule(tmp_path),
             )
@@ -378,6 +433,7 @@ def test_audit_rows_commit_with_the_change_and_leave_once_acknowledged(tmp_path:
         reg = Registry(
             store,
             MasterKeys.create(tmp_path / "k", kid="k1"),
+            signer=ephemeral_signer(),
             services=["assist"],
             four_eyes=rule(tmp_path),
         )
@@ -434,23 +490,21 @@ def test_audit_rows_commit_with_the_change_and_leave_once_acknowledged(tmp_path:
 def test_the_database_setting_follows_the_catalog(tmp_path: Path) -> None:
     """Catalog on: the trigger refuses the proposer, also for the registry's own write."""
     from papaia_connections.approvals import SettingsFollower  # noqa: PLC0415
-    from papaia_connections.db import apply_settings  # noqa: PLC0415
 
     async def run() -> None:
         await migrate(DSN)
         store = await DbStore.connect(DSN)
         try:
-            await apply_settings(DSN, four_eyes=False)
-            assert await apply_settings(DSN, four_eyes=False) is False  # unchanged
+            await store.set_four_eyes(False)
+            assert await store.set_four_eyes(False) is False  # unchanged
             reg = Registry(
                 store,
                 MasterKeys.create(tmp_path / "k", kid="k1"),
+                signer=ephemeral_signer(),
                 services=["assist"],
                 four_eyes=rule(tmp_path, "on"),
             )
-            follower = SettingsFollower(
-                reg.approvals, lambda on: apply_settings(DSN, four_eyes=on), store
-            )
+            follower = SettingsFollower(reg.approvals, store.set_four_eyes, store)
             assert await follower.tick() is True
             assert await store.pool.fetchval("SELECT four_eyes FROM settings") is True
             target = await reg.propose_target(
@@ -470,9 +524,7 @@ def test_the_database_setting_follows_the_catalog(tmp_path: Path) -> None:
             assert refused.value.code == "CONNECTIONS-FOUR-EYES"
             assert (await store.target(target.id)).state == "proposed"  # type: ignore[union-attr]
             # off again: the follower switches the database off
-            follower = SettingsFollower(
-                rule(tmp_path, "off"), lambda on: apply_settings(DSN, four_eyes=on), store
-            )
+            follower = SettingsFollower(rule(tmp_path, "off"), store.set_four_eyes, store)
             assert await follower.tick() is True
             assert await store.pool.fetchval("SELECT four_eyes FROM settings") is False
         finally:
@@ -492,6 +544,7 @@ def test_an_ended_mandate_stays_ended_in_the_database(tmp_path: Path) -> None:
             reg = Registry(
                 store,
                 MasterKeys.create(tmp_path / "k", kid="k1"),
+                signer=ephemeral_signer(),
                 services=["probe", "other"],
                 four_eyes=rule(tmp_path),
                 mandate_days=30,

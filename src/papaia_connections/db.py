@@ -16,7 +16,6 @@ from contextvars import ContextVar
 from dataclasses import replace
 from importlib import resources
 from typing import Any
-from urllib.parse import urlparse
 
 import asyncpg
 from papaia_kit.audit.transport import AsyncIngestTransport
@@ -51,50 +50,43 @@ class MigrationError(RuntimeError):
     """An applied migration was changed afterwards."""
 
 
-async def apply_settings(owner_dsn: str, *, four_eyes: bool) -> bool:
-    """Settings the database itself enforces, written by the owner; True when changed.
+async def grant_service(owner_dsn: str, login: str) -> None:
+    """Make the service's login a member of connections_app, as the owner.
 
-    The value follows the four-eyes rule of the platform catalog
-    (`approvals.SettingsFollower`). With four eyes on, a trigger refuses an
-    approval by the proposer, also for a direct write. The service login can
-    read the settings, not change them.
+    The service gets data rights only (journal: read and append) and the one
+    function that sets the four-eyes setting. A login that is the owner, a
+    superuser or able to create roles would make that pointless: refused.
     """
-    con = await asyncpg.connect(
-        owner_dsn, timeout=COMMAND_TIMEOUT_S, command_timeout=COMMAND_TIMEOUT_S
-    )
-    try:
-        async with con.transaction():
-            old = await con.fetchval("SELECT four_eyes FROM settings WHERE id FOR UPDATE")
-            if old is four_eyes:
-                return False
-            await con.execute(
-                "INSERT INTO settings (id, four_eyes) VALUES (true, $1)"
-                " ON CONFLICT (id) DO UPDATE SET four_eyes = excluded.four_eyes",
-                four_eyes,
-            )
-            return True
-    finally:
-        await con.close()
-
-
-async def grant_service(owner_dsn: str, service_dsn: str) -> None:
-    """Make the login of the service a member of connections_app.
-
-    The owner runs the migrations; the service connects with its own login
-    and gets data rights only (journal: read and append). Nothing to do when
-    both are the same login, as in development.
-    """
-    owner, service = urlparse(owner_dsn).username, urlparse(service_dsn).username
-    if not service or service == owner:
-        return
     con = await asyncpg.connect(owner_dsn)
     try:
-        if not await con.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", service):
-            raise MigrationError(f"database login {service} does not exist")
-        ident = await con.fetchval("SELECT quote_ident($1)", service)
+        role = await con.fetchrow(
+            "SELECT rolsuper, rolcreaterole, rolname = current_user AS is_owner"
+            " FROM pg_roles WHERE rolname = $1",
+            login,
+        )
+        if role is None:
+            raise MigrationError("the service's database login does not exist")
+        if role["is_owner"] or role["rolsuper"] or role["rolcreaterole"]:
+            raise MigrationError("the service's database login has more than data rights")
+        ident = await con.fetchval("SELECT quote_ident($1)", login)
         await con.execute(f"GRANT connections_app TO {ident}")
     finally:
         await con.close()
+
+
+def _migrations() -> list[tuple[int, str, str, str]]:
+    """(version, file name, SHA-256, text) of every migration, in order."""
+    files = sorted(
+        (f for f in resources.files(MIGRATIONS).iterdir() if f.name.endswith(".sql")),
+        key=lambda f: f.name,
+    )
+    out = []
+    for f in files:
+        text = f.read_text()
+        out.append(
+            (int(f.name.split("_", 1)[0]), f.name, hashlib.sha256(text.encode()).hexdigest(), text)
+        )
+    return out
 
 
 async def migrate(dsn: str) -> list[int]:
@@ -115,14 +107,7 @@ async def migrate(dsn: str) -> list[int]:
             for r in await con.fetch("SELECT version, checksum FROM schema_migrations")
         }
         applied = []
-        files = sorted(
-            (f for f in resources.files(MIGRATIONS).iterdir() if f.name.endswith(".sql")),
-            key=lambda f: f.name,
-        )
-        for f in files:
-            version = int(f.name.split("_", 1)[0])
-            text = f.read_text()
-            checksum = hashlib.sha256(text.encode()).hexdigest()
+        for version, name, checksum, text in _migrations():
             if version in done:
                 if done[version] is None:
                     await con.execute(
@@ -131,7 +116,7 @@ async def migrate(dsn: str) -> list[int]:
                         checksum,
                     )
                 elif done[version] != checksum:
-                    raise MigrationError(f"migration {f.name} changed after it was applied")
+                    raise MigrationError(f"migration {name} changed after it was applied")
                 continue
             async with con.transaction():
                 await con.execute(f"SET LOCAL lock_timeout = '{SESSION['lock_timeout']}'")
@@ -281,6 +266,45 @@ class DbStore:
 
     async def ping(self) -> None:
         await self.pool.fetchval("SELECT 1")
+
+    async def can_change_schema(self) -> bool:
+        """Whether this login could alter the schema: superuser, CREATE in it, or owner role."""
+        return bool(
+            await self.pool.fetchval(
+                "SELECT r.rolsuper OR r.rolcreaterole"
+                " OR has_schema_privilege(current_user, 'public', 'CREATE')"
+                " OR coalesce(pg_has_role(current_user, c.relowner, 'MEMBER'), false)"
+                " FROM pg_roles AS r"
+                " LEFT JOIN pg_class AS c ON c.oid = to_regclass('public.journal')"
+                " WHERE r.rolname = current_user"
+            )
+        )
+
+    async def pending_migrations(self) -> list[str]:
+        """Migrations not applied, or changed after they were applied."""
+        done: dict[int, str | None] = {}
+        if await self.pool.fetchval("SELECT to_regclass('public.schema_migrations') IS NOT NULL"):
+            done = {
+                r["version"]: r["checksum"]
+                for r in await self.pool.fetch("SELECT version, checksum FROM schema_migrations")
+            }
+        return [
+            name
+            for version, name, checksum, _ in _migrations()
+            if version not in done or done[version] not in (None, checksum)
+        ]
+
+    async def set_four_eyes(self, on: bool) -> bool:
+        """Set `settings.four_eyes` through the narrow owner function; True when changed.
+
+        The value follows the four-eyes rule of the platform catalog
+        (`approvals.SettingsFollower`). With four eyes on, a trigger refuses an
+        approval by the proposer, also for a direct write. The service login
+        cannot write the table itself.
+        """
+        if not isinstance(on, bool):
+            raise RegistryError("CONNECTIONS-INVALID", "four eyes: on or off")
+        return bool(await self.pool.fetchval("SELECT public.set_four_eyes($1)", on))
 
     async def kids_in_use(self) -> set[str]:
         return {r["kid"] for r in await self._db().fetch("SELECT DISTINCT kid FROM credentials")}

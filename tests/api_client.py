@@ -8,11 +8,11 @@ from typing import Any
 
 import httpx
 from catalogs import four_eyes
+from memory_store import MemoryStore, ephemeral_signer
 
 from papaia_connections.api import Caller, create_app
 from papaia_connections.crypto import MasterKeys
 from papaia_connections.registry import Registry
-from papaia_connections.store import MemoryStore
 
 CALLERS = {
     "t-dora": Caller.person("dora", {"staff"}, {"connections-admin"}, client="connections-web"),
@@ -38,6 +38,7 @@ class Client:
         self.registry = Registry(
             self.store,
             MasterKeys.create(tmp_path / "k", kid="k1"),
+            signer=ephemeral_signer(),
             services=["assist", "flow"],
             four_eyes=four_eyes(tmp_path),
         )

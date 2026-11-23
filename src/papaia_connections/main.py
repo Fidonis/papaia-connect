@@ -12,7 +12,8 @@ from collections.abc import Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import urlparse
 
 import httpx
 import uvicorn
@@ -23,7 +24,7 @@ from papaia_connections.approvals import FourEyes, SettingsFollower
 from papaia_connections.audit import transport_from_env
 from papaia_connections.auth import TokenVerifier
 from papaia_connections.crypto import KeyProvider, MasterKeys, OpenBaoTransit
-from papaia_connections.db import DbStore, apply_settings, grant_service, migrate
+from papaia_connections.db import DbStore, MigrationError, grant_service, migrate
 from papaia_connections.journal import FileSigner, OpenBaoSigner, Signer, verify_journal
 from papaia_connections.model import RegistryError
 from papaia_connections.registry import Registry
@@ -40,6 +41,7 @@ from papaia_connections.worm import (
 )
 
 export_log = logging.getLogger("papaia_connections.export")
+start_log = logging.getLogger("papaia_connections.start")
 
 if TYPE_CHECKING:
     from papaia_connections.hsm import Pkcs11Token
@@ -76,6 +78,115 @@ def profile_of(env: Mapping[str, str]) -> str:
     if platform == "kritis" and own != "kritis":
         raise RegistryError("CONNECTIONS-INVALID", "the platform runs kritis, the registry too")
     return own
+
+
+# The development flag that lets the service run as the owner of the schema.
+DEV_OWNER_LOGIN = "CONNECTIONS_DEV_OWNER_LOGIN"
+OWNER_URL = "CONNECTIONS_MIGRATE_DB_URL"
+
+
+def owner_login_allowed(env: Mapping[str, str]) -> bool:
+    """Whether the development flag is set; refused under kritis and for other values."""
+    raw = env.get(DEV_OWNER_LOGIN, "")
+    if raw not in ("", "true"):
+        raise RegistryError("CONNECTIONS-INVALID", f"{DEV_OWNER_LOGIN} is true or empty")
+    if raw and profile_of(env) == "kritis":
+        raise RegistryError(
+            "CONNECTIONS-INVALID",
+            f"kritis: the service never runs as the owner of the schema; unset {DEV_OWNER_LOGIN}",
+        )
+    return raw == "true"
+
+
+def _refuse_owner_login(env: Mapping[str, str]) -> None:
+    """Refuse the owner as the service's login, unless in development (with a warning)."""
+    if profile_of(env) == "kritis":
+        raise RegistryError(
+            "CONNECTIONS-INVALID", "kritis: the service login is the owner of the schema"
+        )
+    if not owner_login_allowed(env):
+        raise RegistryError(
+            "CONNECTIONS-INVALID",
+            "the service login is the owner of the schema; give the service its own login"
+            f" (README, Installation) or, in development only, set {DEV_OWNER_LOGIN}=true",
+        )
+    start_log.warning(
+        "the service runs as the owner of the schema (%s, development only):"
+        " it could change its own journal triggers",
+        DEV_OWNER_LOGIN,
+    )
+
+
+def _login(env: Mapping[str, str], name: str) -> str:
+    """The login named by a database URL; never the URL itself in a message."""
+    try:
+        login = urlparse(env[name]).username
+    except KeyError:
+        raise RegistryError("CONNECTIONS-INVALID", f"{name} is not set") from None
+    except ValueError:
+        login = None
+    if not login:
+        raise RegistryError("CONNECTIONS-INVALID", f"{name} names no login")
+    return login
+
+
+async def migrate_command(env: Mapping[str, str]) -> int:
+    """`migrate`: the init container. Migrations as the owner, then the service's grant.
+
+    `CONNECTIONS_MIGRATE_DB_URL` is the owner's login; of `CONNECTIONS_DB_URL`
+    only the login name is used. Equal logins are refused unless the
+    development flag is set; never under kritis. Prints no URL.
+    """
+    try:
+        owner_login_allowed(env)
+        owner, service = _login(env, OWNER_URL), _login(env, "CONNECTIONS_DB_URL")
+        same = owner == service
+        if same:
+            _refuse_owner_login(env)
+        applied = await migrate(env[OWNER_URL])
+        if not same:
+            await grant_service(env[OWNER_URL], service)
+    except (RegistryError, MigrationError) as exc:
+        print(f"not migrated: {exc}")  # noqa: T201
+        return 1
+    granted = "" if same else ", the service login holds data rights only"
+    print(f"{len(applied)} migrations applied{granted}")  # noqa: T201
+    return 0
+
+
+def _no_owner_url(env: Mapping[str, str]) -> None:
+    if env.get(OWNER_URL):
+        raise RegistryError(
+            "CONNECTIONS-INVALID",
+            f"{OWNER_URL} belongs to the init container connections-migrate;"
+            " remove it from the service",
+        )
+
+
+class SchemaProbe(Protocol):
+    async def can_change_schema(self) -> bool: ...
+
+    async def pending_migrations(self) -> list[str]: ...
+
+
+async def check_service_login(env: Mapping[str, str], probe: SchemaProbe) -> bool:
+    """Before the service serves: its own login, a migrated schema. True: owner (development).
+
+    The owner's URL belongs to the init container `connections-migrate` only;
+    a serving process that holds it, or whose login could alter the schema,
+    does not start (development flag aside, never under kritis).
+    """
+    _no_owner_url(env)
+    owner_login_allowed(env)
+    owner = await probe.can_change_schema()
+    if owner:
+        _refuse_owner_login(env)
+        return True
+    if await probe.pending_migrations():
+        raise RegistryError(
+            "CONNECTIONS-INVALID", "the schema is not migrated; run connections-migrate first"
+        )
+    return False
 
 
 async def keys_from_env(
@@ -508,7 +619,28 @@ def command(args: list[str], env: Mapping[str, str]) -> int | None:
         return asyncio.run(rotate_keys_command(env))
     if args[:1] == ["export-exit"]:
         return asyncio.run(export_exit_command(env, args[1:]))
+    if args == ["migrate"]:
+        return asyncio.run(migrate_command(env))
     return None
+
+
+async def service_store(env: Mapping[str, str], dsn: str) -> DbStore:
+    """The serving process's database, after the checks of its login; exit 1 on refusal."""
+    try:
+        _no_owner_url(env)
+    except RegistryError as exc:
+        start_log.error("not started: %s", exc)
+        raise SystemExit(1) from None
+    store = await DbStore.connect(dsn)
+    try:
+        if await check_service_login(env, store):
+            # Development with one login: the service is the owner anyway.
+            await migrate(dsn)
+    except (RegistryError, MigrationError) as exc:
+        await store.pool.close()
+        start_log.error("not started: %s", exc)
+        raise SystemExit(1) from None
+    return store
 
 
 def main() -> None:
@@ -529,11 +661,9 @@ def main() -> None:
     if code is not None:
         sys.exit(code)
     dsn = env["CONNECTIONS_DB_URL"]
-    # Migrations run as the owner of the schema; the service itself as a
-    # member of connections_app, which cannot change the journal's triggers.
-    owner = env.get("CONNECTIONS_MIGRATE_DB_URL", dsn)
-    asyncio.run(migrate(owner))
-    asyncio.run(grant_service(owner, dsn))
+    # Migrations run as the owner of the schema in the init container
+    # (`migrate`); the service itself as a member of connections_app, which
+    # cannot change the journal's triggers and never sees the owner's login.
     # The four-eyes rule of the platform catalog (approvals.four_eyes).
     four_eyes = FourEyes.from_env(env)
     services = _pairs(env.get("CONNECTIONS_SERVICE_CLIENTS", ""))
@@ -544,6 +674,8 @@ def main() -> None:
     audit_transport = transport_from_env(env)
 
     async def serve() -> None:
+        # The login is checked first: a refused start touches nothing else.
+        store = await service_store(env, dsn)
         http = httpx.AsyncClient()
         verifier = TokenVerifier.from_issuer(
             env["CONNECTIONS_OIDC_ISSUER"],
@@ -553,7 +685,6 @@ def main() -> None:
             service_clients=services,
             delegate_clients=gates,
         )
-        store = await DbStore.connect(dsn)
         keys = await keys_from_env(env, store, http)
         signer = await signer_from_env(env, store)
         registry = Registry(
@@ -580,9 +711,7 @@ def main() -> None:
         config.ssl = tls
         # The database setting follows the catalog: now, before the first
         # request, and then within 60 s of every change.
-        follower = SettingsFollower(
-            four_eyes, lambda on: apply_settings(owner, four_eyes=on), store
-        )
+        follower = SettingsFollower(four_eyes, store.set_four_eyes, store)
         await follower.tick()
         stop = asyncio.Event()
         following = asyncio.create_task(follower.run(stop))

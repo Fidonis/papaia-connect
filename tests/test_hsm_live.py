@@ -18,12 +18,12 @@ from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.keywrap import aes_key_unwrap_with_padding
+from memory_store import MemoryStore
 
 from papaia_connections.crypto import open_values, rewrap, seal_values
 from papaia_connections.journal import verify_journal
 from papaia_connections.main import keys_from_env, signer_from_env
 from papaia_connections.model import RegistryError
-from papaia_connections.store import MemoryStore
 
 pytestmark = pytest.mark.hsm
 
@@ -287,7 +287,7 @@ def test_a_wrong_pin_refuses_the_start(softhsm: Path) -> None:
         "import asyncio, httpx, sys\n"
         "from papaia_connections.main import keys_from_env\n"
         "from papaia_connections.model import RegistryError\n"
-        "from papaia_connections.store import MemoryStore\n"
+        "from memory_store import MemoryStore\n"
         "async def go(env):\n"
         "    async with httpx.AsyncClient() as http:\n"
         "        await keys_from_env(env, MemoryStore(), http)\n"
@@ -301,7 +301,12 @@ def test_a_wrong_pin_refuses_the_start(softhsm: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
-        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")},
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join(
+                str(Path(__file__).parents[1] / d) for d in ("src", "tests")
+            ),
+        },
     )
     assert out.returncode == 3, out.stderr
     assert "does not open (PinIncorrect)" in out.stdout and "not-the-pin" not in out.stdout

@@ -39,7 +39,7 @@ from papaia_kit.correlation import new_correlation_id
 from papaia_connections.approvals import FourEyes
 from papaia_connections.audit import PENDING, config_event, finished, flag, refer
 from papaia_connections.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
-from papaia_connections.journal import FileSigner, Signer, verify_structure
+from papaia_connections.journal import Signer, verify_structure
 from papaia_connections.model import (
     CONSENT_MISSING,
     DATA_CLASSES,
@@ -134,9 +134,9 @@ class Registry:
         keys: KeyProvider,
         *,
         services: Iterable[str],
+        signer: Signer,
         four_eyes: FourEyes | None = None,
         profile: str = "standard",
-        signer: Signer | None = None,
         persons_per_hour: int = 0,
         clock: Callable[[], float] = time.monotonic,
         mandate_days: int = 0,
@@ -146,7 +146,9 @@ class Registry:
         if profile not in PROFILES:
             raise RegistryError("CONNECTIONS-INVALID", f"profile {profile}")
         self.store, self.keys, self.profile = store, keys, profile
-        self.signer: Signer = signer or FileSigner.ephemeral()
+        # The journal marks need the installation's key; there is no fallback
+        # key, so a registry without one cannot mark its journal at random.
+        self.signer: Signer = signer
         # Brake against mass retrieval: a service asking for more distinct
         # persons within an hour is held (0: off). Counted per process.
         self.persons_per_hour, self.clock = persons_per_hour, clock

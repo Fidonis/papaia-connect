@@ -51,11 +51,6 @@ class FileSigner:
             raise RegistryError("CONNECTIONS-KEYS", "journal key readable by others")
         return cls(path.read_bytes())
 
-    @classmethod
-    def ephemeral(cls) -> FileSigner:
-        """For tests and the in-process store only."""
-        return cls(os.urandom(KEY_BYTES))
-
     async def mac(self, digest: str) -> str:
         return hmac.new(self._key, digest.encode(), hashlib.sha384).hexdigest()
 

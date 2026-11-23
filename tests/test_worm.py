@@ -17,10 +17,10 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
 import pytest
+from memory_store import MemoryStore, ephemeral_signer
 
 from papaia_connections.journal import FileSigner
 from papaia_connections.model import RegistryError
-from papaia_connections.store import MemoryStore
 from papaia_connections.worm import (
     DirTarget,
     S3Target,
@@ -47,7 +47,7 @@ def journal(n: int, signer: FileSigner, store: MemoryStore | None = None) -> Mem
 
 
 def test_export_writes_read_only_batches_named_by_range_and_digest(tmp_path: Path) -> None:
-    signer = FileSigner.ephemeral()
+    signer = ephemeral_signer()
     store = journal(5, signer)
     target = DirTarget(tmp_path / "worm")
     names = run(export_journal(store, target, signer))
@@ -66,7 +66,7 @@ def test_export_writes_read_only_batches_named_by_range_and_digest(tmp_path: Pat
 
 
 def test_export_splits_into_batches(tmp_path: Path) -> None:
-    signer = FileSigner.ephemeral()
+    signer = ephemeral_signer()
     store = journal(7, signer)
     names = run(export_journal(store, DirTarget(tmp_path), signer, batch=3))
     assert [n.split("-")[1:3] for n in names] == [
@@ -87,7 +87,7 @@ def test_an_existing_batch_is_never_overwritten(tmp_path: Path) -> None:
 
 
 def test_an_export_interrupted_before_the_cursor_moved_completes(tmp_path: Path) -> None:
-    signer = FileSigner.ephemeral()
+    signer = ephemeral_signer()
     store = journal(3, signer)
     entries = run(store.journal())
     target = DirTarget(tmp_path)
@@ -110,7 +110,7 @@ def test_the_cursor_never_moves_backward() -> None:
 
 
 def test_a_broken_journal_is_not_exported(tmp_path: Path) -> None:
-    signer = FileSigner.ephemeral()
+    signer = ephemeral_signer()
     store = journal(3, signer)
     store._journal[1] = replace(store._journal[1], facts={"i": 99})
     with pytest.raises(RegistryError) as exc:
@@ -125,14 +125,14 @@ def test_a_broken_journal_is_not_exported(tmp_path: Path) -> None:
 
 
 def test_verify_export_reads_the_batches_back(tmp_path: Path) -> None:
-    signer = FileSigner.ephemeral()
+    signer = ephemeral_signer()
     store = journal(7, signer)
     target = DirTarget(tmp_path)
     run(export_journal(store, target, signer, batch=3))
     result = run(verify_export(target, signer, run(store.journal())))
     assert result.ok and result.entries == 7 and result.batches == 3
     # another key does not confirm the marks
-    assert not run(verify_export(target, FileSigner.ephemeral(), None)).ok
+    assert not run(verify_export(target, ephemeral_signer(), None)).ok
     # the database rewritten after the export
     rewritten = [replace(e, digest="f" * 64) if e.seq == 4 else e for e in run(store.journal())]
     bad = run(verify_export(target, signer, rewritten))
@@ -140,7 +140,7 @@ def test_verify_export_reads_the_batches_back(tmp_path: Path) -> None:
 
 
 def test_verify_export_finds_a_missing_batch(tmp_path: Path) -> None:
-    signer = FileSigner.ephemeral()
+    signer = ephemeral_signer()
     store = journal(7, signer)
     run(export_journal(store, DirTarget(tmp_path), signer, batch=3))
     middle = sorted(tmp_path.iterdir())[1]
@@ -151,7 +151,7 @@ def test_verify_export_finds_a_missing_batch(tmp_path: Path) -> None:
 
 
 def test_verify_export_finds_a_changed_batch(tmp_path: Path) -> None:
-    signer = FileSigner.ephemeral()
+    signer = ephemeral_signer()
     store = journal(3, signer)
     run(export_journal(store, DirTarget(tmp_path), signer))
     (path,) = tmp_path.iterdir()
@@ -168,7 +168,7 @@ def test_verify_export_finds_a_changed_batch(tmp_path: Path) -> None:
 
 
 def test_verify_export_refuses_a_batch_whose_name_does_not_match(tmp_path: Path) -> None:
-    signer = FileSigner.ephemeral()
+    signer = ephemeral_signer()
     store = journal(2, signer)
     target = DirTarget(tmp_path)
     (name,) = run(export_journal(store, target, signer))
@@ -328,7 +328,7 @@ def s3_target(standin: S3StandIn, **kw: Any) -> S3Target:
 
 def test_s3_export_puts_locked_objects_and_reads_them_back() -> None:
     """Checked against a stand-in, not on a live system."""
-    signer = FileSigner.ephemeral()
+    signer = ephemeral_signer()
     store = journal(4, signer)
     standin = S3StandIn()
     target = s3_target(standin, retention_days=10)
@@ -346,7 +346,7 @@ def test_s3_export_puts_locked_objects_and_reads_them_back() -> None:
 
 
 def test_s3_refuses_a_bucket_without_object_lock() -> None:
-    signer = FileSigner.ephemeral()
+    signer = ephemeral_signer()
     store = journal(1, signer)
     standin = S3StandIn(lock=False)
     with pytest.raises(RegistryError) as exc:
@@ -355,7 +355,7 @@ def test_s3_refuses_a_bucket_without_object_lock() -> None:
 
 
 def test_s3_refuses_storage_that_drops_the_retention() -> None:
-    signer = FileSigner.ephemeral()
+    signer = ephemeral_signer()
     store = journal(1, signer)
     with pytest.raises(RegistryError) as exc:
         run(export_journal(store, s3_target(S3StandIn(honour_lock=False)), signer))

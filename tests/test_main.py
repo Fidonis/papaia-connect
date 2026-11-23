@@ -7,11 +7,11 @@ from pathlib import Path
 
 import httpx
 import pytest
+from memory_store import MemoryStore
 
 from papaia_connections.crypto import MasterKeys, OpenBaoTransit, seal_values
 from papaia_connections.main import keys_from_env
 from papaia_connections.model import RegistryError
-from papaia_connections.store import MemoryStore
 
 
 def run_keys(env: dict[str, str], store: MemoryStore) -> object:
@@ -79,11 +79,12 @@ def test_an_unknown_provider_refuses_the_start(tmp_path: Path) -> None:
 
 
 def test_a_lost_journal_key_with_marked_entries_refuses_the_start(tmp_path: Path) -> None:
-    from papaia_connections.journal import FileSigner  # noqa: PLC0415
+    from memory_store import ephemeral_signer  # noqa: PLC0415
+
     from papaia_connections.main import signer_from_env  # noqa: PLC0415
 
     store = MemoryStore()
-    asyncio.run(store.append("x", "a", {}, FileSigner.ephemeral()))
+    asyncio.run(store.append("x", "a", {}, ephemeral_signer()))
     empty = tmp_path / "empty"
     empty.mkdir()
     with pytest.raises(RegistryError):

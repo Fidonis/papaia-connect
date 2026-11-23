@@ -8,13 +8,13 @@ from pathlib import Path
 import httpx
 import pytest
 from catalogs import four_eyes
+from memory_store import MemoryStore, ephemeral_signer
 
 from papaia_connections.api import Caller, create_app
 from papaia_connections.client import ConnectionsClient, ConnectionsError
 from papaia_connections.crypto import MasterKeys
 from papaia_connections.model import Person
 from papaia_connections.registry import Registry
-from papaia_connections.store import MemoryStore
 
 ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
 ANNA = Person("anna", frozenset({"staff"}))
@@ -25,6 +25,7 @@ def test_a_service_lists_and_fetches_an_account(tmp_path: Path) -> None:
         reg = Registry(
             MemoryStore(),
             MasterKeys.create(tmp_path / "k", kid="k1"),
+            signer=ephemeral_signer(),
             services=["assist"],
             four_eyes=four_eyes(tmp_path),
         )
@@ -75,6 +76,7 @@ def test_a_destination_changed_on_the_way_is_not_used(tmp_path: Path) -> None:
         reg = Registry(
             MemoryStore(),
             MasterKeys.create(tmp_path / "k", kid="k1"),
+            signer=ephemeral_signer(),
             services=["assist"],
             four_eyes=four_eyes(tmp_path),
         )

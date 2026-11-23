@@ -16,9 +16,11 @@ Einstellung. Eine Änderung wirkt spätestens nach 60 Sekunden.
 
 Die Datenbank des Registers führt die Einstellung mit (`settings.four_eyes`)
 und lehnt die Freigabe durch die anlegende Person auch bei einem direkten
-Schreibzugriff ab. Dafür braucht der Dienst die Eigentümer-Anmeldung der
-Datenbank (`CONNECTIONS_MIGRATE_DB_URL`); jede Übernahme steht als
-`config_changed` im Audit.
+Schreibzugriff ab. Der Dienst setzt den Wert mit seiner eigenen Anmeldung
+über eine einzige Funktion (`set_four_eyes`), die nur diesen Wert ändert; die
+Eigentümer-Anmeldung der Datenbank braucht er dafür nicht
+([Anmeldungen der Datenbank](datenbank-anmeldungen.md)). Jede Übernahme steht
+als `config_changed` im Audit.
 
 ## Prüfen
 

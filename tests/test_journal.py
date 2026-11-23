@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from catalogs import four_eyes
+from memory_store import MemoryStore
 
 from papaia_connections.crypto import MasterKeys
 from papaia_connections.journal import FileSigner, verify_journal
 from papaia_connections.model import Person
 from papaia_connections.registry import Registry
-from papaia_connections.store import MemoryStore
 
 ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
 IMAP = {

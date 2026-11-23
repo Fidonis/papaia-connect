@@ -11,10 +11,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+from memory_store import MemoryStore, ephemeral_signer
 
 from papaia_connections.journal import FileSigner
 from papaia_connections.model import RegistryError
-from papaia_connections.store import MemoryStore
 from papaia_connections.worm import S3Target, decode, export_journal, sign_v4, verify_export
 
 pytestmark = pytest.mark.s3
@@ -65,7 +65,7 @@ def test_export_to_a_locked_bucket_and_read_it_back() -> None:
     async def run() -> None:
         async with httpx.AsyncClient() as http:
             target = _target(http, await _bucket(http, lock=True))
-            signer, store = FileSigner.ephemeral(), MemoryStore()
+            signer, store = ephemeral_signer(), MemoryStore()
             for i in range(5):
                 await store.append("account.used", "svc", {"i": i}, signer)
             names = await export_journal(store, target, signer, batch=3)
@@ -91,7 +91,7 @@ def test_a_bucket_without_object_lock_is_refused() -> None:
     async def run() -> None:
         async with httpx.AsyncClient() as http:
             target = _target(http, await _bucket(http, lock=False))
-            signer, store = FileSigner.ephemeral(), MemoryStore()
+            signer, store = ephemeral_signer(), MemoryStore()
             await store.append("x", "a", {}, signer)
             with pytest.raises(RegistryError) as exc:
                 await export_journal(store, target, signer)

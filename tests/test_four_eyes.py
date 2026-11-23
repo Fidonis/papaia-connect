@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 from catalogs import four_eyes, write_catalog
+from memory_store import MemoryStore, ephemeral_signer
 from papaia_kit.audit import validate_event
 
 from papaia_connections.api import Caller, create_app
@@ -18,7 +19,6 @@ from papaia_connections.approvals import FOLLOW_EVERY_S, FourEyes, SettingsFollo
 from papaia_connections.crypto import MasterKeys
 from papaia_connections.model import Person, RegistryError
 from papaia_connections.registry import Registry
-from papaia_connections.store import MemoryStore
 
 ROOT = Path(__file__).resolve().parents[1]
 CALLERS = {
@@ -43,6 +43,7 @@ class Client:
         self.registry = Registry(
             self.store,
             MasterKeys.create(tmp_path / "k", kid="k1"),
+            signer=ephemeral_signer(),
             services=["assist"],
             four_eyes=rule,
             profile=profile,
@@ -91,6 +92,7 @@ def test_catalog_off_a_second_person_approves_without_the_flag(tmp_path: Path) -
     reg = Registry(
         MemoryStore(),
         MasterKeys.create(tmp_path / "k", kid="k1"),
+        signer=ephemeral_signer(),
         services=["assist"],
         four_eyes=four_eyes(tmp_path, "on"),
     )
@@ -179,6 +181,7 @@ def test_kritis_refuses_the_proposer_with_the_catalog_off(tmp_path: Path) -> Non
     reg = Registry(
         MemoryStore(),
         MasterKeys.create(tmp_path / "k2", kid="k1"),
+        signer=ephemeral_signer(),
         services=["assist"],
         four_eyes=four_eyes(tmp_path, "off"),
         profile="kritis",
@@ -200,7 +203,12 @@ def test_a_missing_or_invalid_catalog_means_four_eyes_on(tmp_path: Path) -> None
     path.write_text(json.dumps(data))
     assert FourEyes.from_env({"CONNECTIONS_PLATFORM_CATALOG": str(path)}).required()
     # and a registry built without a rule needs four eyes
-    reg = Registry(MemoryStore(), MasterKeys.create(tmp_path / "k", kid="k1"), services=["a"])
+    reg = Registry(
+        MemoryStore(),
+        MasterKeys.create(tmp_path / "k", kid="k1"),
+        signer=ephemeral_signer(),
+        services=["a"],
+    )
     assert reg.four_eyes
 
 
@@ -227,7 +235,7 @@ def test_no_setting_of_its_own() -> None:
 
 
 class Database:
-    """`settings.four_eyes` as the owner writes it (db.apply_settings)."""
+    """`settings.four_eyes` as the service sets it (`DbStore.set_four_eyes`)."""
 
     def __init__(self, value: bool = False, fail: int = 0) -> None:
         self.value, self.fail, self.writes = value, fail, 0

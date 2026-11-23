@@ -23,7 +23,7 @@ rights.
   Hybrid post-quantum key exchange needs OpenSSL 3.5 or later in the image.
 - **Journal.** Hash chain with the time of each entry and an HMAC-SHA384 under
   a key outside the database; triggers refuse UPDATE, DELETE and TRUNCATE;
-  the service role may only read and append. `python -m
+  the service role may only read and append (see [Installation](#installation)). `python -m
   papaia_connections.main verify-journal` checks chain and marks.
 - **The person's own token.** A service's gate exchanges the person's
   standing grant for a token meant only for the registry
@@ -94,6 +94,76 @@ rights.
   service (mode 0600) and is changed afterwards; the record of the ceremony
   lists who was present, the token serial and the key ids printed.
 
+## Installation
+
+The registry uses two database logins and an init container:
+
+- **The owner of the schema** (`CONNECTIONS_MIGRATE_DB_URL`) is used only by
+  the one-shot init container `connections-migrate`
+  (`python -m papaia_connections.main migrate`). It applies the migrations
+  and makes the service's login a member of `connections_app`, then ends.
+- **The service's own login** (`CONNECTIONS_DB_URL`) gets data rights only:
+  the journal for reading and appending, and one function that sets the
+  database's four-eyes setting. It cannot create, alter or drop a table, nor
+  switch off a trigger. Create it once as the database administrator, with no
+  further attributes: `CREATE ROLE connections_service LOGIN PASSWORD '…';`.
+  It must not hold `CREATE` on the schema `public` (the default from
+  PostgreSQL 15 on).
+
+The running service never sees the owner's login. It refuses to start when
+`CONNECTIONS_MIGRATE_DB_URL` is set in its environment, when its login could
+change the schema (owner, superuser, `CREATEROLE` or `CREATE` on the schema),
+or when a migration is missing; `migrate` refuses equal logins. For
+development only, `CONNECTIONS_DEV_OWNER_LOGIN=true` lets one login do both,
+with a warning at every start; the profile `kritis` refuses the flag. The
+messages name the setting, never a URL or a password.
+
+```yaml
+services:
+  connections-db:
+    image: postgres:18.3
+    environment:
+      POSTGRES_DB: connections
+      POSTGRES_USER: connections_owner
+      POSTGRES_PASSWORD: ${CONNECTIONS_OWNER_DB_PASSWORD}
+    volumes:
+      - connections-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "connections_owner", "-d", "connections"]
+  connections-migrate:
+    image: ${CONNECTIONS_IMAGE}
+    command: ["migrate"]
+    restart: "no"
+    environment:
+      CONNECTIONS_MIGRATE_DB_URL: postgresql://connections_owner:${CONNECTIONS_OWNER_DB_PASSWORD}@connections-db:5432/connections
+      CONNECTIONS_DB_URL: postgresql://connections_service@connections-db:5432/connections
+    depends_on:
+      connections-db:
+        condition: service_healthy
+  connections:
+    image: ${CONNECTIONS_IMAGE}
+    environment:
+      CONNECTIONS_DB_URL: postgresql://connections_service:${CONNECTIONS_SERVICE_DB_PASSWORD}@connections-db:5432/connections
+      CONNECTIONS_OIDC_ISSUER: ${CONNECTIONS_OIDC_ISSUER}
+      CONNECTIONS_PLATFORM_CATALOG: /etc/papaia/platform/services.json
+    volumes:
+      - connections-keys:/var/lib/connections/keys
+      - ./platform/services.json:/etc/papaia/platform/services.json:ro
+    depends_on:
+      connections-migrate:
+        condition: service_completed_successfully
+volumes:
+  connections-db:
+  connections-keys:
+```
+
+The init container reads only the login name of `CONNECTIONS_DB_URL`, so it
+needs no password of the service. The remaining settings are in
+[`.env.example`](.env.example). After an update of the image, the init
+container runs first; the service waits for it and does not start on a
+schema it does not know. The steps for operators (German):
+[`docs/betrieb/datenbank-anmeldungen.md`](docs/betrieb/datenbank-anmeldungen.md).
+
 ## Four-eyes rule
 
 Whether a second person approves a new target is one setting of the platform,
@@ -112,10 +182,11 @@ of its own; a change takes effect within 60 s.
 - **Profile `kritis`, or no valid catalog:** four eyes are on, whatever the
   catalog says.
 - **Database.** The setting `settings.four_eyes` follows the catalog at the
-  start and every 15 s, written by the owner login
-  (`CONNECTIONS_MIGRATE_DB_URL`); each change leaves a `config_changed` row. A
-  trigger refuses an approval by the proposer while it is on, also for a
-  direct write to the table.
+  start and every 15 s. The service's own login writes it through one
+  function of the owner (`set_four_eyes(boolean)`, `SECURITY DEFINER`, fixed
+  `search_path`), the only right it has on that table; each change leaves a
+  `config_changed` row. A trigger refuses an approval by the proposer while
+  it is on, also for a direct write to the table.
 
 ## Catalog entry
 

@@ -337,7 +337,15 @@ exposes:
               Konten einer Person oder Gruppe auf freigegebenen Zielen mit Benutzername und verschlüsselten
               Zugangsdaten.
             en: "Accounts of a person or a group on approved targets, with user name and encrypted credentials."
-          legal_basis: {de: "Art. 6 Abs. 1 lit. f DSGVO", en: "Art. 6(1)(f) GDPR"}
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er dokumentiert die
+              Interessenabwägung, prüft bei Beschäftigtendaten Art. 6 Abs. 1 lit. b DSGVO bzw. § 26 BDSG und
+              führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(f) GDPR as a template. The operator is the controller: documents the balancing of
+              interests, checks Art. 6(1)(b) GDPR or § 26 BDSG for employee data and keeps the processing in
+              the record of Art. 30 GDPR.
           retention: {until: deleted_by_person}
           data_class: confidential
           erasure: me_api
@@ -350,20 +358,94 @@ exposes:
             en: >-
               Unchangeable record of who set up a target, added an account or used one, and when. Without
               credentials.
-          legal_basis: {de: "Art. 6 Abs. 1 lit. f DSGVO", en: "Art. 6(1)(f) GDPR"}
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er dokumentiert die
+              Interessenabwägung, prüft bei Beschäftigtendaten Art. 6 Abs. 1 lit. b DSGVO bzw. § 26 BDSG und
+              führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(f) GDPR as a template. The operator is the controller: documents the balancing of
+              interests, checks Art. 6(1)(b) GDPR or § 26 BDSG for employee data and keeps the processing in
+              the record of Art. 30 GDPR.
           retention:
-            until: legal_obligation
+            days: 365
             note:
-              de: "Einträge sind verkettet und werden nicht einzeln entfernt."
-              en: "Entries are chained and are not removed one by one."
+              de: >-
+                Grund: die Nutzung gespeicherter Zugangsdaten, auch einen spät bemerkten Missbrauch, über einen
+                jährlichen Prüfzyklus nachvollziehen. Eine längere Frist nur durch den Betreiber mit dokumentierter
+                Begründung. Danach wird die Kette abschnittsweise mit einem Prüfpunkt gekürzt.
+              en: >-
+                Reason: tracing the use of stored credentials, including misuse noticed late, across one yearly
+                audit cycle. A longer term only by the operator with a documented reason. After the term the chain
+                is truncated by section behind a checkpoint.
           data_class: personal
           erasure: on_request
           on_request:
             action: journal-review
             way:
-              de: "Anfrage an den Betreiber der Installation, der die Aufbewahrungspflicht prüft."
-              en: "Request to the operator of the installation, who checks the duty to keep the record."
+              de: >-
+                Anfrage an den Betreiber. Einträge sind verkettet und werden nicht einzeln entfernt, sondern nach
+                Ablauf der Frist abschnittsweise hinter einem Prüfpunkt.
+              en: >-
+                Request to the operator. Entries are chained and are not removed one by one, but by section behind
+                a checkpoint after the term.
             responsible: {de: "Betreiber der Installation", en: "Operator of the installation"}
+        - id: persons
+          title: {de: "Personen", en: "Persons"}
+          purpose:
+            de: >-
+              Subjekt und Gruppen einer Person aus ihrem letzten geprüften Token und dessen Zeitpunkt, für die
+              Rechteprüfung und die Zuordnung von Gruppenkonten.
+            en: >-
+              Subject and groups of a person from her last verified token and its time, for the rights check and
+              the matching of group accounts.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er dokumentiert die
+              Interessenabwägung, prüft bei Beschäftigtendaten Art. 6 Abs. 1 lit. b DSGVO bzw. § 26 BDSG und
+              führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(f) GDPR as a template. The operator is the controller: documents the balancing of
+              interests, checks Art. 6(1)(b) GDPR or § 26 BDSG for employee data and keeps the processing in
+              the record of Art. 30 GDPR.
+          retention:
+            until: account_deleted
+            note:
+              de: "Bis der Betreiber die Person entfernt (Verfahren für ausgeschiedene Personen)."
+              en: "Until the operator removes the person (procedure for persons who left)."
+          data_class: personal
+          erasure: on_request
+          on_request:
+            action: person-removal
+            way:
+              de: "Der Betreiber entfernt die Person mit ihren Konten und Vollmachten; das Journal hält es fest."
+              en: "The operator removes the person with her accounts and mandates; the journal records it."
+            responsible: {de: "Betreiber der Installation", en: "Operator of the installation"}
+        - id: mandates
+          title: {de: "Vollmachten", en: "Mandates"}
+          purpose:
+            de: >-
+              Konto, Dienst, Ablauf und Ende einer Vollmacht: Nachweis der Zustimmung der Person zur Nutzung
+              eines Kontos durch einen Dienst.
+            en: >-
+              Account, service, expiry and end of a mandate: proof of the person's consent to the use of an
+              account by a service.
+          legal_basis:
+            de: >-
+              Art. 6 Abs. 1 lit. f DSGVO als Vorlage. Verantwortlicher ist der Betreiber: er dokumentiert die
+              Interessenabwägung, prüft bei Beschäftigtendaten Art. 6 Abs. 1 lit. b DSGVO bzw. § 26 BDSG und
+              führt die Verarbeitung im Verzeichnis nach Art. 30 DSGVO.
+            en: >-
+              Art. 6(1)(f) GDPR as a template. The operator is the controller: documents the balancing of
+              interests, checks Art. 6(1)(b) GDPR or § 26 BDSG for employee data and keeps the processing in
+              the record of Art. 30 GDPR.
+          retention:
+            until: account_deleted
+            note:
+              de: "Bis die Vollmacht endet oder das Konto gelöscht wird."
+              en: "Until the mandate ends or the account is deleted."
+          data_class: personal
+          erasure: me_api
       secrets:
         - {kind: database, location: connections-db}
         - {kind: file, location: connections-keys}

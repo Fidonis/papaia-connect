@@ -28,6 +28,27 @@ based on merged pull requests; this file mirrors the published releases.
   carries it. `make image-packages` checks both versions on every platform of
   the built image.
 
+### Changed
+
+- **Storage statement.** The journal is kept 365 days by default, with the
+  reason in the catalog entry; the write-once copy follows
+  (`CONNECTIONS_WORM_RETENTION_DAYS` default 365 instead of 3650; a longer
+  term stays the operator's decision and must be set before the first
+  export). The categories `persons` and `mandates` are declared, and every
+  category names the operator as controller with the balancing of interests,
+  the legal basis for employee data and the record of Art. 30 GDPR. README
+  and the operator page `docs/betrieb/journal-aufbewahrung.md` describe how
+  entries leave the database after the term.
+- **Static exception.** The restart with the strict OpenSSL configuration of
+  the profile `kritis` is declared as `operator-config`, since the path can be
+  changed through `CONNECTIONS_OPENSSL_KRITIS_CONF`.
+
+### Known limitations
+
+- The automatic truncation of the journal after the 365-day term follows in a
+  later version, within 90 days after this release. Until then nothing is
+  removed from the journal automatically.
+
 ## [0.1.0] - 2026-11-23
 
 First release of the connection registry of the papaia platform.

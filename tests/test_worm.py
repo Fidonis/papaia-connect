@@ -401,7 +401,7 @@ def test_targets_from_the_environment(tmp_path: Path) -> None:
     targets = worm_targets_from_env({"CONNECTIONS_WORM_DIR": str(tmp_path / "w"), **s3}, http)
     assert [t.name for t in targets] == ["dir", "s3"]
     (s3t,) = [t for t in targets if isinstance(t, S3Target)]
-    assert s3t.retention_days == 3650
+    assert s3t.retention_days == 365
     assert worm_targets_from_env({}, http) == []
     with pytest.raises(RegistryError):
         worm_targets_from_env(

@@ -55,7 +55,8 @@ rights.
 - **Write-once copy of the journal.** `python -m papaia_connections.main
   export-journal` copies the entries after the last copied one as a batch
   (one JSON object per line) to an S3-compatible bucket with object lock
-  (retention COMPLIANCE, `CONNECTIONS_WORM_RETENTION_DAYS`, default 3650) and
+  (retention COMPLIANCE, `CONNECTIONS_WORM_RETENTION_DAYS`, default 365, see
+  [Journal retention and personal data](#journal-retention-and-personal-data)) and
   to a directory (`CONNECTIONS_WORM_DIR`, files read-only, never replaced).
   A batch is named after its first and last sequence number and the digest
   of its last entry. Only a journal whose chain and marks hold is copied; a
@@ -388,6 +389,47 @@ the sealed form, and services open it with the client of this package
 
 A request body holds the fields of its operation only; an unknown field is
 refused with `CONNECTIONS-INVALID`.
+
+## Journal retention and personal data
+
+The catalog entry declares the personal data the registry stores
+(`storage.categories`): `accounts`, `journal`, `persons` (subject and groups
+of the last verified token of a person, for the rights check and group
+accounts; kept until the operator removes the person) and `mandates`
+(account, service, expiry and end of a mandate, as proof of the person's
+consent to the use by a service; kept until the mandate ends or the account
+is deleted, erased with the account). The German operator page
+[Aufbewahrung des Journals](docs/betrieb/journal-aufbewahrung.md) says the
+same for operators.
+
+**Retention of the journal: 365 days by default.** Reason: tracing the use
+of stored credentials, including misuse noticed late, across one yearly audit
+cycle. A record of access is not a commercial or tax record, so no longer
+statutory term applies to it. A longer term is the operator's decision with a
+documented reason.
+
+**Write-once copy.** `CONNECTIONS_WORM_RETENTION_DAYS` (default 365) is the
+retention of each batch in the bucket. A larger value is accepted and is the
+operator's decision; zero, negative and non-numeric values are refused. Set it
+before the first export: the retention mode COMPLIANCE cannot be shortened
+later, not even by the bucket owner, so every batch already written keeps the
+term it was written with. Lowering the setting changes only later batches.
+
+**After the term.** Entries are chained and are not removed one by one. A
+section of the chain is closed by a checkpoint entry that holds the sequence
+number, digest and HMAC of the last removed entry, the number of removed
+entries and the date; then the entries before the checkpoint are removed from
+the database. `verify-journal` starts at the newest checkpoint. The batches of
+the write-once copy expire by their own retention. The automatic truncation
+comes with a later version, within 90 days after this release; until then
+nothing is removed from the journal automatically.
+
+**Controller and legal basis.** The operator of the installation is the
+controller of this processing. The statement names Art. 6(1)(f) GDPR as a
+template: for it, the operator documents the balancing of interests. For
+employee data the operator checks Art. 6(1)(b) GDPR or § 26 BDSG as the legal
+basis. The operator keeps the processing in the record of processing
+activities (Art. 30 GDPR). The legal assessment stays with the operator.
 
 ## Error answers
 

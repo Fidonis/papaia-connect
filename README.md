@@ -545,7 +545,7 @@ targets only:
 | pr-title | `check-pr-title` | Conventional Commits title (`PR_TITLE`) |
 | secrets | `secrets` | secret scan over the full history |
 | image | `image sbom` | image for `linux/amd64` and `linux/arm64` as OCI archive, CycloneDX SBOM per platform |
-| vulnerabilities | `vulns` | no critical finding in the image |
+| vulnerabilities | `vulns image-packages` | no critical finding in the image; the Debian packages of `deploy/fixed-packages.json` in at least their fixed version on every platform |
 | publish (tags `v*` only) | `publish` | release check, build compared with the digest recorded in the tag, push, signature on the digest, SBOM attestation per platform (see [Release](#release)) |
 
 Every job except publish runs on each push to `main` and `releases/*` and on
@@ -584,6 +584,13 @@ the base image, with the licenses their copyright files declare, are listed in
 [licenses/base-image-packages.md](licenses/base-image-packages.md), generated
 with `make base-image-packages` from the image of the Dockerfile's `FROM`
 line; a test fails when the two name different images.
+
+Security fixes of Debian packages that the pinned base digest does not carry
+yet are taken from the Debian security archive in the final stage of the
+Dockerfile, each package in its exact fixed version. They are recorded in
+[deploy/fixed-packages.json](deploy/fixed-packages.json) with the findings they
+close; `make image-packages` checks the built image of every platform against
+that record. A step is removed once the digest of the base tag carries the fix.
 
 ## Contributing and security
 

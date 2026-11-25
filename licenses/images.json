@@ -1,5 +1,5 @@
 [
-  {"name": "python (base image)", "version": "3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90", "license": "PSF-2.0", "scope": "runtime", "ecosystem": "image"},
+  {"name": "python (base image)", "version": "3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50", "license": "PSF-2.0", "scope": "runtime", "ecosystem": "image"},
   {"name": "ghcr.io/astral-sh/uv", "version": "0.11.28@sha256:0f36cb9361a3346885ca3677e3767016687b5a170c1a6b88465ec14aefec90aa", "license": "Apache-2.0 OR MIT", "scope": "build", "ecosystem": "image"},
   {"name": "hadolint/hadolint", "version": "v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d", "license": "GPL-3.0-only", "scope": "build", "ecosystem": "image"},
   {"name": "koalaman/shellcheck", "version": "v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d", "license": "GPL-3.0-or-later", "scope": "build", "ecosystem": "image"},

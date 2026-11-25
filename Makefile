@@ -33,7 +33,7 @@ LICENSE_INPUTS := --python-project . --records licenses/images.json
 
 .PHONY: help lint lint-style typecheck test test-live test-hsm test-s3 check-words check-static \
 	check-error-codes check-manifest check-catalog-consumer \
-	check-licenses notice base-image-packages check-commits check-pr-title secrets image sbom vulns publish ci-local
+	check-licenses notice base-image-packages check-commits check-pr-title secrets image sbom vulns image-packages publish ci-local
 
 help: ## List the targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -166,6 +166,25 @@ vulns: ## Trivy scan per platform of the built image
 			-v "$(CURDIR)/$(DIST):/dist:ro" -v "$(CURDIR)/.cache/trivy:/cache" $(TRIVY_IMAGE) \
 			image --cache-dir /cache --timeout 20m --scanners vuln --severity CRITICAL --exit-code 1 \
 			--input "/dist/image.$$arch.tar"; \
+	done
+
+# The Debian packages that deploy/fixed-packages.json records are installed in
+# at least their fixed version, on every platform of the built image. Each
+# archive is loaded, listed with dpkg-query in a container without network and
+# removed again.
+FIXED_PACKAGES := deploy/fixed-packages.json
+image-packages: ## Fixed Debian packages per platform of the built image
+	$(STRICT) for arch in $(ARCHES); do \
+		image="$$(docker load --quiet --input "$(DIST)/image.$$arch.tar" | sed -n 's/^Loaded image ID: //p')"; \
+		[[ -n "$$image" ]] || { echo "image-packages: no image in $(DIST)/image.$$arch.tar"; exit 2; }; \
+		status=0; \
+		docker run --rm --name "$(TEST_PREFIX)-packages-$$arch" --platform "linux/$$arch" \
+			--network none --read-only --entrypoint dpkg-query "$$image" \
+			-W -f '$${Package} $${Version}\n' \
+			| $(UV_RUN) python ci/image_packages.py --record $(FIXED_PACKAGES) --platform "linux/$$arch" \
+			|| status=$$?; \
+		docker image rm "$$image" > /dev/null; \
+		[[ "$$status" == 0 ]] || exit "$$status"; \
 	done
 
 # On a tag only. The digest of the release is recorded before the tag is

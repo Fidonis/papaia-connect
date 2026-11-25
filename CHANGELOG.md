@@ -10,6 +10,15 @@ based on merged pull requests; this file mirrors the published releases.
 
 ## [Unreleased]
 
+### Security
+
+- **Debian fixes in the image.** The base `python:3.13-slim` is pinned to its
+  current digest (Debian 13.8), which carries the fixed `zlib1g`
+  (CVE-2026-85091); the final stage takes the fixed `libzstd1`
+  (CVE-2026-124851) from the Debian security archive until the base digest
+  carries it. `make image-packages` checks both versions on every platform of
+  the built image.
+
 ## [0.1.0] - 2026-11-23
 
 First release of the connection registry of the papaia platform.

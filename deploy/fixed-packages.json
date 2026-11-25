@@ -1,0 +1,6 @@
+{
+  "packages": [
+    {"name": "libzstd1", "minimum": "1.5.7+dfsg-1+deb13u1", "fixes": ["CVE-2026-124851"]},
+    {"name": "zlib1g", "minimum": "1:1.3.dfsg+really1.3.1-1+deb13u1", "fixes": ["CVE-2026-85091"]}
+  ]
+}

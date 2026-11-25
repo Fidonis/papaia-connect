@@ -1,6 +1,6 @@
 # Base images by digest: a rebuild gets the same bytes until the digest is
 # changed on purpose (python 3.13-slim, uv 0.11.28).
-FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS build
+FROM python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50 AS build
 COPY --from=ghcr.io/astral-sh/uv:0.11.28@sha256:0f36cb9361a3346885ca3677e3767016687b5a170c1a6b88465ec14aefec90aa /uv /bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
@@ -14,7 +14,7 @@ RUN uv sync --locked --no-dev --no-editable --extra hsm \
     && uv export --locked --no-dev --extra hsm --format cyclonedx1.5 --output-file /app/sbom.cdx.json \
     && /app/.venv/bin/python /tmp/license_texts.py /app/license-texts
 
-FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
+FROM python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50
 ARG VERSION=0.1.0
 ARG REVISION=unknown
 ARG CREATED=1970-01-01T00:00:00Z
@@ -27,6 +27,15 @@ LABEL org.opencontainers.image.title="papaia-connections" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}" \
       org.opencontainers.image.papaia-kit="0.1.0"
+# Security fixes from the Debian security archive that the base digest does
+# not carry yet (deploy/fixed-packages.json, checked by `make image-packages`):
+# libzstd1 1.5.7+dfsg-1+deb13u1 (CVE-2026-124851). Only this package is
+# upgraded, in its exact version, with the archive signatures checked by apt.
+# The step goes once the digest of the base tag carries the fix.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends --only-upgrade \
+       libzstd1=1.5.7+dfsg-1+deb13u1 \
+    && rm -rf /var/lib/apt/lists/*
 # The runtime needs neither pip nor setuptools.
 RUN python -m pip uninstall --yes pip setuptools wheel 2>/dev/null || true \
     && useradd --system --uid 10001 connections \

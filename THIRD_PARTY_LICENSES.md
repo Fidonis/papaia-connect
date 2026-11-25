@@ -49,7 +49,7 @@ None.
 
 | Package | Version | License | Class | Scope | Ecosystem | Source |
 |---|---|---|---|---|---|---|
-| python (base image) | 3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 | PSF-2.0 | permissive | runtime | image | records |
+| python (base image) | 3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50 | PSF-2.0 | permissive | runtime | image | records |
 
 ## Third-party services
 

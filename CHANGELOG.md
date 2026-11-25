@@ -50,6 +50,15 @@ First release of the connection registry of the papaia platform.
 - **Image** for `linux/amd64` and `linux/arm64` with SBOM, license texts and
   the package list of the base image, signed on release.
 
+### Dependencies
+
+- **papaia-kit 0.1.0, final build.** The registry is built and checked with
+  the release build of kit 0.1.0 from commit `849e344` (`kit.lock` names the
+  commit, `SOURCE_DATE_EPOCH` and the SHA-256 of the wheel). This build adds
+  an optional start boundary to the commit check (`make check-commits`); the
+  repository has no `commit-boundary.toml`, so the check reads the same
+  commits as before.
+
 ### Known limitations
 
 - Approving targets and releasing a held service are possible through the

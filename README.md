@@ -572,7 +572,9 @@ image and SBOM digests, tool versions and images, result per job). The run is
 `green` only when every job passed on a clean working tree.
 
 papaia-kit is vendored under `vendor/papaia-kit/<version>/`; `kit.lock` names
-its version and the SHA-256 of each file, and the tests compare both.
+its version, the commit and `SOURCE_DATE_EPOCH` of the kit's release build and
+the SHA-256 of each file, and the tests compare the folder, `kit.lock` and
+`uv.lock` with that release build record.
 
 ## Third-party components
 

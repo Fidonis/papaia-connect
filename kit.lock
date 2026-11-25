@@ -7,9 +7,11 @@
 # The image carries the same version in the label org.opencontainers.image.papaia-kit.
 
 version = "0.1.0"
-# Commit of the kit the wheel was built from (reproducible with SOURCE_DATE_EPOCH).
-commit = "0ce412759e840ce6f8dfce0c6ad14e7180ac8a55"
+# Release build of the kit the wheel comes from: commit and SOURCE_DATE_EPOCH.
+# Builds of the same version number differ in commit and checksum only.
+commit = "849e344064472d94a5c934170f58162ef296c94c"
+source_date_epoch = 1795592298
 
 [[files]]
 name = "papaia_kit-0.1.0-py3-none-any.whl"
-sha256 = "6ce3870703605ec0a710256abe74d94c29e2f8bbac681294477471ef36419299"
+sha256 = "7ecccf90d47cce795a5b07712f9f4806839dcd0211aba71bf2f16eb6e7b1211e"

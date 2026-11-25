@@ -133,6 +133,55 @@ def test_the_vendored_kit_matches_kit_lock_and_uv_lock() -> None:
     assert [p["version"] for p in kit] == [version]
 
 
+# Release build record of the kit this repository binds: version, commit,
+# SOURCE_DATE_EPOCH and the SHA-256 of the wheel of that build. Another build
+# of the same version number differs in commit and checksum only.
+KIT_RELEASE = {
+    "version": "0.1.0",
+    "commit": "849e344064472d94a5c934170f58162ef296c94c",
+    "source_date_epoch": 1795592298,
+    "files": {
+        "papaia_kit-0.1.0-py3-none-any.whl": (
+            "7ecccf90d47cce795a5b07712f9f4806839dcd0211aba71bf2f16eb6e7b1211e"
+        ),
+    },
+}
+
+
+def test_kit_lock_is_the_release_build_record_of_the_bound_kit() -> None:
+    lock = kit_lock()
+    assert lock["version"] == KIT_RELEASE["version"]
+    assert lock["commit"] == KIT_RELEASE["commit"]
+    assert lock["source_date_epoch"] == KIT_RELEASE["source_date_epoch"]
+    assert {entry["name"]: entry["sha256"] for entry in lock["files"]} == KIT_RELEASE["files"]
+
+
+def test_the_vendored_kit_files_are_the_release_build_files() -> None:
+    folder = ROOT / "vendor" / "papaia-kit"
+    assert {p.name for p in folder.iterdir()} == {KIT_RELEASE["version"]}
+    files = KIT_RELEASE["files"]
+    assert isinstance(files, dict)
+    for name, sha256 in files.items():
+        path = folder / str(KIT_RELEASE["version"]) / name
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == sha256, path
+
+
+def test_uv_lock_binds_the_release_build_wheel() -> None:
+    uv_lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    [kit] = [p for p in uv_lock["package"] if p["name"] == "papaia-kit"]
+    version = KIT_RELEASE["version"]
+    wheel = f"papaia_kit-{version}-py3-none-any.whl"
+    assert kit["version"] == version
+    assert kit["source"] == {"path": f"vendor/papaia-kit/{version}/{wheel}"}
+    files = KIT_RELEASE["files"]
+    assert isinstance(files, dict)
+    assert kit["wheels"] == [{"filename": wheel, "hash": f"sha256:{files[wheel]}"}]
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert f"papaia-kit=={version}" in pyproject["project"]["dependencies"]
+    source = pyproject["tool"]["uv"]["sources"]["papaia-kit"]
+    assert source == {"path": f"vendor/papaia-kit/{version}/{wheel}"}
+
+
 def test_the_conformance_job_checks_the_error_codes_against_the_kit() -> None:
     lines = run_lines(workflow()["jobs"]["conformance"])
     assert any("check-error-codes" in line.split() for line in lines)

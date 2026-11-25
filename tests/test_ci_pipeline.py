@@ -282,3 +282,68 @@ def test_the_live_tests_take_their_backends_from_the_environment() -> None:
         for variable in variables:
             assert variable in text, f"{name} does not read {variable}"
         assert "dev-only-svc" not in text and "dev-only-worm" not in text, name
+
+
+# The vulnerability gate: fixable findings block, the rest is reported
+
+
+def make_recipe(target: str) -> str:
+    text = MAKEFILE.read_text(encoding="utf-8")
+    match = re.search(rf"^{re.escape(target)}:.*?\n((?:\t.*\n)+)", text, re.MULTILINE)
+    assert match, f"no make target {target}"
+    return match.group(1)
+
+
+def test_the_scanner_writes_the_complete_report_and_the_gate_decides() -> None:
+    recipe = make_recipe("vulns")
+    assert "$(TRIVY_IMAGE)" in recipe
+    assert "--format json" in recipe
+    # nothing is dropped before the gate decides, and the scanner does not decide
+    for switch in (
+        "--ignore-unfixed",
+        "--severity",
+        "--exit-code",
+        "--ignorefile",
+        "--ignore-policy",
+    ):
+        assert switch not in recipe, switch
+    assert "$(SCAN_GATE)" in recipe
+    assert "--no-fix $(SCAN_DIR)/no-fix.txt" in recipe
+    assert '--summary "$$GITHUB_STEP_SUMMARY"' in recipe
+    assert "--metadata $(DIST)/image-metadata.json" in recipe
+    assert not (ROOT / ".trivyignore").exists()
+
+
+def test_the_scan_report_is_kept_for_90_days_even_when_the_gate_fails() -> None:
+    steps = workflow()["jobs"]["vulnerabilities"]["steps"]
+    uploads = [s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+    assert len(uploads) == 1
+    upload = uploads[0]
+    assert upload["if"] == "always()"
+    assert upload["with"]["name"] == "scan-report"
+    assert upload["with"]["path"].strip() == "dist/scan/"
+    assert upload["with"]["retention-days"] == 90
+    assert steps.index(upload) == len(steps) - 1
+
+
+def test_the_gate_self_test_runs_on_every_pull_request() -> None:
+    data: dict[Any, Any] = workflow()
+    assert "pull_request" in data[True]
+    job = data["jobs"]["scan-gate-selftest"]
+    assert "if" not in job
+    assert run_lines(job) == ["make scan-gate-selftest"]
+    assert "scan-gate-selftest" in data["jobs"]["publish"]["needs"]
+
+
+def test_the_docs_state_the_rule_the_report_and_the_monthly_review() -> None:
+    security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    assert "## Image scan" in security
+    assert "### Monthly review" in security
+    assert "| Date | Run | Counts per image | Actions |" in security
+    for word in ("scan-report", "no-fix.txt", "GITHUB_STEP_SUMMARY", "14 days", "FixedVersion"):
+        assert word in security, word
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    [row] = [line for line in readme.splitlines() if line.startswith("| vulnerabilities |")]
+    assert "with a fix" in row and "without a fix" in row and "scan-report" in row
+    assert "| scan-gate-selftest |" in readme
+    assert "SECURITY.md#monthly-review" in readme

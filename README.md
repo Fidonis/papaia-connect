@@ -545,8 +545,14 @@ targets only:
 | pr-title | `check-pr-title` | Conventional Commits title (`PR_TITLE`) |
 | secrets | `secrets` | secret scan over the full history |
 | image | `image sbom` | image for `linux/amd64` and `linux/arm64` as OCI archive, CycloneDX SBOM per platform |
-| vulnerabilities | `vulns image-packages` | no critical finding in the image; the Debian packages of `deploy/fixed-packages.json` in at least their fixed version on every platform |
+| vulnerabilities | `vulns image-packages` | complete Trivy report per platform; a CRITICAL or HIGH finding with a fix fails, one without a fix is listed in the artifact `scan-report` (`no-fix.txt`, 90 days) and the step summary (see [Image scan](SECURITY.md#image-scan)); the Debian packages of `deploy/fixed-packages.json` in at least their fixed version on every platform |
+| scan-gate-selftest | `scan-gate-selftest` | the scan gate fails seeded fixable findings and passes seeded findings without a fix |
 | publish (tags `v*` only) | `publish` | release check, build compared with the digest recorded in the tag, push, signature on the digest, SBOM attestation per platform (see [Release](#release)) |
+
+Findings without a fix are reviewed once a month
+([Monthly review](SECURITY.md#monthly-review)); a third-party image may get an
+exception for a finding with a fix for at most 14 days, by digest and
+countersigned, in `security/exceptions.yaml`.
 
 Every job except publish runs on each push to `main` and `releases/*` and on
 each pull request, and is a required check for merging into `releases/*`;

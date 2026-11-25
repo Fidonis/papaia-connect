@@ -33,7 +33,8 @@ LICENSE_INPUTS := --python-project . --records licenses/images.json
 
 .PHONY: help lint lint-style typecheck test test-live test-hsm test-s3 check-words check-static \
 	check-error-codes check-manifest check-catalog-consumer \
-	check-licenses notice base-image-packages check-commits check-pr-title secrets image sbom vulns image-packages publish ci-local
+	check-licenses notice base-image-packages check-commits check-pr-title secrets image sbom vulns scan-gate-selftest \
+	image-packages publish ci-local
 
 help: ## List the targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -158,15 +159,43 @@ sbom: ## CycloneDX SBOM per platform of the built image
 			scan "docker-archive:/dist/image.$$arch.tar" -o "cyclonedx-json=/dist/sbom.$$arch.cdx.json"; \
 	done
 
-# Fails on any critical finding; the vulnerability database is cached in .cache/trivy.
-vulns: ## Trivy scan per platform of the built image
-	mkdir -p .cache/trivy
+# The scanner writes the complete JSON report per platform (every severity,
+# fixed and unfixed) into $(SCAN_DIR); ci/scan_gate.py decides from it: a
+# CRITICAL or HIGH finding with a fix fails unless a countersigned third-party
+# entry of security/exceptions.yaml covers it, one without a fix passes and is
+# listed in $(SCAN_DIR)/no-fix.txt and, in CI, in the step summary
+# (SECURITY.md, "Image scan"). The vulnerability database is cached in .cache/trivy.
+SCAN_DIR := $(DIST)/scan
+SCAN_GATE ?= $(UV_RUN) python ci/scan_gate.py
+vulns: ## Trivy report per platform of the built image, decided by the scan gate
+	mkdir -p .cache/trivy $(SCAN_DIR)
 	$(STRICT) for arch in $(ARCHES); do \
 		docker run --rm --read-only --tmpfs /tmp:mode=1777 -e HOME=/tmp --user "$$(id -u):$$(id -g)" \
-			-v "$(CURDIR)/$(DIST):/dist:ro" -v "$(CURDIR)/.cache/trivy:/cache" $(TRIVY_IMAGE) \
-			image --cache-dir /cache --timeout 20m --scanners vuln --severity CRITICAL --exit-code 1 \
-			--input "/dist/image.$$arch.tar"; \
-	done
+			-v "$(CURDIR)/$(DIST):/dist:ro" -v "$(CURDIR)/$(SCAN_DIR):/report" \
+			-v "$(CURDIR)/.cache/trivy:/cache" $(TRIVY_IMAGE) \
+			image --cache-dir /cache --timeout 20m --scanners vuln --format json \
+			--output "/report/image.$$arch.json" --input "/dist/image.$$arch.tar"; \
+	done; \
+	$(SCAN_GATE) --metadata $(DIST)/image-metadata.json --no-fix $(SCAN_DIR)/no-fix.txt \
+		$${GITHUB_STEP_SUMMARY:+--summary "$$GITHUB_STEP_SUMMARY"} \
+		$(foreach arch,$(ARCHES),$(SCAN_DIR)/image.$(arch).json)
+
+# CI self test of the gate: the seeded fixable findings must fail it (exit 1),
+# the seeded findings without a fix must pass it with one report line each, so
+# a gate that stopped gating is noticed on every pull request.
+SCAN_FIXTURES := tests/fixtures/scan-gate
+SELFTEST_NO_FIX := $(DIST)/scan-selftest/no-fix.txt
+scan-gate-selftest: ## The scan gate fails seeded fixable findings and passes seeded unfixed ones
+	mkdir -p $(dir $(SELFTEST_NO_FIX))
+	$(STRICT) status=0; \
+	$(SCAN_GATE) --no-fix $(SELFTEST_NO_FIX) $(SCAN_FIXTURES)/fixable.json || status=$$?; \
+	[[ "$$status" == 1 ]] \
+		|| { echo "scan-gate-selftest: the gate did not fail the seeded fixable findings (exit $$status)"; exit 1; }; \
+	$(SCAN_GATE) --no-fix $(SELFTEST_NO_FIX) $(SCAN_FIXTURES)/no-fix.json \
+		|| { echo "scan-gate-selftest: the gate failed the seeded findings without a fix"; exit 1; }; \
+	[[ "$$(grep -c . $(SELFTEST_NO_FIX))" == 2 ]] \
+		|| { echo "scan-gate-selftest: expected two lines in no-fix.txt"; exit 1; }; \
+	echo "scan-gate-selftest: ok"
 
 # The Debian packages that deploy/fixed-packages.json records are installed in
 # at least their fixed version, on every platform of the built image. Each

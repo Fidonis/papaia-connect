@@ -1,0 +1,30 @@
+# Exceptions of the image scan (`make vulns`, ci/scan_gate.py).
+#
+# Rule (SECURITY.md, "Image scan"): a CRITICAL or HIGH finding with a fix
+# always fails the scan; one without a fix passes and is listed in
+# `no-fix.txt` of the artifact `scan-report`. Findings without a fix need no
+# entry and get none: an entry that matches one fails the run. They are read
+# in the monthly review, see SECURITY.md#monthly-review.
+#
+# The own image (ghcr.io/fidonis/papaia-connections) gets no entry: a finding
+# with a fix is fixed by a rebuild or a new base digest. The gate refuses an
+# entry for it.
+#
+# The only allowed form is a third-party image whose distribution already
+# ships the fixed package while the upstream image is not rebuilt yet. Such an
+# entry is valid for at most 14 days and names the image by the digest that a
+# file of this repository pins (repository@sha256:<64 hex>). Dates are
+# unquoted (YYYY-MM-DD). It waives nothing until the security officer has
+# countersigned it in `approved_by`; until then it reads `pending`. The gate
+# refuses an entry without a digest, with a longer term or for a digest that
+# is no longer pinned; an expired entry fails every run.
+#
+#   - image: postgres@sha256:<64 hex>
+#     id: CVE-YYYY-NNNNN
+#     package: <package name of the report>
+#     reason: <distribution fix available, upstream image not rebuilt yet>
+#     added: YYYY-MM-DD
+#     expires: YYYY-MM-DD   # at most 14 days after added
+#     approved_by: pending  # the security officer's countersignature
+version: 1
+exceptions: []

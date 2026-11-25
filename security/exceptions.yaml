@@ -14,10 +14,12 @@
 # ships the fixed package while the upstream image is not rebuilt yet. Such an
 # entry is valid for at most 14 days and names the image by the digest that a
 # file of this repository pins (repository@sha256:<64 hex>). Dates are
-# unquoted (YYYY-MM-DD). It waives nothing until the security officer has
-# countersigned it in `approved_by`; until then it reads `pending`. The gate
-# refuses an entry without a digest, with a longer term or for a digest that
-# is no longer pinned; an expired entry fails every run.
+# unquoted (YYYY-MM-DD); `added` is the day the entry is written, never later.
+# It waives nothing until the security officer has countersigned it in
+# `approved_by` as "<name>, YYYY-MM-DD" (signed between added and today);
+# until then it reads `pending`. The gate refuses an entry without a digest,
+# added in the future, with a longer term or for a digest that is no longer
+# pinned; an expired entry fails every run.
 #
 #   - image: postgres@sha256:<64 hex>
 #     id: CVE-YYYY-NNNNN
@@ -25,6 +27,6 @@
 #     reason: <distribution fix available, upstream image not rebuilt yet>
 #     added: YYYY-MM-DD
 #     expires: YYYY-MM-DD   # at most 14 days after added
-#     approved_by: pending  # the security officer's countersignature
+#     approved_by: pending  # then "<name>, YYYY-MM-DD" of the countersignature
 version: 1
 exceptions: []

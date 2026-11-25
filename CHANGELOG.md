@@ -17,8 +17,9 @@ based on merged pull requests; this file mirrors the published releases.
   with a fix fails (before, only CRITICAL findings failed), one without a fix
   passes and is listed in `no-fix.txt` of the CI artifact `scan-report`
   (90 days) and in the step summary, for the monthly review in `SECURITY.md`.
-  `security/exceptions.yaml` admits only countersigned entries of at most
-  14 days for a pinned third-party image digest. The CI job
+  `security/exceptions.yaml` admits only entries of at most 14 days for a
+  pinned third-party image digest, countersigned with name and date and
+  counted from an `added` date that is not in the future. The CI job
   `scan-gate-selftest` checks the gate with seeded findings.
 - **Debian fixes in the image.** The base `python:3.13-slim` is pinned to its
   current digest (Debian 13.8), which carries the fixed `zlib1g`

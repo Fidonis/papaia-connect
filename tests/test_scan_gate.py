@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 import yaml
-from scan_gate import main
+from scan_gate import Entry, evaluate, load_report, main
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures" / "scan-gate"
@@ -53,7 +53,7 @@ def entry(
     package: str = "libseeded1",
     added: datetime.date = TODAY,
     days: int = 14,
-    approved_by: str = "security officer, 2026-11-25",
+    approved_by: str = f"security officer, {TODAY.isoformat()}",
 ) -> dict[str, Any]:
     return {
         "image": image,
@@ -293,6 +293,83 @@ def test_an_entry_valid_until_today_still_waives(
     )
     code, _ = run(capsys, "--exceptions", exceptions, third_party_report(tmp_path, FIXABLE))
     assert code == 0
+
+
+def test_a_14_day_entry_added_in_the_future_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A 14-day term that starts later would waive from today until it ends.
+    later = TODAY + datetime.timedelta(days=280)
+    exceptions = write_exceptions(
+        tmp_path / "e.yaml",
+        [
+            entry(added=later, approved_by=f"security officer, {TODAY.isoformat()}"),
+            entry(vuln_id="CVE-2099-10002", package="seededpkg"),
+        ],
+    )
+    code, out = run(capsys, "--exceptions", exceptions, third_party_report(tmp_path, FIXABLE))
+    assert code == 2
+    assert "added in the future" in out
+    assert "excepted:" not in out
+
+
+def test_an_entry_waives_only_from_the_day_it_was_added(tmp_path: Path) -> None:
+    report = load_report(third_party_report(tmp_path, FIXABLE))
+    repo, digest = "docker.io/library/postgres", POSTGRES.split("@")[1]
+    assert (repo, digest) in report.identities
+    tomorrow = TODAY + datetime.timedelta(days=1)
+    future = Entry(
+        repo,
+        digest,
+        "CVE-2099-10001",
+        "libseeded1",
+        tomorrow,
+        tomorrow + datetime.timedelta(days=14),
+        approved=True,
+    )
+    verdict = evaluate(report, [future], TODAY)
+    assert not verdict.excepted
+    assert len(verdict.failing) == 2
+
+
+@pytest.mark.parametrize(
+    "approved_by",
+    [
+        "TODO",
+        "none",
+        "n/a",
+        "security officer",
+        "security officer, 25.11.2026",
+        "security officer, 2026-13-01",
+        "TODO, {today}",
+        "security officer, {tomorrow}",
+        "security officer, {before_added}",
+    ],
+)
+def test_a_countersignature_needs_a_name_and_the_signing_date(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], approved_by: str
+) -> None:
+    added = TODAY - datetime.timedelta(days=3)
+    value = approved_by.format(
+        today=TODAY.isoformat(),
+        tomorrow=(TODAY + datetime.timedelta(days=1)).isoformat(),
+        before_added=(added - datetime.timedelta(days=1)).isoformat(),
+    )
+    exceptions = write_exceptions(tmp_path / "e.yaml", [entry(added=added, approved_by=value)])
+    code, out = run(capsys, "--exceptions", exceptions, third_party_report(tmp_path, FIXABLE))
+    assert code == 2
+    assert "approved_by" in out
+    assert "excepted:" not in out
+
+
+@pytest.mark.parametrize("approved_by", ["pending", "pending security officer", "Pending"])
+def test_a_pending_countersignature_is_accepted_and_waives_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], approved_by: str
+) -> None:
+    exceptions = write_exceptions(tmp_path / "e.yaml", [entry(approved_by=approved_by)])
+    code, out = run(capsys, "--exceptions", exceptions, third_party_report(tmp_path, FIXABLE))
+    assert code == 1
+    assert "2 failing, 0 excepted" in out
 
 
 def test_a_pending_entry_waives_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

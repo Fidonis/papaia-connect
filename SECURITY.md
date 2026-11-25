@@ -83,15 +83,18 @@ exceptions:
     id: CVE-YYYY-NNNNN
     package: <package name of the report>
     reason: <distribution fix available, upstream image not rebuilt yet>
-    added: YYYY-MM-DD
+    added: YYYY-MM-DD                # the day the entry is written, not later
     expires: YYYY-MM-DD              # at most 14 days after added
-    approved_by: pending             # the security officer's countersignature
+    approved_by: pending             # then "<name>, YYYY-MM-DD" of the countersignature
 ```
 
 An entry waives nothing until the security officer has countersigned it in
-`approved_by`. The gate refuses an entry without a digest, for the own image,
-valid for more than 14 days, or for a digest that no file of the repository
-pins any more; an expired entry fails every run. Findings without a fix get no
+`approved_by` with their name and the signing date (`<name>, YYYY-MM-DD`,
+between `added` and today); placeholders such as `TODO` or `none` are refused.
+It waives only from `added` to `expires`. The gate refuses an entry without a
+digest, for the own image, added in the future, valid for more than 14 days,
+or for a digest that no file of the repository pins any more; an expired entry
+fails every run. Findings without a fix get no
 entry: an entry that matches one fails the run.
 
 **Self test.** The CI job `scan-gate-selftest` (`make scan-gate-selftest`)

@@ -63,6 +63,9 @@ ENTRY_FIELDS = ("image", "id", "package", "reason", "added", "expires", "approve
 
 VULN_ID = re.compile(r"\A[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9._:-]{1,80}\Z")
 PACKAGE = re.compile(r"\A[^\s\x00-\x1f\x7f]{1,214}\Z")
+# `approved_by`: `pending ...` until countersigned, then "<name>, YYYY-MM-DD".
+SIGNATURE = re.compile(r"\A(?P<name>[^,\x00-\x1f\x7f]{2,150}), (?P<date>\d{4}-\d{2}-\d{2})\Z")
+PLACEHOLDER_NAMES = frozenset({"-", "n/a", "na", "none", "nobody", "tbd", "todo", "unknown", "x"})
 _COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
 DIGEST_REF = re.compile(
     rf"\A(?P<repo>(?:[a-z0-9.-]+(?::[0-9]{{1,5}})?/)?{_COMPONENT}(?:/{_COMPONENT})*)"
@@ -271,7 +274,29 @@ def _image(value: Any, where: str, pinned: set[tuple[str, str]]) -> tuple[str, s
     return repo, digest
 
 
-def _entry(raw: Any, where: str, pinned: set[tuple[str, str]]) -> Entry:
+def _approved(value: str, where: str, added: datetime.date, today: datetime.date) -> bool:
+    """False for `pending ...`; True for "<name>, YYYY-MM-DD" signed between added and today."""
+    if value.lower().startswith("pending"):
+        return False
+    match = SIGNATURE.match(value)
+    if match is None:
+        raise GateError(
+            f'{where}: expected `pending` or "<name>, YYYY-MM-DD" of the countersignature'
+        )
+    if match.group("name").strip().lower() in PLACEHOLDER_NAMES:
+        raise GateError(f"{where}: name the security officer who countersigned")
+    try:
+        signed = datetime.date.fromisoformat(match.group("date"))
+    except ValueError as exc:
+        raise GateError(f"{where}: {match.group('date')} is not a date") from exc
+    if not added <= signed <= today:
+        raise GateError(
+            f"{where}: signed on {signed.isoformat()}, outside added ({added}) to today"
+        )
+    return True
+
+
+def _entry(raw: Any, where: str, pinned: set[tuple[str, str]], today: datetime.date) -> Entry:
     if not isinstance(raw, dict):
         raise GateError(f"{where}: expected a mapping")
     unknown = sorted(str(k) for k in set(raw) - set(ENTRY_FIELDS))
@@ -289,10 +314,15 @@ def _entry(raw: Any, where: str, pinned: set[tuple[str, str]]) -> Entry:
     if len(_text(raw["reason"], f"{where}.reason", limit=2000).strip()) < MIN_REASON:
         raise GateError(f"{where}.reason: at least {MIN_REASON} characters")
     approved_by = _text(raw["approved_by"], f"{where}.approved_by", limit=200).strip()
-    if not approved_by:
-        raise GateError(f"{where}.approved_by: name the countersignature or `pending`")
     added = _date(raw["added"], f"{where}.added")
     expires = _date(raw["expires"], f"{where}.expires")
+    if added > today:
+        # The term runs from `added`; a later date would waive from today on and
+        # stretch the 14 days by everything before it.
+        raise GateError(
+            f"{where}.added: {added.isoformat()} is after today; an entry added in the future "
+            "is refused, the 14 days run from the day it is written"
+        )
     if expires < added:
         raise GateError(f"{where}: expires before it was added")
     if (expires - added).days > MAX_DAYS:
@@ -305,11 +335,11 @@ def _entry(raw: Any, where: str, pinned: set[tuple[str, str]]) -> Entry:
         package,
         added,
         expires,
-        approved=not approved_by.lower().startswith("pending"),
+        approved=_approved(approved_by, f"{where}.approved_by", added, today),
     )
 
 
-def load_exceptions(path: Path, pinned: set[tuple[str, str]]) -> list[Entry]:
+def load_exceptions(path: Path, pinned: set[tuple[str, str]], today: datetime.date) -> list[Entry]:
     """Validate the file; expiry is judged in evaluate() so that it is reported."""
     try:
         data = yaml.safe_load(_read(path, MAX_SMALL_BYTES))
@@ -329,7 +359,7 @@ def load_exceptions(path: Path, pinned: set[tuple[str, str]]) -> list[Entry]:
         raise GateError(f"{path}: exceptions must be a list of at most {MAX_ENTRIES} entries")
     entries: list[Entry] = []
     for i, raw in enumerate(raw_entries):
-        entry = _entry(raw, f"{path}: exceptions[{i}]", pinned)
+        entry = _entry(raw, f"{path}: exceptions[{i}]", pinned, today)
         if any(entry.key() == e.key() for e in entries):
             raise GateError(f"{path}: exceptions[{i}]: duplicate of an earlier entry")
         entries.append(entry)
@@ -371,7 +401,7 @@ class Verdict:
 
 def evaluate(report: Report, entries: list[Entry], today: datetime.date) -> Verdict:
     verdict = Verdict(report)
-    current = [e for e in entries if e.expires >= today]
+    current = [e for e in entries if e.added <= today <= e.expires]
     for finding in report.findings:
         if finding.severity not in GATED:
             verdict.not_gated += 1
@@ -478,7 +508,7 @@ def main(argv: list[str] | None = None) -> int:
             for report in reports:
                 if not report.identities:
                     report.label = own
-        entries = load_exceptions(args.exceptions, pinned_images(args.root))
+        entries = load_exceptions(args.exceptions, pinned_images(args.root), today)
     except GateError as exc:
         print(f"scan gate: {clean_line(str(exc))}", file=sys.stderr)
         return 2

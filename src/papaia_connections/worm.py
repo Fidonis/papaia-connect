@@ -48,7 +48,7 @@ from papaia_connections.store import Store
 
 BATCH = 1000
 NAME = re.compile(r"^journal-(\d{12})-(\d{12})-([0-9a-f]{64})\.ndjson$")
-RETENTION_DAYS = 365
+RETENTION_DAYS = 180
 TIMEOUT_S = 10.0
 S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
 

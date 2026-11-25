@@ -368,14 +368,14 @@ exposes:
               interests, checks Art. 6(1)(b) GDPR or § 26 BDSG for employee data and keeps the processing in
               the record of Art. 30 GDPR.
           retention:
-            days: 365
+            days: 180
             note:
               de: >-
                 Grund: die Nutzung gespeicherter Zugangsdaten, auch einen spät bemerkten Missbrauch, über einen
-                jährlichen Prüfzyklus nachvollziehen. Eine längere Frist nur durch den Betreiber mit dokumentierter
+                halbjährlichen Prüfzyklus nachvollziehen. Eine längere Frist nur durch den Betreiber mit dokumentierter
                 Begründung. Danach wird die Kette abschnittsweise mit einem Prüfpunkt gekürzt.
               en: >-
-                Reason: tracing the use of stored credentials, including misuse noticed late, across one yearly
+                Reason: tracing the use of stored credentials, including misuse noticed late, across one half-yearly
                 audit cycle. A longer term only by the operator with a documented reason. After the term the chain
                 is truncated by section behind a checkpoint.
           data_class: personal

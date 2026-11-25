@@ -55,7 +55,7 @@ rights.
 - **Write-once copy of the journal.** `python -m papaia_connections.main
   export-journal` copies the entries after the last copied one as a batch
   (one JSON object per line) to an S3-compatible bucket with object lock
-  (retention COMPLIANCE, `CONNECTIONS_WORM_RETENTION_DAYS`, default 365, see
+  (retention COMPLIANCE, `CONNECTIONS_WORM_RETENTION_DAYS`, default 180, see
   [Journal retention and personal data](#journal-retention-and-personal-data)) and
   to a directory (`CONNECTIONS_WORM_DIR`, files read-only, never replaced).
   A batch is named after its first and last sequence number and the digest
@@ -403,13 +403,13 @@ recorded with its end (`ended_at`) as proof of the person's decision). The Germa
 [Aufbewahrung des Journals](docs/betrieb/journal-aufbewahrung.md) says the
 same for operators.
 
-**Retention of the journal: 365 days by default.** Reason: tracing the use
-of stored credentials, including misuse noticed late, across one yearly audit
-cycle. A record of access is not a commercial or tax record, so no longer
+**Retention of the journal: 180 days by default.** Reason: tracing the use
+of stored credentials, including misuse noticed late, across one half-yearly
+audit cycle. A record of access is not a commercial or tax record, so no longer
 statutory term applies to it. A longer term is the operator's decision with a
 documented reason.
 
-**Write-once copy.** `CONNECTIONS_WORM_RETENTION_DAYS` (default 365) is the
+**Write-once copy.** `CONNECTIONS_WORM_RETENTION_DAYS` (default 180) is the
 retention of each batch in the bucket. A larger value is accepted and is the
 operator's decision; zero, negative and non-numeric values are refused. Set it
 before the first export: the retention mode COMPLIANCE cannot be shortened

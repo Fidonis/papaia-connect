@@ -10,18 +10,18 @@ gelöscht werden. Diese Seite erklärt die Angaben für den Betrieb.
 | Kategorie | Inhalt | Zweck | Frist | Löschweg |
 |---|---|---|---|---|
 | `accounts` | Konten einer Person oder Gruppe: Ziel, Benutzername, verschlüsselte Zugangsdaten | Nutzung freigegebener Ziele durch die Dienste der Plattform | bis die Person das Konto löscht oder der Betreiber die ausgeschiedene Person entfernt | die Person selbst (`DELETE /api/v1/me/accounts/{id}`); für ausgeschiedene Personen der Betreiber ([`remove-person`](ausgeschiedene-personen.md)) |
-| `journal` | Wer wann ein Ziel eingerichtet, ein Konto angelegt oder genutzt hat; ohne Zugangsdaten | Nachweis der Nutzung | 365 Tage (Vorgabe) | abschnittsweise nach Fristablauf, siehe unten; Anfragen an den Betreiber |
+| `journal` | Wer wann ein Ziel eingerichtet, ein Konto angelegt oder genutzt hat; ohne Zugangsdaten | Nachweis der Nutzung | 180 Tage (Vorgabe) | abschnittsweise nach Fristablauf, siehe unten; Anfragen an den Betreiber |
 | `persons` | Subjekt und Gruppen aus dem letzten geprüften Token einer Person und dessen Zeitpunkt (Tabelle `persons`) | Rechteprüfung und Zuordnung von Gruppenkonten | bis der Betreiber die Person entfernt (Verfahren für ausgeschiedene Personen) | durch den Betreiber ([`remove-person`](ausgeschiedene-personen.md)) |
 | `mandates` | Konto, Dienst, Ablauf und Ende einer Vollmacht (Tabelle `mandates`) | Nachweis der Zustimmung der Person zur Nutzung eines Kontos durch einen Dienst | bis das Konto gelöscht oder der Dienst aus dem Konto entfernt wird; eine beendete Vollmacht bleibt mit ihrem Ende (`ended_at`) als Nachweis der Entscheidung der Person erfasst | gelöscht mit dem Konto (`DELETE /api/v1/me/accounts/{id}`) oder wenn der Dienst aus dem Konto entfernt wird. Beenden einer Vollmacht (`DELETE /api/v1/me/mandates/{account}/{service}`) stoppt nur ihre Nutzung und löscht nicht: der Eintrag bleibt mit seinem Ende |
 
 In Beispielen und Prüfungen stehen nur Platzhalter wie `<subjekt>`, nie echte
 Personen.
 
-## Frist des Journals: 365 Tage
+## Frist des Journals: 180 Tage
 
-Vorgabe ist eine Aufbewahrung von 365 Tagen. Begründung: Die Nutzung
+Vorgabe ist eine Aufbewahrung von 180 Tagen. Begründung: Die Nutzung
 gespeicherter Zugangsdaten, auch ein spät bemerkter Missbrauch, soll über
-einen jährlichen Prüfzyklus nachvollziehbar bleiben. Ein Zugriffsnachweis ist
+einen halbjährlichen Prüfzyklus nachvollziehbar bleiben. Ein Zugriffsnachweis ist
 weder Handels- noch Steuerunterlage; eine längere gesetzliche Frist gilt für
 ihn nicht. Eine längere Frist legt nur der Betreiber fest und dokumentiert
 die Begründung.
@@ -29,7 +29,7 @@ die Begründung.
 ## Kopie auf einmal beschreibbarem Speicher
 
 `CONNECTIONS_WORM_RETENTION_DAYS` legt fest, wie lange der Bucket jeden
-kopierten Abschnitt im Modus COMPLIANCE hält. Vorgabe: 365 Tage, passend zur
+kopierten Abschnitt im Modus COMPLIANCE hält. Vorgabe: 180 Tage, passend zur
 Frist des Journals. Ein größerer Wert ist möglich und eine Entscheidung des
 Betreibers; 0, negative und nicht ganzzahlige Werte lehnt das Register ab.
 

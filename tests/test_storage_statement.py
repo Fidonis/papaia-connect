@@ -53,10 +53,10 @@ def test_the_statement_passes_the_manifest_suite_of_the_kit() -> None:
     assert kit(["conformance", "manifest", "--core-profile", str(ENTRY)]) == 0
 
 
-def test_the_journal_is_kept_365_days_with_its_reason() -> None:
+def test_the_journal_is_kept_180_days_with_its_reason() -> None:
     journal = category("journal")
     retention = journal["retention"]
-    assert retention["days"] == 365 == RETENTION_DAYS
+    assert retention["days"] == 180 == RETENTION_DAYS
     assert "until" not in retention
     assert "legal_obligation" not in ENTRY.read_text(encoding="utf-8")
     note = retention["note"]
@@ -166,10 +166,10 @@ def _s3(env: dict[str, str], http: httpx.AsyncClient) -> S3Target:
     return target
 
 
-def test_the_copy_is_kept_365_days_by_default(
+def test_the_copy_is_kept_180_days_by_default(
     s3_env: dict[str, str], http: httpx.AsyncClient
 ) -> None:
-    assert _s3(s3_env, http).retention_days == 365
+    assert _s3(s3_env, http).retention_days == 180
 
 
 def test_a_longer_retention_of_the_operator_is_used_as_given(
@@ -192,7 +192,7 @@ def test_zero_negative_or_non_numeric_retention_is_refused(
 
 def test_the_example_configuration_has_the_default_retention() -> None:
     lines = EXAMPLE.read_text(encoding="utf-8").splitlines()
-    assert "CONNECTIONS_WORM_RETENTION_DAYS=365" in lines
+    assert "CONNECTIONS_WORM_RETENTION_DAYS=180" in lines
 
 
 # --- static exception ---------------------------------------------------------
@@ -252,7 +252,7 @@ def test_the_operator_page_has_the_controller_notice() -> None:
 def test_the_operator_page_describes_the_term_and_the_truncation() -> None:
     text = rendered(OPERATOR_PAGE)
     for word in (
-        "365 Tage",
+        "180 Tage",
         "CONNECTIONS_WORM_RETENTION_DAYS",
         "Prüfpunkt",
         "verify-journal",
@@ -262,11 +262,13 @@ def test_the_operator_page_describes_the_term_and_the_truncation() -> None:
         "COMPLIANCE",
     ):
         assert word in text, word
+    assert "365 Tage" not in text
+    assert "365 Tage" not in rendered(ROOT / "docs" / "betrieb" / "ausgeschiedene-personen.md")
 
 
 def test_the_readme_describes_the_term_and_warns_before_the_first_export() -> None:
     text = rendered(README)
-    assert "default 365" in text and "default 3650" not in text
+    assert "default 180" in text and "default 365" not in text
     assert "checkpoint" in text and "verify-journal starts at the newest checkpoint" in text
     assert "cannot be shortened" in text and "before the first export" in text
     assert "operator's decision" in text
@@ -276,7 +278,7 @@ def test_the_changelog_names_the_truncation_as_a_known_limitation() -> None:
     text = CHANGELOG.read_text(encoding="utf-8")
     unreleased = text.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
     assert "### Known limitations" in unreleased
-    assert "truncation" in unreleased and "365" in unreleased
+    assert "truncation" in unreleased and "180-day" in unreleased
 
 
 LINK = re.compile(r"\]\(([^)\s]+)\)")

@@ -37,7 +37,7 @@ Es bleiben:
   nie. Bekannt ist eine Person, sobald das Register ein Token von ihr geprüft
   hat. Die Gruppen der ausgeschiedenen Person stammen aus ihrem letzten
   geprüften Token.
-- **Die Einträge im Journal** bis zum Ablauf ihrer Frist (365 Tage Vorgabe,
+- **Die Einträge im Journal** bis zum Ablauf ihrer Frist (180 Tage Vorgabe,
   siehe [Aufbewahrung des Journals](journal-aufbewahrung.md)), auch die Kopie
   auf einmal beschreibbarem Speicher mit ihrer eigenen Frist.
 - **Audit-Zeilen** beim Audit-Dienst nach dessen Frist.

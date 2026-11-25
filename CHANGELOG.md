@@ -43,9 +43,9 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Changed
 
-- **Storage statement.** The journal is kept 365 days by default, with the
+- **Storage statement.** The journal is kept 180 days by default, with the
   reason in the catalog entry; the write-once copy follows
-  (`CONNECTIONS_WORM_RETENTION_DAYS` default 365 instead of 3650; a longer
+  (`CONNECTIONS_WORM_RETENTION_DAYS` default 180 instead of 3650; a longer
   term stays the operator's decision and must be set before the first
   export). The categories `persons` and `mandates` are declared, and every
   category names the operator as controller with the balancing of interests,
@@ -58,7 +58,7 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Known limitations
 
-- The automatic truncation of the journal after the 365-day term follows in a
+- The automatic truncation of the journal after the 180-day term follows in a
   later version, within 90 days after this release. Until then nothing is
   removed from the journal automatically.
 

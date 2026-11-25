@@ -1,6 +1,6 @@
 # 0001: certifi (MPL-2.0) in the service image
 
-Status: accepted (security officer countersignature pending)
+Status: accepted (countersigned by the security officer, 2026-11-25)
 Date: 2026-11-21
 
 ## Context

@@ -1,6 +1,6 @@
 # 0002: Hand-over of credentials as the person
 
-Status: proposed
+Status: accepted
 Date: 2026-11-22
 
 ## Context

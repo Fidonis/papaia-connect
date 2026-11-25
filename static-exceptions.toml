@@ -17,7 +17,7 @@ subject = "query"
 input = "operator-config"
 reason = "GRANT takes no bind parameter for a role name. The login comes from the service DSN of the installation, must exist in pg_roles and is quoted by the server with quote_ident() before it is used."
 expires = 2027-05-20
-approved_by = "connections maintainers (security officer countersignature pending)"
+approved_by = "connections maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"
 
 [[exception]]
 rule = "query-build"
@@ -27,7 +27,7 @@ subject = "query"
 input = "fixed"
 reason = "SET LOCAL takes no bind parameter; the lock timeout is the module constant SESSION of this file."
 expires = 2027-05-20
-approved_by = "connections maintainers (security officer countersignature pending)"
+approved_by = "connections maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"
 
 [[exception]]
 rule = "code-exec"
@@ -37,4 +37,4 @@ subject = "os.execve"
 input = "fixed"
 reason = "Restarts the same interpreter with the same module and arguments so that OpenSSL reads the strict configuration of the profile kritis, a file of the image; no shell and no other program."
 expires = 2027-05-20
-approved_by = "connections maintainers (security officer countersignature pending)"
+approved_by = "connections maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"

@@ -15,7 +15,7 @@ scope = "runtime"
 reason = "CA bundle of httpx, installed unmodified as its own package and read as a data file at run time; no file of it is changed or copied into own code."
 adr = "docs/adr/0001-certifi-weak-copyleft.md"
 expires = 2027-05-20
-approved_by = "connections maintainers (security officer countersignature pending)"
+approved_by = "connections maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"
 
 # The package metadata says only "BSD License" (classifier).
 [[verified]]

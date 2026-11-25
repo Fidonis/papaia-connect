@@ -83,13 +83,6 @@ First release of the connection registry of the papaia platform.
   interface only (`POST /api/v1/targets/<id>/approve`,
   `POST /api/v1/services/<name>/release`); there are no pages for them yet.
 - There is no earlier version, so no upgrade path has been exercised yet.
-- Open before the tag: the decision record on the hand-over as the person
-  ([ADR 0002](docs/adr/0002-hand-over-as-person.md)) is still proposed, and
-  the security officer's countersignature of
-  [ADR 0001](docs/adr/0001-certifi-weak-copyleft.md) and of the exceptions in
-  `license-exceptions.toml` and `static-exceptions.toml` is pending. The
-  release check (`ci/release.py check`) refuses the tag until both are
-  recorded.
 
 [Unreleased]: https://github.com/Fidonis/papaia-connections/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/Fidonis/papaia-connections/releases/tag/v0.1.0

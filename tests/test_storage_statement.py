@@ -84,6 +84,39 @@ def test_persons_are_erased_by_the_operator_and_mandates_with_the_account() -> N
     assert "Zustimmung" in mandates["purpose"]["de"] and "consent" in mandates["purpose"]["en"]
 
 
+def test_an_ended_mandate_is_kept_until_the_account_or_the_service_goes() -> None:
+    """Ending a mandate only sets ended_at; the row goes with the account or the service."""
+    retention = category("mandates")["retention"]
+    assert retention["until"] == "account_deleted"
+    de, en = retention["note"]["de"], retention["note"]["en"]
+    assert "Bis die Vollmacht endet" not in de and "until the mandate ends" not in en.lower()
+    assert "Konto gelöscht" in de and "Dienst" in de and "ended_at" in de
+    assert "account is deleted" in en and "service is removed" in en and "ended_at" in en
+
+
+def test_the_docs_keep_an_ended_mandate_until_the_account_or_the_service_goes() -> None:
+    readme = rendered(README)
+    assert "until the mandate ends" not in readme
+    assert "the service is removed from the account" in readme
+    assert "an ended mandate stays recorded" in readme
+    [row] = [
+        line
+        for line in OPERATOR_PAGE.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| `mandates` |")
+    ]
+    *_, term, erasure, _ = row.split("|")
+    assert "bis die Vollmacht endet" not in term
+    assert "Konto gelöscht" in term and "Dienst" in term
+    assert "DELETE /api/v1/me/accounts/{id}" in erasure
+    assert "löscht nicht" in erasure
+
+
+def test_the_changelog_names_the_removal_of_persons_as_a_known_limitation() -> None:
+    text = CHANGELOG.read_text(encoding="utf-8")
+    unreleased = text.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    assert "person-removal" in unreleased and "persons who left" in unreleased
+
+
 def test_every_category_names_the_operator_as_controller() -> None:
     for c in storage()["categories"]:
         assert "Verantwortlich" in c["legal_basis"]["de"], c["id"]

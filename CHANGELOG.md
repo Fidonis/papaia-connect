@@ -48,6 +48,9 @@ based on merged pull requests; this file mirrors the published releases.
 - The automatic truncation of the journal after the 365-day term follows in a
   later version, within 90 days after this release. Until then nothing is
   removed from the journal automatically.
+- The catalog declares the erasure of `persons` on request by the operator
+  (`person-removal`); the procedure for persons who left follows in a later
+  version. Until then no entry of `persons` is removed.
 
 ## [0.1.0] - 2026-11-23
 

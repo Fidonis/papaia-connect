@@ -397,8 +397,9 @@ The catalog entry declares the personal data the registry stores
 of the last verified token of a person, for the rights check and group
 accounts; kept until the operator removes the person) and `mandates`
 (account, service, expiry and end of a mandate, as proof of the person's
-consent to the use by a service; kept until the mandate ends or the account
-is deleted, erased with the account). The German operator page
+consent to the use by a service; kept until the account is deleted or the
+service is removed from the account, erased with them; an ended mandate stays
+recorded with its end (`ended_at`) as proof of the person's decision). The German operator page
 [Aufbewahrung des Journals](docs/betrieb/journal-aufbewahrung.md) says the
 same for operators.
 

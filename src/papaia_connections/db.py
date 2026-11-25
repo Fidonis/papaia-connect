@@ -321,6 +321,30 @@ class DbStore:
         r = await self._db().fetchval("SELECT groups FROM persons WHERE subject = $1", subject)
         return None if r is None else frozenset(r)
 
+    async def shared_groups(self, subject: str, groups: Iterable[str]) -> set[str]:
+        rows = await self._db().fetch(
+            "SELECT DISTINCT g FROM persons, unnest(groups) AS g"
+            " WHERE subject <> $1 AND g = ANY($2::text[])",
+            subject,
+            list(groups),
+        )
+        return {r["g"] for r in rows}
+
+    async def delete_person(self, subject: str) -> bool:
+        gone = await self._db().fetchval(
+            "DELETE FROM persons WHERE subject = $1 RETURNING subject", subject
+        )
+        return gone is not None
+
+    async def removed_person(self, subject: str) -> bool:
+        return bool(
+            await self._db().fetchval(
+                "SELECT EXISTS (SELECT 1 FROM journal"
+                " WHERE kind = 'person-removed' AND facts->>'subject' = $1)",
+                subject,
+            )
+        )
+
     async def put_target(self, t: Target) -> None:
         try:
             await self._put_target(t)

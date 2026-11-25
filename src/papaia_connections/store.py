@@ -45,6 +45,18 @@ class Store(Protocol):
 
     async def person_groups(self, subject: str) -> frozenset[str] | None: ...
 
+    async def shared_groups(self, subject: str, groups: Iterable[str]) -> set[str]:
+        """Those of `groups` another known person is a member of."""
+        ...
+
+    async def delete_person(self, subject: str) -> bool:
+        """Remove the entry of the person; True when there was one."""
+        ...
+
+    async def removed_person(self, subject: str) -> bool:
+        """Whether the journal records the removal of this person (`person-removed`)."""
+        ...
+
     def atomic(self) -> AbstractAsyncContextManager[None]:
         """Everything inside commits together or not at all, journal included."""
         ...

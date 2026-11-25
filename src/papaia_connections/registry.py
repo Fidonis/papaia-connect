@@ -18,6 +18,9 @@
   an account of someone else and one that does not exist look alike.
 - A change, its journal entry and its audit row (`papaia.audit/1`) commit
   together: what cannot be recorded does not happen.
+- The operator removes a person who left (`papaia_connections.removal`);
+  afterwards a service asking for her is refused (`CONNECTIONS-FORBIDDEN`)
+  until she signs in again.
 - A key change re-encrypts every stored credential under a new data key and
   removes the keys nothing needs any more.
 """
@@ -416,6 +419,12 @@ class Registry:
             return None
         return CONSENT_MISSING
 
+    async def _removed(self, person: str) -> bool:
+        """The operator removed the person (`remove-person`) and she has not signed in since."""
+        return await self.store.person_groups(person) is None and await self.store.removed_person(
+            person
+        )
+
     async def _mandated(self, service: str, account: Account) -> bool:
         if service in self.person_token_services:
             return False
@@ -527,6 +536,8 @@ class Registry:
         """Credentials sealed for one call; a missing and a foreign account look alike."""
         if not client_nonce or len(client_nonce) > NONCE_MAX:
             raise RegistryError("CONNECTIONS-INVALID", "client nonce")
+        if await self._removed(person):
+            raise RegistryError("CONNECTIONS-FORBIDDEN")
         account = await self.store.account(account_id)
         refusal = await self._refusal(service, person, account, by_person=by_person)
         if account is None or refusal is not None:

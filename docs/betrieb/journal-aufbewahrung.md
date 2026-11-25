@@ -9,9 +9,9 @@ gelöscht werden. Diese Seite erklärt die Angaben für den Betrieb.
 
 | Kategorie | Inhalt | Zweck | Frist | Löschweg |
 |---|---|---|---|---|
-| `accounts` | Konten einer Person oder Gruppe: Ziel, Benutzername, verschlüsselte Zugangsdaten | Nutzung freigegebener Ziele durch die Dienste der Plattform | bis die Person das Konto löscht | die Person selbst (`DELETE /api/v1/me/accounts/{id}`) |
+| `accounts` | Konten einer Person oder Gruppe: Ziel, Benutzername, verschlüsselte Zugangsdaten | Nutzung freigegebener Ziele durch die Dienste der Plattform | bis die Person das Konto löscht oder der Betreiber die ausgeschiedene Person entfernt | die Person selbst (`DELETE /api/v1/me/accounts/{id}`); für ausgeschiedene Personen der Betreiber ([`remove-person`](ausgeschiedene-personen.md)) |
 | `journal` | Wer wann ein Ziel eingerichtet, ein Konto angelegt oder genutzt hat; ohne Zugangsdaten | Nachweis der Nutzung | 365 Tage (Vorgabe) | abschnittsweise nach Fristablauf, siehe unten; Anfragen an den Betreiber |
-| `persons` | Subjekt und Gruppen aus dem letzten geprüften Token einer Person und dessen Zeitpunkt (Tabelle `persons`) | Rechteprüfung und Zuordnung von Gruppenkonten | bis der Betreiber die Person entfernt (Verfahren für ausgeschiedene Personen) | durch den Betreiber |
+| `persons` | Subjekt und Gruppen aus dem letzten geprüften Token einer Person und dessen Zeitpunkt (Tabelle `persons`) | Rechteprüfung und Zuordnung von Gruppenkonten | bis der Betreiber die Person entfernt (Verfahren für ausgeschiedene Personen) | durch den Betreiber ([`remove-person`](ausgeschiedene-personen.md)) |
 | `mandates` | Konto, Dienst, Ablauf und Ende einer Vollmacht (Tabelle `mandates`) | Nachweis der Zustimmung der Person zur Nutzung eines Kontos durch einen Dienst | bis das Konto gelöscht oder der Dienst aus dem Konto entfernt wird; eine beendete Vollmacht bleibt mit ihrem Ende (`ended_at`) als Nachweis der Entscheidung der Person erfasst | gelöscht mit dem Konto (`DELETE /api/v1/me/accounts/{id}`) oder wenn der Dienst aus dem Konto entfernt wird. Beenden einer Vollmacht (`DELETE /api/v1/me/mandates/{account}/{service}`) stoppt nur ihre Nutzung und löscht nicht: der Eintrag bleibt mit seinem Ende |
 
 In Beispielen und Prüfungen stehen nur Platzhalter wie `<subjekt>`, nie echte

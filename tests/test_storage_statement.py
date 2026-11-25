@@ -111,10 +111,17 @@ def test_the_docs_keep_an_ended_mandate_until_the_account_or_the_service_goes() 
     assert "löscht nicht" in erasure
 
 
-def test_the_changelog_names_the_removal_of_persons_as_a_known_limitation() -> None:
+def test_the_removal_of_persons_who_left_is_documented() -> None:
     text = CHANGELOG.read_text(encoding="utf-8")
     unreleased = text.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
-    assert "person-removal" in unreleased and "persons who left" in unreleased
+    added, limits = unreleased.split("### Known limitations", 1)
+    assert "remove-person" in added and "ausgeschiedene-personen.md" in added
+    assert "persons who left follows" not in limits
+    page = ROOT / "docs" / "betrieb" / "ausgeschiedene-personen.md"
+    assert "--confirm" in page.read_text(encoding="utf-8")
+    readme = README.read_text(encoding="utf-8")
+    assert "docs/betrieb/ausgeschiedene-personen.md" in readme
+    assert "ausgeschiedene-personen.md" in OPERATOR_PAGE.read_text(encoding="utf-8")
 
 
 def test_every_category_names_the_operator_as_controller() -> None:

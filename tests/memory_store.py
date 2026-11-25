@@ -60,6 +60,7 @@ class MemoryStore:
                 dict(self._mandates),
                 set(self._ended),
                 list(self.audit_rows),
+                dict(self._persons),
             )
             token = self._inside.set(True)
             try:
@@ -73,6 +74,7 @@ class MemoryStore:
                     self._mandates,
                     self._ended,
                     self.audit_rows,
+                    self._persons,
                 ) = state
                 raise
             finally:
@@ -221,3 +223,15 @@ class MemoryStore:
 
     async def person_groups(self, subject: str) -> frozenset[str] | None:
         return self._persons.get(subject)
+
+    async def shared_groups(self, subject: str, groups: Iterable[str]) -> set[str]:
+        others = (g for who, held in self._persons.items() if who != subject for g in held)
+        return set(groups) & set(others)
+
+    async def delete_person(self, subject: str) -> bool:
+        return self._persons.pop(subject, None) is not None
+
+    async def removed_person(self, subject: str) -> bool:
+        return any(
+            e.kind == "person-removed" and e.facts.get("subject") == subject for e in self._journal
+        )

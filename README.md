@@ -425,6 +425,28 @@ the write-once copy expire by their own retention. The automatic truncation
 comes with a later version, within 90 days after this release; until then
 nothing is removed from the journal automatically.
 
+**Persons who left.** A person deletes her own accounts herself; once she has
+left, the operator removes her with
+`python -m papaia_connections.main remove-person SUBJECT`, run with the
+owner's login (`CONNECTIONS_MIGRATE_DB_URL`) like `migrate`, after the person
+is disabled at the identity provider. Without `--confirm` it is a dry run
+that prints counts per kind and account ids, never a credential, label or user
+name; `--confirm --operator NAME --reason TEXT` removes. It removes her own
+accounts with their credentials (encrypted record and wrapped data key) and
+mandates, the team accounts she added in a group no other known person is a
+member of, and her entry in `persons`. **Rule for team accounts:** a team
+account stays when another known person (one whose token the registry has
+checked) is a member of its group, and a team account someone else added is
+never removed; the dry run names the accounts that stay. The removal, one
+journal entry `person-removed` (subject, counts, removed account ids,
+operator, reason) and one audit row (`config_changed`, writer
+`papaia-connections/remove-person`) commit together. Afterwards a service
+asking for that person is refused with `CONNECTIONS-FORBIDDEN` and nothing is
+decrypted, while the journal holds the entry and the person has not signed in
+again. A second run finds nothing, writes nothing and exits 0; a subject that
+does not match the pattern is refused. The steps for operators (German):
+[`docs/betrieb/ausgeschiedene-personen.md`](docs/betrieb/ausgeschiedene-personen.md).
+
 **Controller and legal basis.** The operator of the installation is the
 controller of this processing. The statement names Art. 6(1)(f) GDPR as a
 template: for it, the operator documents the balancing of interests. For
@@ -529,6 +551,7 @@ What a person sees and does when a service is refused (German):
 | Never readable | no route returns a credential; services get it only sealed to a key of their own for one call; the exit export holds none; a test calls every operation with every kind of caller |
 | Every use recorded | journal entry and audit row in the transaction of the hand-over; a hand-over that cannot be recorded does not happen |
 | Key change in one step | `python -m papaia_connections.main rotate-keys` |
+| Removal of a person who left | `python -m papaia_connections.main remove-person SUBJECT` (dry run; `--confirm` removes) |
 
 **Key change.** `rotate-keys` makes a new master key (key files), seals every
 stored credential again with a new data key and a new nonce under the active

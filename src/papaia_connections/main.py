@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlparse
 
+import asyncpg
 import httpx
 import uvicorn
 from papaia_kit.audit.transport import ThreadedIngestTransport
@@ -28,6 +29,13 @@ from papaia_connections.db import DbStore, MigrationError, grant_service, migrat
 from papaia_connections.journal import FileSigner, OpenBaoSigner, Signer, verify_journal
 from papaia_connections.model import RegistryError
 from papaia_connections.registry import Registry
+from papaia_connections.removal import (
+    plan_removal,
+    remove,
+    valid_operator,
+    valid_reason,
+    valid_subject,
+)
 from papaia_connections.service_accounts import check_gates, check_service_clients
 from papaia_connections.store import Store
 from papaia_connections.tls import openssl_conf_for, server_context
@@ -603,6 +611,103 @@ async def export_exit_command(env: Mapping[str, str], args: list[str]) -> int:
     return 0
 
 
+REMOVE_USAGE = (
+    "usage: remove-person SUBJECT [--dry-run]\n"
+    "       remove-person SUBJECT --confirm --operator NAME --reason TEXT"
+)
+REMOVE_FLAGS = {"--dry-run": False, "--confirm": False, "--operator": True, "--reason": True}
+
+
+def remove_person_args(args: list[str]) -> tuple[str, dict[str, str]] | None:
+    """(subject, options) of `remove-person`, or None when they do not fit.
+
+    Every option once; `--confirm` needs operator and reason and excludes
+    `--dry-run`; subject, operator and reason are checked as the removal checks them.
+    """
+    if not args:
+        return None
+    subject, rest, options = args[0], args[1:], {}
+    while rest:
+        flag = rest.pop(0)
+        if flag not in REMOVE_FLAGS or flag in options:
+            return None
+        if REMOVE_FLAGS[flag]:
+            if not rest:
+                return None
+            options[flag] = rest.pop(0)
+        else:
+            options[flag] = ""
+    if "--confirm" in options and (
+        "--dry-run" in options or not {"--operator", "--reason"} <= set(options)
+    ):
+        return None
+    try:
+        valid_subject(subject)
+        if "--operator" in options:
+            valid_operator(options["--operator"])
+        if "--reason" in options:
+            valid_reason(options["--reason"])
+    except RegistryError:
+        return None
+    return subject, options
+
+
+async def remove_person(store: Store, signer: Signer, args: list[str]) -> int:
+    """`remove-person`: a dry run unless confirmed; prints counts and ids, never a value."""
+    parsed = remove_person_args(args)
+    if parsed is None:
+        print(REMOVE_USAGE)  # noqa: T201
+        return 2
+    subject, options = parsed
+    if "--confirm" not in options:
+        planned = await plan_removal(store, subject)
+        if planned.empty:
+            print(f"nothing to remove for {subject}")  # noqa: T201
+            return 0
+        print(f"dry run, nothing removed: {planned.counts()}")  # noqa: T201
+        for account_id in planned.accounts:
+            print(f"  remove account {account_id}")  # noqa: T201
+        for account_id in planned.kept:
+            print(f"  kept team account {account_id} (shared or added by another person)")  # noqa: T201
+        print("to remove: add --confirm --operator NAME --reason TEXT")  # noqa: T201
+        return 0
+    try:
+        removal = await remove(
+            store, signer, subject, operator=options["--operator"], reason=options["--reason"]
+        )
+    except RegistryError as exc:
+        print(f"not removed: {exc}")  # noqa: T201
+        return 1
+    if removal.empty:
+        print(f"nothing to remove for {subject}")  # noqa: T201
+        return 0
+    print(f"removed: {removal.counts()}; kept team accounts: {len(removal.kept)}")  # noqa: T201
+    return 0
+
+
+async def remove_person_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`remove-person` with the owner's login, as `migrate`; arguments are checked first."""
+    if remove_person_args(args) is None:
+        print(REMOVE_USAGE)  # noqa: T201
+        return 2
+    if not env.get(OWNER_URL):
+        print(f"not removed: remove-person runs with the owner's login; set {OWNER_URL}")  # noqa: T201
+        return 1
+    try:
+        store = await DbStore.connect(env[OWNER_URL], max_size=2)
+    except (OSError, asyncpg.PostgresError) as exc:
+        print(f"not removed: database not reachable ({type(exc).__name__})")  # noqa: T201
+        return 1
+    try:
+        signer = await signer_from_env(env, store)
+        return await remove_person(store, signer, args)
+    except RegistryError as exc:
+        print(f"not removed: {exc}")  # noqa: T201
+        return 1
+    finally:
+        await store.pool.close()
+
+
 def command(args: list[str], env: Mapping[str, str]) -> int | None:
     """The exit code of a command of the operator; None when the service is to start."""
     if args == ["init-pkcs11-keys"]:
@@ -622,6 +727,8 @@ def command(args: list[str], env: Mapping[str, str]) -> int | None:
         return asyncio.run(export_exit_command(env, args[1:]))
     if args == ["migrate"]:
         return asyncio.run(migrate_command(env))
+    if args[:1] == ["remove-person"]:
+        return asyncio.run(remove_person_command(env, args[1:]))
     return None
 
 

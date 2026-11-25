@@ -28,6 +28,19 @@ based on merged pull requests; this file mirrors the published releases.
   carries it. `make image-packages` checks both versions on every platform of
   the built image.
 
+### Added
+
+- **Removal of a person who left.** `remove-person SUBJECT` removes a person's
+  own accounts with their credentials and mandates, the team accounts she
+  added in a group no other known person shares, and her entry in `persons`,
+  with one journal entry `person-removed` and one audit row in the same
+  transaction. It runs with the owner's login, is a dry run unless
+  `--confirm --operator NAME --reason TEXT` is given, prints counts and ids
+  only and is idempotent. Team accounts another known person shares stay.
+  Services are refused (`CONNECTIONS-FORBIDDEN`) for a removed person. The
+  German operator page `docs/betrieb/ausgeschiedene-personen.md` describes
+  the procedure. Migration 0014 indexes the `person-removed` entries.
+
 ### Changed
 
 - **Storage statement.** The journal is kept 365 days by default, with the
@@ -48,9 +61,6 @@ based on merged pull requests; this file mirrors the published releases.
 - The automatic truncation of the journal after the 365-day term follows in a
   later version, within 90 days after this release. Until then nothing is
   removed from the journal automatically.
-- The catalog declares the erasure of `persons` on request by the operator
-  (`person-removal`); the procedure for persons who left follows in a later
-  version. Until then no entry of `persons` is removed.
 
 ## [0.1.0] - 2026-11-23
 

@@ -12,6 +12,7 @@ import os
 import secrets
 import uuid
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
@@ -702,3 +703,95 @@ def test_the_migration_keeps_ended_mandates_ended() -> None:
             await admin.close()
 
     asyncio.run(run())
+
+
+def test_remove_person_in_the_database(tmp_path: Path) -> None:
+    """`remove-person` against PostgreSQL: rows, cascades, journal and audit in one go."""
+    from papaia_connections.removal import plan_removal, remove  # noqa: PLC0415
+
+    run_id = uuid.uuid4().hex[:8]
+    team, solo = f"team-{run_id}", f"solo-{run_id}"
+    anna = Person(f"anna-{run_id}", frozenset({"staff", team, solo}))
+    cem = Person(f"cem-{run_id}", frozenset({"staff", team}))
+
+    async def run() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        signer = ephemeral_signer()
+        reg = Registry(
+            store,
+            MasterKeys.create(tmp_path / "k", kid="k1"),
+            signer=signer,
+            services=["flow"],
+            four_eyes=rule(tmp_path),
+        )
+        try:
+            own, alone, shared, cems = await _accounts_of_anna_and_cem(reg, anna, cem, run_id)
+            planned = await plan_removal(store, anna.subject)
+            assert set(planned.accounts) == {own.id, alone.id}
+            assert planned.kept == (shared.id,)
+            depth = await store.audit_depth()
+            removal = await remove(store, signer, anna.subject, operator="dora", reason="left")
+            assert (removal.credentials, removal.mandates, removal.person) == (2, 2, True)
+            ids = [own.id, alone.id, shared.id, cems.id]
+            rows = await store.pool.fetch("SELECT id FROM accounts WHERE id = ANY($1)", ids)
+            assert {r["id"] for r in rows} == {shared.id, cems.id}
+            assert await store.envelope(own.id) is None and await store.envelope(alone.id) is None
+            assert await store.mandates([own.id, alone.id]) == []
+            assert await store.person_groups(anna.subject) is None
+            assert await store.person_groups(cem.subject) == cem.groups
+            assert await store.removed_person(anna.subject)
+            assert not await store.removed_person(cem.subject)
+            assert await store.audit_depth() == depth + 1
+
+            _, public = recipient_key()
+            with pytest.raises(RegistryError) as refused:
+                await reg.use("flow", anna.subject, shared.id, public, "n", actor="flow-control")
+            assert refused.value.code == "CONNECTIONS-FORBIDDEN"
+            assert (
+                await reg.use("flow", cem.subject, shared.id, public, "n", actor="flow-control")
+            ).reference
+
+            journal = await store.journal()
+            mine = [e for e in journal if e.kind == "person-removed"]
+            assert [e.facts["subject"] for e in mine].count(anna.subject) == 1
+            assert f"pw-{run_id}" not in json.dumps([e.facts for e in mine])
+            # The shared test database holds entries of earlier runs under other
+            # keys: the chain is checked whole, the mark of this entry by its key.
+            assert verify_chain(journal)
+            [entry] = [e for e in mine if e.facts["subject"] == anna.subject]
+            assert await signer.check(entry.digest, entry.mac)
+            again = await remove(store, signer, anna.subject, operator="dora", reason="left")
+            assert again.empty and len(await store.journal()) == len(journal)
+        finally:
+            await store.pool.close()
+
+    asyncio.run(run())
+
+
+async def _accounts_of_anna_and_cem(
+    reg: Registry, anna: Person, cem: Person, run_id: str
+) -> tuple[Any, Any, Any, Any]:
+    """Anna's own account, her team account alone, the one shared with Cem, Cem's own."""
+    t = await reg.propose_target(
+        ADMIN,
+        {
+            "protocol": "imap",
+            "host": f"{run_id}.example.test",
+            "port": 993,
+            "max_class": "personal",
+            "groups": sorted(anna.groups),
+        },
+    )
+    if t.state != "approved":
+        t = await reg.approve_target(ADMIN2, t.id)
+    await reg.seen(anna)
+    await reg.seen(cem)
+    secret = {"password": f"pw-{run_id}"}
+    solo, team = sorted(anna.groups - cem.groups)[0], sorted(cem.groups - {"staff"})[0]
+    return (
+        await reg.add_account(anna, t.id, label="o", username="o", secret=secret),
+        await reg.add_account(anna, t.id, label="s", username="s", secret=secret, team=solo),
+        await reg.add_account(anna, t.id, label="t", username="t", secret=secret, team=team),
+        await reg.add_account(cem, t.id, label="c", username="c", secret=secret),
+    )

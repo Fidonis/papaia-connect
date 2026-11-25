@@ -32,6 +32,8 @@ LABEL_MAX = 80
 PATH = re.compile(r"^(/[A-Za-z0-9._~%@+-]+)*/?$")
 PATH_MAX = 512
 SUBJECT_MAX = 255
+# Subject of a person as an operator types it: no space, no separator of a list.
+SUBJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:-]{0,254}$")
 # The person lets the service use the account, but only while it is there: no
 # running mandate and no token of the person. The only refusal of a use that
 # says more than "not allowed", so a service can tell the person what to do.

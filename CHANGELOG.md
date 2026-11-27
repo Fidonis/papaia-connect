@@ -30,6 +30,13 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **Traceability.** [docs/traceability.md](docs/traceability.md) lists the
+  platform requirements the registry answers for with the test that proves
+  each, and cites the passing joint test of the release candidates of the
+  platform core, papaia Me and papaia Connections (run id, date, result, the
+  sha256 of its report and the candidate commits). `make check-traceability`,
+  part of `make lint`, fails on a requirement without a test or an incomplete
+  citation.
 - **Removal of a person who left.** `remove-person SUBJECT` removes a person's
   own accounts with their credentials and mandates, the team accounts she
   added in a group no other known person shares, and her entry in `persons`,

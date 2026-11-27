@@ -32,14 +32,14 @@ VERSION ?= $(shell git rev-parse --short=12 HEAD)
 LICENSE_INPUTS := --python-project . --records licenses/images.json
 
 .PHONY: help lint lint-style typecheck test test-live test-hsm test-s3 check-words check-static \
-	check-error-codes check-manifest check-catalog-consumer \
+	check-error-codes check-manifest check-catalog-consumer check-traceability \
 	check-licenses notice base-image-packages check-commits check-pr-title secrets image sbom vulns scan-gate-selftest \
 	image-packages publish ci-local
 
 help: ## List the targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-lint: lint-style typecheck check-words check-static check-error-codes check-manifest check-catalog-consumer check-licenses ## Every static check
+lint: lint-style typecheck check-words check-static check-error-codes check-manifest check-catalog-consumer check-licenses check-traceability ## Every static check
 
 lint-style: ## ruff, yamllint, shellcheck and hadolint
 	$(UV_RUN) ruff check .
@@ -84,6 +84,9 @@ check-static: ## Conformance: static suite of the kit over the server code
 
 check-error-codes: ## Every CONNECTIONS-* code of the server code is in the error list of the kit
 	$(UV_RUN) python ci/error_codes.py src/papaia_connections
+
+check-traceability: ## Every requirement of docs/traceability.md has a test; the joint run is cited
+	$(UV_RUN) python ci/traceability.py docs/traceability.md
 
 check-manifest: ## Conformance: manifest suite of the kit over the catalog entry
 	mkdir -p $(DIST)

@@ -132,7 +132,8 @@ jobs:
             dist/image*.tar
             dist/image-metadata.json
             dist/sbom.*.cdx.json
-          retention-days: 7
+          # Only handed to the vulnerabilities job of the same run.
+          retention-days: 1
 
   vulnerabilities:
     needs: image

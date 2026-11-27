@@ -62,6 +62,11 @@ based on merged pull requests; this file mirrors the published releases.
 - **Static exception.** The restart with the strict OpenSSL configuration of
   the profile `kritis` is declared as `operator-config`, since the path can be
   changed through `CONNECTIONS_OPENSSL_KRITIS_CONF`.
+- **CI image artifact.** The CI artifact `image` (the built image archives,
+  their metadata and SBOMs) is kept for one day instead of seven. It is only
+  handed to the `vulnerabilities` job of the same run; kept longer, it filled
+  the artifact storage of the organisation. The `scan-report` artifact keeps
+  its 90 days.
 
 ### Known limitations
 

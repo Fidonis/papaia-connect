@@ -326,6 +326,36 @@ def test_the_scan_report_is_kept_for_90_days_even_when_the_gate_fails() -> None:
     assert steps.index(upload) == len(steps) - 1
 
 
+def upload_steps() -> list[tuple[str, dict[str, Any]]]:
+    """Every upload-artifact step of every workflow, with its workflow file name."""
+    found = []
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for job in (data.get("jobs") or {}).values():
+            for step in job.get("steps", []):
+                if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+                    found.append((path.name, step))
+    return found
+
+
+def test_an_uploaded_image_archive_is_kept_for_one_day_only() -> None:
+    # The image archive is only handed between jobs of the same run; kept
+    # longer, it fills the artifact storage of the organisation.
+    image_uploads = [
+        (name, step)
+        for name, step in upload_steps()
+        if any(
+            line.strip().endswith(".tar")
+            for line in str(step.get("with", {}).get("path", "")).splitlines()
+        )
+    ]
+    assert image_uploads, "no upload of an image archive found"
+    for name, step in image_uploads:
+        assert step["with"].get("retention-days") == 1, (
+            f"{name}: artifact {step['with'].get('name')} is not kept for one day only"
+        )
+
+
 def test_the_gate_self_test_runs_on_every_pull_request() -> None:
     data: dict[Any, Any] = workflow()
     assert "pull_request" in data[True]

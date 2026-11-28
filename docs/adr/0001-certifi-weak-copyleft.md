@@ -20,7 +20,7 @@ MPL-2.0 and ships the Mozilla CA bundle.
 - the service reads its CA bundle as a data file; no file of it is copied
   into own code;
 - the image carries its full license text under
-  `/usr/share/licenses/papaia-connections/texts/`;
+  `/usr/share/licenses/papaia-connect/texts/`;
 - every new version needs a new entry; the entry expires on 2027-05-20.
 
 ## Consequences

@@ -18,7 +18,7 @@ The removal, its journal entry `person-removed` and its audit row commit in
 one transaction. The entry names the subject, the counts, the removed
 account ids, the operator and the reason; never a credential, a label or a
 user name. Afterwards a service asking for the person is refused
-(`CONNECTIONS-FORBIDDEN`) while the journal holds the entry, unless she
+(`CONNECT-FORBIDDEN`) while the journal holds the entry, unless she
 signs in again.
 """
 
@@ -29,12 +29,12 @@ from dataclasses import dataclass
 
 from papaia_kit.correlation import new_correlation_id
 
-from papaia_connections.audit import config_event
-from papaia_connections.journal import Signer
-from papaia_connections.model import SUBJECT, Account, RegistryError
-from papaia_connections.store import Store
+from papaia_connect.audit import config_event
+from papaia_connect.journal import Signer
+from papaia_connect.model import SUBJECT, Account, RegistryError
+from papaia_connect.store import Store
 
-log = logging.getLogger("papaia_connections.journal")
+log = logging.getLogger("papaia_connect.journal")
 REMOVED = "person-removed"
 REASON_MAX = 200
 OPERATOR_MAX = 64
@@ -65,20 +65,20 @@ class Removal:
 
 def valid_subject(subject: str) -> str:
     if not isinstance(subject, str) or not SUBJECT.fullmatch(subject):
-        raise RegistryError("CONNECTIONS-INVALID", "subject")
+        raise RegistryError("CONNECT-INVALID", "subject")
     return subject
 
 
 def valid_operator(operator: str) -> str:
     if len(operator) > OPERATOR_MAX or not SUBJECT.fullmatch(operator):
-        raise RegistryError("CONNECTIONS-INVALID", "operator")
+        raise RegistryError("CONNECT-INVALID", "operator")
     return operator
 
 
 def valid_reason(reason: str) -> str:
     text = reason.strip()
     if not text or len(reason) > REASON_MAX or not reason.isprintable():
-        raise RegistryError("CONNECTIONS-INVALID", "reason")
+        raise RegistryError("CONNECT-INVALID", "reason")
     return text
 
 

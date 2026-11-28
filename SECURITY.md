@@ -1,6 +1,6 @@
 # Security policy
 
-papaia Connections holds the credentials of persons, teams and the company for
+papaia Connect holds the credentials of persons, teams and the company for
 every service of the papaia platform. We take every report seriously and
 handle it in a coordinated way.
 
@@ -21,7 +21,7 @@ A separate policy will be added once a stable `1.0` ships.
 **Do not open a public issue, discussion or pull request for a security
 problem.**
 
-papaia Connections is one module of the papaia suite, and the suite has **one
+papaia Connect is one module of the papaia suite, and the suite has **one
 intake** for all modules. Report privately by e-mail to
 `security@fidonis.de`. You do not need to know which module a finding belongs
 to; the security lead moves the report to the repository that owns it.
@@ -69,7 +69,7 @@ ids, packages, versions and severities are printed, never the titles and
 descriptions of the report. Locally, `make image vulns` writes the same files
 to `dist/scan/`.
 
-**Exceptions.** The own image `ghcr.io/fidonis/papaia-connections` gets no
+**Exceptions.** The own image `ghcr.io/fidonis/papaia-connect` gets no
 exception: a finding with a fix is fixed by a rebuild, a new base digest or a
 package taken from the distribution (`deploy/fixed-packages.json`). An entry of
 [`security/exceptions.yaml`](security/exceptions.yaml) is allowed only for a

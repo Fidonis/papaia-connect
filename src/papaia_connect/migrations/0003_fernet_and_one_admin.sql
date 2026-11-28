@@ -1,5 +1,5 @@
 -- One administrator may set up a target; whether a second one must approve
--- is a setting of the registry (CONNECTIONS_FOUR_EYES), no longer a rule of
+-- is a setting of the registry (CONNECT_FOUR_EYES), no longer a rule of
 -- the table. An approved target still names its approver.
 ALTER TABLE targets DROP CONSTRAINT targets_check;
 ALTER TABLE targets ADD CONSTRAINT targets_approved_by

@@ -7,7 +7,7 @@
   to the service's name. That client must be a service account of the
   service's module in the kit's naming register, and a gate a registered
   client with token exchange; the verifier refuses any other configuration.
-- The administrator right comes only from the realm role `connections-admin`
+- The administrator right comes only from the realm role `connect-admin`
   in `realm_access.roles`. Groups keep their full path, so `/a/x` and `/b/x`
   stay apart and no group can pose as a role.
 - Signature keys come from a key set fetched asynchronously, at most once per
@@ -24,8 +24,8 @@ from typing import Any, Protocol
 import httpx
 import jwt
 
-from papaia_connections.api import Caller
-from papaia_connections.service_accounts import check_gates, check_service_clients
+from papaia_connect.api import Caller
+from papaia_connect.service_accounts import check_gates, check_service_clients
 
 ALGORITHMS = ["RS256", "PS256", "ES256", "ES384", "PS384", "EdDSA"]
 FETCH_TIMEOUT_S = 3.0

@@ -14,12 +14,12 @@
   call, and only while the target is approved. Every hand-over is journalled
   without its value.
 - Without the person's token a service needs a running mandate of the person.
-  Where only that is missing the refusal says so (`CONNECTIONS-CONSENT-MISSING`);
+  Where only that is missing the refusal says so (`CONNECT-CONSENT-MISSING`);
   an account of someone else and one that does not exist look alike.
 - A change, its journal entry and its audit row (`papaia.audit/1`) commit
   together: what cannot be recorded does not happen.
-- The operator removes a person who left (`papaia_connections.removal`);
-  afterwards a service asking for her is refused (`CONNECTIONS-FORBIDDEN`)
+- The operator removes a person who left (`papaia_connect.removal`);
+  afterwards a service asking for her is refused (`CONNECT-FORBIDDEN`)
   until she signs in again.
 - A key change re-encrypts every stored credential under a new data key and
   removes the keys nothing needs any more.
@@ -39,11 +39,11 @@ from typing import Any, Concatenate
 from papaia_kit.catalog import SELF_APPROVAL_FLAG
 from papaia_kit.correlation import new_correlation_id
 
-from papaia_connections.approvals import FourEyes
-from papaia_connections.audit import PENDING, config_event, finished, flag, refer
-from papaia_connections.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
-from papaia_connections.journal import Signer, verify_structure
-from papaia_connections.model import (
+from papaia_connect.approvals import FourEyes
+from papaia_connect.audit import PENDING, config_event, finished, flag, refer
+from papaia_connect.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
+from papaia_connect.journal import Signer, verify_structure
+from papaia_connect.model import (
     CONSENT_MISSING,
     DATA_CLASSES,
     GROUP,
@@ -58,11 +58,11 @@ from papaia_connections.model import (
     RegistryError,
     Target,
 )
-from papaia_connections.sealing import SealingError, claims_for, new_reference, seal
-from papaia_connections.service_accounts import belongs_to
-from papaia_connections.store import Store
+from papaia_connect.sealing import SealingError, claims_for, new_reference, seal
+from papaia_connect.service_accounts import belongs_to
+from papaia_connect.store import Store
 
-log = logging.getLogger("papaia_connections.journal")
+log = logging.getLogger("papaia_connect.journal")
 NONCE_MAX = 128
 HOUR_S = 3600.0
 DAY_S = 86400.0
@@ -111,7 +111,7 @@ def _valid_target(spec: dict[str, Any]) -> dict[str, Any]:
         port, max_class = int(spec["port"]), str(spec["max_class"])
         groups = tuple(sorted({str(g) for g in spec["groups"]}))
     except (KeyError, TypeError, ValueError):
-        raise RegistryError("CONNECTIONS-INVALID", "target fields") from None
+        raise RegistryError("CONNECT-INVALID", "target fields") from None
     if (
         protocol not in PROTOCOLS
         or not HOST.fullmatch(host)
@@ -120,7 +120,7 @@ def _valid_target(spec: dict[str, Any]) -> dict[str, Any]:
         or not groups
         or not all(GROUP.fullmatch(g) for g in groups)
     ):
-        raise RegistryError("CONNECTIONS-INVALID", "target fields")
+        raise RegistryError("CONNECT-INVALID", "target fields")
     return {
         "protocol": protocol,
         "host": host,
@@ -148,7 +148,7 @@ class Registry:
         wall: Callable[[], float] = time.time,
     ) -> None:
         if profile not in PROFILES:
-            raise RegistryError("CONNECTIONS-INVALID", f"profile {profile}")
+            raise RegistryError("CONNECT-INVALID", f"profile {profile}")
         self.store, self.keys, self.profile = store, keys, profile
         # The journal marks need the installation's key; there is no fallback
         # key, so a registry without one cannot mark its journal at random.
@@ -189,10 +189,10 @@ class Registry:
     @_atomic
     async def propose_target(self, by: Person, spec: dict[str, Any]) -> Target:
         if not by.admin:
-            raise RegistryError("CONNECTIONS-FORBIDDEN")
+            raise RegistryError("CONNECT-FORBIDDEN")
         fields = _valid_target(spec)
         if self.profile == "kritis" and not fields["tls"]:
-            raise RegistryError("CONNECTIONS-INVALID", "a target without TLS")
+            raise RegistryError("CONNECT-INVALID", "a target without TLS")
         target = Target(uuid.uuid4().hex, **fields, state="proposed", proposed_by=by.subject)
         refer("target", target.id)
         await self.store.put_target(target)
@@ -209,20 +209,20 @@ class Registry:
     async def _target(self, target_id: str) -> Target:
         target = await self.store.target(target_id)
         if target is None:
-            raise RegistryError("CONNECTIONS-NOT-FOUND")
+            raise RegistryError("CONNECT-NOT-FOUND")
         return target
 
     @_atomic
     async def approve_target(self, by: Person, target_id: str) -> Target:
         four_eyes = self.four_eyes  # one reading for the whole decision
         if not (by.admin or (four_eyes and by.confirms)):
-            raise RegistryError("CONNECTIONS-FORBIDDEN")
+            raise RegistryError("CONNECT-FORBIDDEN")
         target = await self._target(target_id)
         if target.state != "proposed":
-            raise RegistryError("CONNECTIONS-STATE")
+            raise RegistryError("CONNECT-STATE")
         if target.proposed_by == by.subject:
             if four_eyes:
-                raise RegistryError("CONNECTIONS-FOUR-EYES")
+                raise RegistryError("CONNECT-FOUR-EYES")
             flag(SELF_APPROVAL_FLAG)
         return await self._approve(by, target)
 
@@ -236,7 +236,7 @@ class Registry:
     async def withdraw_target(self, by: Person, target_id: str) -> Target:
         """Withdrawing needs one administrator: it only takes rights away."""
         if not by.admin:
-            raise RegistryError("CONNECTIONS-FORBIDDEN")
+            raise RegistryError("CONNECT-FORBIDDEN")
         target = replace(await self._target(target_id), state="withdrawn")
         await self.store.put_target(target)
         await self._log("target.withdrawn", by.subject, {"target": target.id})
@@ -277,16 +277,16 @@ class Registry:
     ) -> Account:
         target = await self._target(target_id)
         if target.state != "approved" or not set(target.groups) & by.groups:
-            raise RegistryError("CONNECTIONS-TARGET-NOT-APPROVED")
+            raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
         if team is not None and team not in by.groups:
-            raise RegistryError("CONNECTIONS-FORBIDDEN")
+            raise RegistryError("CONNECT-FORBIDDEN")
         label = " ".join(label.split())
         if not label or len(label) > LABEL_MAX or not username or len(username) > 254:  # noqa: PLR2004
-            raise RegistryError("CONNECTIONS-INVALID", "label or user name")
+            raise RegistryError("CONNECT-INVALID", "label or user name")
         if path and (len(path) > PATH_MAX or not PATH.fullmatch(path) or ".." in path.split("/")):
-            raise RegistryError("CONNECTIONS-INVALID", "path")
+            raise RegistryError("CONNECT-INVALID", "path")
         if not secret or not set(secret) <= set(SECRET_FIELDS):
-            raise RegistryError("CONNECTIONS-INVALID", "credential fields")
+            raise RegistryError("CONNECT-INVALID", "credential fields")
         chosen = self._services(services)
         owner = f"group:{team}" if team else f"person:{by.subject}"
         account = Account(
@@ -310,7 +310,7 @@ class Registry:
             return self.services
         chosen = tuple(sorted(set(services)))
         if not set(chosen) <= set(self.services):
-            raise RegistryError("CONNECTIONS-INVALID", "unknown service")
+            raise RegistryError("CONNECT-INVALID", "unknown service")
         return chosen
 
     def _owns(self, person: Person, account: Account) -> bool:
@@ -322,7 +322,7 @@ class Registry:
     async def _own_account(self, by: Person, account_id: str) -> Account:
         account = await self.store.account(account_id)
         if account is None or not self._owns(by, account):
-            raise RegistryError("CONNECTIONS-NOT-FOUND")
+            raise RegistryError("CONNECT-NOT-FOUND")
         return account
 
     @staticmethod
@@ -411,10 +411,10 @@ class Registry:
         the service; before that nothing tells whose account it is.
         """
         if account is None or service not in self.services or service not in account.services:
-            return "CONNECTIONS-NOT-ALLOWED"
+            return "CONNECT-NOT-ALLOWED"
         groups = await self.store.person_groups(person) or frozenset()
         if not self._owns(Person(person, groups), account):
-            return "CONNECTIONS-NOT-ALLOWED"
+            return "CONNECT-NOT-ALLOWED"
         if by_person or await self._mandated(service, account):
             return None
         return CONSENT_MISSING
@@ -458,7 +458,7 @@ class Registry:
 
     async def _brake(self, service: str, person: str, actor: str) -> None:
         if service in await self.store.holds():
-            raise RegistryError("CONNECTIONS-SERVICE-HELD")
+            raise RegistryError("CONNECT-SERVICE-HELD")
         if not self.persons_per_hour:
             return
         now = self.clock()
@@ -471,13 +471,13 @@ class Registry:
             await self.store.put_hold(service, reason)
             await self._log("service.held", actor, {"service": service, "reason": reason})
             log.warning("service %s held: %s", service, reason)
-            raise RegistryError("CONNECTIONS-SERVICE-HELD")
+            raise RegistryError("CONNECT-SERVICE-HELD")
 
     @_atomic
     async def release_service(self, by: Person, service: str) -> None:
         """An administrator lets a held service fetch credentials again."""
         if not by.admin:
-            raise RegistryError("CONNECTIONS-FORBIDDEN")
+            raise RegistryError("CONNECT-FORBIDDEN")
         await self.store.drop_hold(service)
         self._recent.pop(service, None)
         await self._log("service.released", by.subject, {"service": service})
@@ -515,7 +515,7 @@ class Registry:
         if by_person:
             actor = person
         elif actor is None or not belongs_to(actor, service):
-            raise RegistryError("CONNECTIONS-FORBIDDEN")
+            raise RegistryError("CONNECT-FORBIDDEN")
         await self._brake(service, person, actor)
         return await self._use(
             service, person, account_id, recipient, client_nonce, actor=actor, by_person=by_person
@@ -535,19 +535,19 @@ class Registry:
     ) -> Handed:
         """Credentials sealed for one call; a missing and a foreign account look alike."""
         if not client_nonce or len(client_nonce) > NONCE_MAX:
-            raise RegistryError("CONNECTIONS-INVALID", "client nonce")
+            raise RegistryError("CONNECT-INVALID", "client nonce")
         if await self._removed(person):
-            raise RegistryError("CONNECTIONS-FORBIDDEN")
+            raise RegistryError("CONNECT-FORBIDDEN")
         account = await self.store.account(account_id)
         refusal = await self._refusal(service, person, account, by_person=by_person)
         if account is None or refusal is not None:
-            raise RegistryError(refusal or "CONNECTIONS-NOT-ALLOWED")
+            raise RegistryError(refusal or "CONNECT-NOT-ALLOWED")
         target = await self._target(account.target_id)
         if target.state != "approved":
-            raise RegistryError("CONNECTIONS-TARGET-NOT-APPROVED")
+            raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
         envelope = await self.store.envelope(account.id)
         if envelope is None:
-            raise RegistryError("CONNECTIONS-NOT-ALLOWED")
+            raise RegistryError("CONNECT-NOT-ALLOWED")
         reference = new_reference()
         claims = claims_for(
             account=account.id,
@@ -566,7 +566,7 @@ class Registry:
         try:
             sealed = seal(claims, recipient, reference, service)
         except SealingError:
-            raise RegistryError("CONNECTIONS-INVALID", "recipient key") from None
+            raise RegistryError("CONNECT-INVALID", "recipient key") from None
         if by_person and self.mandate_days:
             # Working with the person renews the mandate for work without them.
             await self.store.renew_mandates([account.id], self._until() or 0.0)
@@ -638,9 +638,9 @@ class Registry:
     async def retire_master(self, kid: str) -> None:
         """Remove a master key file only when no stored credential still needs it."""
         if not isinstance(self.keys, MasterKeys):
-            raise RegistryError("CONNECTIONS-KEYS", "keys of this provider are retired there")
+            raise RegistryError("CONNECT-KEYS", "keys of this provider are retired there")
         if kid in await self.store.kids_in_use():
-            raise RegistryError("CONNECTIONS-KEYS", f"master key {kid} is still in use")
+            raise RegistryError("CONNECT-KEYS", f"master key {kid} is still in use")
         self.keys.retire(kid)
         await self._log("keys.retired", "registry", {"kid": kid})
 

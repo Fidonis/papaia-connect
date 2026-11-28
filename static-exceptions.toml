@@ -11,30 +11,30 @@ version = 1
 
 [[exception]]
 rule = "query-build"
-path = "src/papaia_connections/db.py"
+path = "src/papaia_connect/db.py"
 within = "grant_service"
 subject = "query"
 input = "operator-config"
 reason = "GRANT takes no bind parameter for a role name. The login comes from the service DSN of the installation, must exist in pg_roles and is quoted by the server with quote_ident() before it is used."
 expires = 2027-05-20
-approved_by = "connections maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"
+approved_by = "connect maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"
 
 [[exception]]
 rule = "query-build"
-path = "src/papaia_connections/db.py"
+path = "src/papaia_connect/db.py"
 within = "migrate"
 subject = "query"
 input = "fixed"
 reason = "SET LOCAL takes no bind parameter; the lock timeout is the module constant SESSION of this file."
 expires = 2027-05-20
-approved_by = "connections maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"
+approved_by = "connect maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"
 
 [[exception]]
 rule = "code-exec"
-path = "src/papaia_connections/main.py"
+path = "src/papaia_connect/main.py"
 within = "main"
 subject = "os.execve"
 input = "operator-config"
-reason = "Restarts the same interpreter with the same module and arguments so that OpenSSL reads the strict configuration of the profile kritis; no shell and no other program. The path of that configuration (OPENSSL_CONF of the new process) is a file of the image by default and can be changed by the operator through CONNECTIONS_OPENSSL_KRITIS_CONF; it must name an existing file."
+reason = "Restarts the same interpreter with the same module and arguments so that OpenSSL reads the strict configuration of the profile kritis; no shell and no other program. The path of that configuration (OPENSSL_CONF of the new process) is a file of the image by default and can be changed by the operator through CONNECT_OPENSSL_KRITIS_CONF; it must name an existing file."
 expires = 2027-05-20
-approved_by = "connections maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"
+approved_by = "connect maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"

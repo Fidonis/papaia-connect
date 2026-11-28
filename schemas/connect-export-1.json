@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Exit export of the connection registry (papaia.connections-export/1)",
+  "title": "Exit export of the connection registry (papaia.connect-export/1)",
   "description": "Targets, accounts and mandates of one installation. Credentials are never part of it.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "exported_at", "targets", "accounts", "mandates"],
   "properties": {
-    "format": {"const": "papaia.connections-export/1"},
+    "format": {"const": "papaia.connect-export/1"},
     "exported_at": {"type": "string", "format": "date-time"},
     "targets": {
       "type": "array",

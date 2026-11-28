@@ -3,7 +3,7 @@
 Eine Person löscht ihre Zugänge selbst. Hat sie das Unternehmen verlassen,
 kann sie das nicht mehr. Dann entfernt der Betreiber sie mit dem Befehl
 `remove-person`. Danach kann kein Dienst ihre Zugangsdaten mehr nutzen, auch
-nicht mit einer Vollmacht ohne Ende (`CONNECTIONS_MANDATE_DAYS=0`).
+nicht mit einer Vollmacht ohne Ende (`CONNECT_MANDATE_DAYS=0`).
 
 ## Wann
 
@@ -47,15 +47,15 @@ Es bleiben:
 ## Ablauf
 
 Der Befehl braucht die Anmeldung des Schema-Eigentümers
-(`CONNECTIONS_MIGRATE_DB_URL`), wie `migrate`, und den Schlüssel der
+(`CONNECT_MIGRATE_DB_URL`), wie `migrate`, und den Schlüssel der
 Journalmarken. Er läuft deshalb im Container des Registers, dem die
 Eigentümer-Anmeldung nur für diesen Aufruf mitgegeben wird. Das Kennwort
 steht nicht auf der Kommandozeile, sondern kommt aus der Datei:
 
 ```sh
-CONNECTIONS_MIGRATE_DB_URL="postgresql://connections_owner:$(cat secrets/connections-owner-db-password)@connections-db:5432/connections" \
-  docker compose exec -e CONNECTIONS_MIGRATE_DB_URL connections \
-  python -m papaia_connections.main remove-person <subjekt>
+CONNECT_MIGRATE_DB_URL="postgresql://connect_owner:$(cat secrets/connect-owner-db-password)@connect-db:5432/connect" \
+  docker compose exec -e CONNECT_MIGRATE_DB_URL connect \
+  python -m papaia_connect.main remove-person <subjekt>
 ```
 
 `<subjekt>` ist das Subjekt (`sub`) der Person beim Anmeldedienst. Erlaubt
@@ -84,7 +84,7 @@ Leerzeichen; ein anderes Subjekt lehnt der Befehl mit Rückgabewert 2 ab.
    Personendaten Dritter). Ohne beide Angaben entfernt der Befehl nichts
    (Rückgabewert 2). Ausgabe:
    `removed: 3 accounts, 3 credentials, 6 mandates, 1 person entry; kept team accounts: 1`.
-3. **Prüfen.** `python -m papaia_connections.main verify-journal` meldet
+3. **Prüfen.** `python -m papaia_connect.main verify-journal` meldet
    `journal ok`.
 
 Der Befehl ist wiederholbar: Ein zweiter Lauf findet nichts, meldet
@@ -96,7 +96,7 @@ verfügbar); die Meldung nennt die Einstellung, nie eine Adresse mit Kennwort.
 ## Was die Entfernung bewirkt
 
 - Ein Dienst, der danach Zugangsdaten für diese Person abruft, erhält
-  `CONNECTIONS-FORBIDDEN`; das Register entschlüsselt dabei nichts. Das gilt
+  `CONNECT-FORBIDDEN`; das Register entschlüsselt dabei nichts. Das gilt
   für jeden Zugang, auch für Gruppenzugänge, die bleiben.
 - Die Ablehnung gilt, solange das Journal den Eintrag `person-removed` hält
   und die Person sich nicht wieder anmeldet. Wird sie beim Anmeldedienst
@@ -115,5 +115,5 @@ geschrieben: Lässt sich der Eintrag nicht schreiben, wird nichts entfernt.
   Die früheren Einträge `account.added` derselben Kennungen zeigen, welche
   Zugänge es waren. Zugangsdaten stehen nie im Journal.
 - **Audit:** eine Zeile `config_changed` des Schreibers
-  `papaia-connections/remove-person` mit der Zahl der entfernten Zugänge
+  `papaia-connect/remove-person` mit der Zahl der entfernten Zugänge
   und eigener Korrelationskennung.

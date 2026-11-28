@@ -22,7 +22,7 @@ from typing import Protocol
 
 import httpx
 
-from papaia_connections.model import JournalEntry, RegistryError, chained
+from papaia_connect.model import JournalEntry, RegistryError, chained
 
 KEY_FILE = "journal.hmac"
 KEY_BYTES = 32
@@ -43,12 +43,12 @@ class FileSigner:
         path = directory / KEY_FILE
         if not path.is_file():
             if not may_create:
-                raise RegistryError("CONNECTIONS-KEYS", "journal key missing")
+                raise RegistryError("CONNECT-KEYS", "journal key missing")
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as f:
                 f.write(os.urandom(KEY_BYTES))
         if path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-            raise RegistryError("CONNECTIONS-KEYS", "journal key readable by others")
+            raise RegistryError("CONNECT-KEYS", "journal key readable by others")
         return cls(path.read_bytes())
 
     async def mac(self, digest: str) -> str:
@@ -78,7 +78,7 @@ class OpenBaoSigner:
         except (httpx.HTTPError, ValueError):
             data = None
         if not isinstance(data, dict):
-            raise RegistryError("CONNECTIONS-KEYS", f"key service refused {path}")
+            raise RegistryError("CONNECT-KEYS", f"key service refused {path}")
         return data
 
     async def mac(self, digest: str) -> str:

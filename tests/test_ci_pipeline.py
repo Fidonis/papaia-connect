@@ -134,15 +134,15 @@ def test_the_vendored_kit_matches_kit_lock_and_uv_lock() -> None:
 
 
 # Release build record of the kit this repository binds: version, commit,
-# SOURCE_DATE_EPOCH and the SHA-256 of the wheel of that build. Another build
-# of the same version number differs in commit and checksum only.
+# SOURCE_DATE_EPOCH and the SHA-256 of the wheel of that build: the release
+# v0.1.0 of the kit (its kit.lock).
 KIT_RELEASE = {
     "version": "0.1.0",
-    "commit": "849e344064472d94a5c934170f58162ef296c94c",
-    "source_date_epoch": 1795592298,
+    "commit": "b0d9d819b7eef89ad3efd3c9916d604c776663dc",
+    "source_date_epoch": 1795884962,
     "files": {
         "papaia_kit-0.1.0-py3-none-any.whl": (
-            "7ecccf90d47cce795a5b07712f9f4806839dcd0211aba71bf2f16eb6e7b1211e"
+            "e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2"
         ),
     },
 }
@@ -206,7 +206,7 @@ def test_the_image_carries_the_kit_version_label() -> None:
 
 def test_the_image_ships_license_and_notice_files() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    notices = "/usr/share/licenses/papaia-connections/"
+    notices = "/usr/share/licenses/papaia-connect/"
     for name in ("LICENSE", "THIRD_PARTY_LICENSES.md", "texts/"):
         assert re.search(rf"^COPY .*{re.escape(notices + name)}\s*$", dockerfile, re.M), name
     assert 'org.opencontainers.image.licenses="MIT"' in dockerfile
@@ -269,13 +269,13 @@ def test_no_fixed_s3_credentials_are_tracked() -> None:
 
 def test_the_live_tests_take_their_backends_from_the_environment() -> None:
     for name, variables in {
-        "test_db_live.py": ["CONNECTIONS_TEST_DB_URL"],
-        "test_worm_live.py": ["CONNECTIONS_TEST_DB_URL"],
-        "test_openbao_live.py": ["CONNECTIONS_TEST_BAO_URL", "CONNECTIONS_TEST_BAO_TOKEN"],
+        "test_db_live.py": ["CONNECT_TEST_DB_URL"],
+        "test_worm_live.py": ["CONNECT_TEST_DB_URL"],
+        "test_openbao_live.py": ["CONNECT_TEST_BAO_URL", "CONNECT_TEST_BAO_TOKEN"],
         "test_worm_s3_live.py": [
-            "CONNECTIONS_TEST_S3_URL",
-            "CONNECTIONS_TEST_S3_ACCESS_KEY",
-            "CONNECTIONS_TEST_S3_SECRET_KEY",
+            "CONNECT_TEST_S3_URL",
+            "CONNECT_TEST_S3_ACCESS_KEY",
+            "CONNECT_TEST_S3_SECRET_KEY",
         ],
     }.items():
         text = (ROOT / "tests" / name).read_text(encoding="utf-8")

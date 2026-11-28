@@ -32,11 +32,11 @@ verified (`auth.py`, `TokenVerifier`):
    service names the person in the request. The client must be a service
    account of the service's module in the kit's naming register; journal
    and audit name the service by it.
-3. **Delegated, "as the person"** (`azp` in `CONNECTIONS_DELEGATE_CLIENTS`,
+3. **Delegated, "as the person"** (`azp` in `CONNECT_DELEGATE_CLIENTS`,
    `gate=service`): the service's gate exchanges the person's standing grant
    for a token whose only audience is the registry. The person is the token's
    `sub`; a person named in the body must be empty or the same, otherwise the
-   call is refused (`CONNECTIONS-FORBIDDEN`). A token with any further
+   call is refused (`CONNECT-FORBIDDEN`). A token with any further
    audience is refused.
 
 Every use checks, for each kind alike: the account belongs to the person (or
@@ -45,22 +45,22 @@ service for the account, the target is approved, and the service is not held
 by the brake. The registry never trusts a group named by a service.
 
 **Without the person's token a service needs a mandate.** Choosing a service
-for an account creates one. It ends after `CONNECTIONS_MANDATE_DAYS` (0: no
+for an account creates one. It ends after `CONNECT_MANDATE_DAYS` (0: no
 end) unless the person is active: a call with the person's own token, or a
 use as the person, renews it. The person lists and ends mandates under
 `/api/v1/me/mandates`; ending keeps the service chosen, so the service can go
 on working with the person present. An ended mandate is recorded as ended
 (`mandates.ended_at`) and is never renewed by the person's activity; only
 removing the service and choosing it again gives a new mandate. A missing mandate is refused with
-`CONNECTIONS-CONSENT-MISSING`, which is only told apart from
-`CONNECTIONS-NOT-ALLOWED` once the person owns the account and chose the
+`CONNECT-CONSENT-MISSING`, which is only told apart from
+`CONNECT-NOT-ALLOWED` once the person owns the account and chose the
 service.
 
 **Services that never work without the person** are listed in
-`CONNECTIONS_PERSON_TOKEN_SERVICES`; for them a mandate does not count.
+`CONNECT_PERSON_TOKEN_SERVICES`; for them a mandate does not count.
 
 **Profile `kritis`:** a mandate ends within 30 days at most (default 30), and
-every service with a gate in `CONNECTIONS_DELEGATE_CLIENTS` is added to the
+every service with a gate in `CONNECT_DELEGATE_CLIENTS` is added to the
 services that never work without the person's token.
 
 Each hand-over is recorded in the journal (`account.used` with service,
@@ -76,7 +76,7 @@ as `azp`). The person sees it under `GET /api/v1/me/uses`.
   limit the number. Rejected; kept only as "service" kind behind a mandate.
 - **Always require the person's token.** Excludes every run without the
   person, which is the main use of Flow. Rejected as default; available per
-  service (`CONNECTIONS_PERSON_TOKEN_SERVICES`) and enforced under `kritis`
+  service (`CONNECT_PERSON_TOKEN_SERVICES`) and enforced under `kritis`
   for services with a gate.
 - **Forward the person's sign-in token to the registry.** Its audience is
   the service; accepting it would let any service replay it against the
@@ -86,10 +86,10 @@ as `azp`). The person sees it under `GET /api/v1/me/uses`.
 ## Consequences
 
 - Each service that wants to work as the person needs a gate client in the
-  identity provider with token exchange to the audience `papaia-connections`,
-  and an entry in `CONNECTIONS_DELEGATE_CLIENTS`.
+  identity provider with token exchange to the audience `papaia-connect`,
+  and an entry in `CONNECT_DELEGATE_CLIENTS`.
 - A person who never comes back loses unattended use after the mandate
-  period; the service gets `CONNECTIONS-CONSENT-MISSING` and can tell the
+  period; the service gets `CONNECT-CONSENT-MISSING` and can tell the
   person why.
 - Covered by `tests/test_auth.py` (three caller kinds, refusal of other
   tokens), `tests/test_registry.py` (mandates, renewal, ending, person token

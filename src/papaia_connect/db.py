@@ -21,9 +21,9 @@ import asyncpg
 from papaia_kit.audit.transport import AsyncIngestTransport
 from papaia_kit.audit.writer import AsyncAuditWriter
 
-from papaia_connections.crypto import Envelope
-from papaia_connections.journal import Signer
-from papaia_connections.model import (
+from papaia_connect.crypto import Envelope
+from papaia_connect.journal import Signer
+from papaia_connect.model import (
     GENESIS,
     Account,
     JournalEntry,
@@ -31,9 +31,9 @@ from papaia_connections.model import (
     Target,
     chained,
 )
-from papaia_connections.store import now
+from papaia_connect.store import now
 
-MIGRATIONS = "papaia_connections.migrations"
+MIGRATIONS = "papaia_connect.migrations"
 # Keys of the advisory locks (arbitrary, fixed constants of this service).
 MIGRATE_LOCK = 0x7061_7061_6961_0001
 JOURNAL_LOCK = 0x7061_7061_6961_0002
@@ -51,7 +51,7 @@ class MigrationError(RuntimeError):
 
 
 async def grant_service(owner_dsn: str, login: str) -> None:
-    """Make the service's login a member of connections_app, as the owner.
+    """Make the service's login a member of connect_app, as the owner.
 
     The service gets data rights only (journal: read and append) and the one
     function that sets the four-eyes setting. A login that is the owner, a
@@ -69,7 +69,7 @@ async def grant_service(owner_dsn: str, login: str) -> None:
         if role["is_owner"] or role["rolsuper"] or role["rolcreaterole"]:
             raise MigrationError("the service's database login has more than data rights")
         ident = await con.fetchval("SELECT quote_ident($1)", login)
-        await con.execute(f"GRANT connections_app TO {ident}")
+        await con.execute(f"GRANT connect_app TO {ident}")
     finally:
         await con.close()
 
@@ -303,7 +303,7 @@ class DbStore:
         cannot write the table itself.
         """
         if not isinstance(on, bool):
-            raise RegistryError("CONNECTIONS-INVALID", "four eyes: on or off")
+            raise RegistryError("CONNECT-INVALID", "four eyes: on or off")
         return bool(await self.pool.fetchval("SELECT public.set_four_eyes($1)", on))
 
     async def kids_in_use(self) -> set[str]:
@@ -351,7 +351,7 @@ class DbStore:
         except asyncpg.RaiseError as exc:
             # The trigger of migration 0007: the proposer approved with four eyes on.
             if str(exc).startswith("four eyes:"):
-                raise RegistryError("CONNECTIONS-FOUR-EYES") from None
+                raise RegistryError("CONNECT-FOUR-EYES") from None
             raise
 
     async def _put_target(self, t: Target) -> None:
@@ -573,7 +573,7 @@ class DbStore:
         self, target: str, old_seq: int, seq: int, digest: str, name: str
     ) -> None:
         if seq <= old_seq:
-            raise RegistryError("CONNECTIONS-JOURNAL", "the export position only moves forward")
+            raise RegistryError("CONNECT-JOURNAL", "the export position only moves forward")
         # Conditional on the old position, so two exporters cannot both move it.
         if old_seq == 0:
             moved = await self._db().fetchval(
@@ -595,7 +595,7 @@ class DbStore:
                 name,
             )
         if moved is None:
-            raise RegistryError("CONNECTIONS-JOURNAL", "the export position moved meanwhile")
+            raise RegistryError("CONNECT-JOURNAL", "the export position moved meanwhile")
 
 
 def _entry(r: Any) -> JournalEntry:

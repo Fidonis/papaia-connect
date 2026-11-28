@@ -15,10 +15,10 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from jsonschema import Draft202012Validator
 
-from papaia_connections.crypto import MasterKeys, _aad, open_values
-from papaia_connections.main import export_exit, rotate_keys
-from papaia_connections.model import RegistryError
-from papaia_connections.sealing import open_sealed, recipient_key
+from papaia_connect.crypto import MasterKeys, _aad, open_values
+from papaia_connect.main import export_exit, rotate_keys
+from papaia_connect.model import RegistryError
+from papaia_connect.sealing import open_sealed, recipient_key
 
 MARK = "mark-PLT65-7f3a9c41d2"
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,7 +80,7 @@ def test_an_unknown_field_is_refused(tmp_path: Path) -> None:
     target = c.target()
     body = {"target": target, "label": "P", "username": "a", "secret": {"password": "p"}}
     r = c.call("POST", "/api/v1/me/accounts", "anna", json={**body, "reveal": True})
-    assert r.status_code == 422 and r.json()["code"] == "CONNECTIONS-INVALID"
+    assert r.status_code == 422 and r.json()["code"] == "CONNECT-INVALID"
     r = c.call("POST", "/api/v1/use/accounts", "flow", json={"person": "anna", "values": 1})
     assert r.status_code == 422
     assert c.call("POST", "/api/v1/me/accounts", "anna", json=body).status_code == 201
@@ -137,7 +137,7 @@ def test_a_key_change_reencrypts_and_the_old_key_opens_nothing(tmp_path: Path) -
     assert kinds.count("keys.rotated") == 1 and kinds.count("keys.retired") == 1
     [row] = [r for r in c.rows() if r["event"] == "config_changed"]
     assert row["result"] == "allowed" and row["detail"] == {"count": 1}
-    assert row["writer"] == "papaia-connections/rotate-keys"
+    assert row["writer"] == "papaia-connect/rotate-keys"
 
 
 def test_the_command_rotate_keys_reports_counts_and_key_ids_only(
@@ -158,10 +158,10 @@ def test_the_exit_export_follows_its_schema_and_holds_no_credential(tmp_path: Pa
     target = c.target()
     account = c.account(target, MARK)
     exported = asyncio.run(export_exit(c.store))
-    schema = json.loads((ROOT / "schemas" / "connections-export-1.json").read_text("utf-8"))
+    schema = json.loads((ROOT / "schemas" / "connect-export-1.json").read_text("utf-8"))
     Draft202012Validator.check_schema(schema)
     assert list(Draft202012Validator(schema).iter_errors(exported)) == []
-    assert exported["format"] == "papaia.connections-export/1"
+    assert exported["format"] == "papaia.connect-export/1"
     assert [a["id"] for a in exported["accounts"]] == [account]
     assert [t["id"] for t in exported["targets"]] == [target]
     text = json.dumps(exported)

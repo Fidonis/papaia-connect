@@ -12,14 +12,14 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from papaia_connections.crypto import (
+from papaia_connect.crypto import (
     MasterKeys,
     OpenBaoTransit,
     open_values,
     rewrap,
     seal_values,
 )
-from papaia_connections.model import RegistryError
+from papaia_connect.model import RegistryError
 
 VALUES = {"password": "pw-1", "username": "anna"}
 
@@ -54,7 +54,7 @@ def test_a_key_file_readable_by_others_is_refused(tmp_path: Path) -> None:
     (tmp_path / "k1.kek").chmod(0o644)
     with pytest.raises(RegistryError) as exc:
         run(seal_values(keys, "a1", "t1", VALUES))
-    assert exc.value.code == "CONNECTIONS-KEYS"
+    assert exc.value.code == "CONNECT-KEYS"
 
 
 def test_the_first_start_creates_a_key_once_and_only_when_allowed(tmp_path: Path) -> None:
@@ -67,7 +67,7 @@ def test_the_first_start_creates_a_key_once_and_only_when_allowed(tmp_path: Path
     empty.mkdir()
     with pytest.raises(RegistryError) as exc:
         MasterKeys.open_or_create(empty, may_create=False)
-    assert exc.value.code == "CONNECTIONS-KEYS"
+    assert exc.value.code == "CONNECT-KEYS"
 
 
 class Bao:
@@ -129,7 +129,7 @@ def test_an_unreachable_openbao_fails_closed() -> None:
         keys = OpenBaoTransit(http, token="bao-token", key="registry")
         with pytest.raises(RegistryError) as exc:
             await seal_values(keys, "a1", "t1", VALUES)
-        assert exc.value.code == "CONNECTIONS-KEYS"
+        assert exc.value.code == "CONNECT-KEYS"
         await http.aclose()
 
     run(go())

@@ -17,19 +17,19 @@ CREATE TRIGGER journal_no_change BEFORE UPDATE OR DELETE ON journal
 CREATE TRIGGER journal_no_truncate BEFORE TRUNCATE ON journal
     FOR EACH STATEMENT EXECUTE FUNCTION journal_append_only();
 
--- The service runs as a member of connections_app: data rights only, the
+-- The service runs as a member of connect_app: data rights only, the
 -- journal for reading and appending. Migrations run as the owner
--- (CONNECTIONS_MIGRATE_DB_URL), so the running service cannot drop the
+-- (CONNECT_MIGRATE_DB_URL), so the running service cannot drop the
 -- triggers above.
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'connections_app') THEN
-        CREATE ROLE connections_app NOLOGIN;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'connect_app') THEN
+        CREATE ROLE connect_app NOLOGIN;
     END IF;
 END
 $$;
-GRANT USAGE ON SCHEMA public TO connections_app;
+GRANT USAGE ON SCHEMA public TO connect_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON targets, accounts, credentials, persons
-    TO connections_app;
-GRANT SELECT, INSERT ON journal TO connections_app;
-GRANT SELECT ON schema_migrations TO connections_app;
+    TO connect_app;
+GRANT SELECT, INSERT ON journal TO connect_app;
+GRANT SELECT ON schema_migrations TO connect_app;

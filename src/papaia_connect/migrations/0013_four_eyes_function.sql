@@ -1,6 +1,6 @@
 -- The service follows the platform's four-eyes setting without the owner's
 -- login: one function, owned by the owner of the schema, sets
--- settings.four_eyes and nothing else. connections_app may call it and still
+-- settings.four_eyes and nothing else. connect_app may call it and still
 -- cannot write the table itself, nor change a trigger. A fixed search_path
 -- and qualified names keep a caller's objects out of it.
 CREATE FUNCTION set_four_eyes(wanted boolean) RETURNS boolean
@@ -23,4 +23,4 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION set_four_eyes(boolean) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION set_four_eyes(boolean) TO connections_app;
+GRANT EXECUTE ON FUNCTION set_four_eyes(boolean) TO connect_app;

@@ -33,7 +33,7 @@ based on merged pull requests; this file mirrors the published releases.
 - **Traceability.** [docs/traceability.md](docs/traceability.md) lists the
   platform requirements the registry answers for with the test that proves
   each, and cites the passing joint test of the release candidates of the
-  platform core, papaia Me and papaia Connections (run id, date, result, the
+  platform core, papaia Me and papaia Connect (run id, date, result, the
   sha256 of its report and the candidate commits). `make check-traceability`,
   part of `make lint`, fails on a requirement without a test or an incomplete
   citation.
@@ -44,15 +44,28 @@ based on merged pull requests; this file mirrors the published releases.
   transaction. It runs with the owner's login, is a dry run unless
   `--confirm --operator NAME --reason TEXT` is given, prints counts and ids
   only and is idempotent. Team accounts another known person shares stay.
-  Services are refused (`CONNECTIONS-FORBIDDEN`) for a removed person. The
+  Services are refused (`CONNECT-FORBIDDEN`) for a removed person. The
   German operator page `docs/betrieb/ausgeschiedene-personen.md` describes
   the procedure. Migration 0014 indexes the `person-removed` entries.
 
 ### Changed
 
+- **Name: papaia Connect.** The module is named `papaia-connect`, as in the
+  naming register of papaia-kit 0.1.0: repository `Fidonis/papaia-connect`,
+  image `ghcr.io/fidonis/papaia-connect`, Python package `papaia_connect`,
+  audience `papaia-connect` (scope `aud-papaia-connect`), realm role
+  `connect-admin`, error codes `CONNECT-*`, variables `CONNECT_*`, catalog
+  entry and core profile `connect` with the services `connect`,
+  `connect-migrate` and `connect-db`, the volume `connect-keys`, the database
+  `connect` with the roles `connect_owner` and `connect_service`, the export
+  format `papaia.connect-export/1` and the audit source `papaia-connect`. The
+  sealing context, the AAD of the data key and the default key labels carry
+  the new name too, so sealed hand-overs and key material of a test
+  installation of an earlier build do not open; there is no installation with
+  data of an earlier build to carry over.
 - **Storage statement.** The journal is kept 180 days by default, with the
   reason in the catalog entry; the write-once copy follows
-  (`CONNECTIONS_WORM_RETENTION_DAYS` default 180 instead of 3650; a longer
+  (`CONNECT_WORM_RETENTION_DAYS` default 180 instead of 3650; a longer
   term stays the operator's decision and must be set before the first
   export). The categories `persons` and `mandates` are declared, and every
   category names the operator as controller with the balancing of interests,
@@ -61,7 +74,7 @@ based on merged pull requests; this file mirrors the published releases.
   entries leave the database after the term.
 - **Static exception.** The restart with the strict OpenSSL configuration of
   the profile `kritis` is declared as `operator-config`, since the path can be
-  changed through `CONNECTIONS_OPENSSL_KRITIS_CONF`.
+  changed through `CONNECT_OPENSSL_KRITIS_CONF`.
 - **CI image artifact.** The CI artifact `image` (the built image archives,
   their metadata and SBOMs) is kept for one day instead of seven. It is only
   handed to the `vulnerabilities` job of the same run; kept longer, it filled
@@ -107,7 +120,7 @@ First release of the connection registry of the papaia platform.
 - **Error answers** in the error envelope of the platform (`error.v1`), in
   German or English.
 - **Operations.** Two database logins (the schema owner only in the init
-  container `connections-migrate`), TLS 1.3 with client certificates, key
+  container `connect-migrate`), TLS 1.3 with client certificates, key
   change in one step (`rotate-keys`), key ceremony for the token
   (`init-pkcs11-keys`), exit export without credentials (`export-exit`),
   metrics under `/metrics`.
@@ -116,12 +129,12 @@ First release of the connection registry of the papaia platform.
 
 ### Dependencies
 
-- **papaia-kit 0.1.0, final build.** The registry is built and checked with
-  the release build of kit 0.1.0 from commit `849e344` (`kit.lock` names the
-  commit, `SOURCE_DATE_EPOCH` and the SHA-256 of the wheel). This build adds
-  an optional start boundary to the commit check (`make check-commits`); the
-  repository has no `commit-boundary.toml`, so the check reads the same
-  commits as before.
+- **papaia-kit 0.1.0.** The registry is built and checked with the wheel of
+  the kit release v0.1.0 (commit `b0d9d81`; `kit.lock` names the commit,
+  `SOURCE_DATE_EPOCH` and the SHA-256 of the wheel, as in the `kit.lock` of
+  that release). The commit check (`make check-commits`) has an optional start
+  boundary; the repository has no `commit-boundary.toml`, so the check reads
+  every commit of the range.
 
 ### Known limitations
 
@@ -130,5 +143,5 @@ First release of the connection registry of the papaia platform.
   `POST /api/v1/services/<name>/release`); there are no pages for them yet.
 - There is no earlier version, so no upgrade path has been exercised yet.
 
-[Unreleased]: https://github.com/Fidonis/papaia-connections/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/Fidonis/papaia-connections/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Fidonis/papaia-connect/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Fidonis/papaia-connect/releases/tag/v0.1.0

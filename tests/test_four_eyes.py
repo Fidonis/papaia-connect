@@ -14,18 +14,18 @@ from catalogs import four_eyes, write_catalog
 from memory_store import MemoryStore, ephemeral_signer
 from papaia_kit.audit import validate_event
 
-from papaia_connections.api import Caller, create_app
-from papaia_connections.approvals import FOLLOW_EVERY_S, FourEyes, SettingsFollower
-from papaia_connections.crypto import MasterKeys
-from papaia_connections.model import Person, RegistryError
-from papaia_connections.registry import Registry
+from papaia_connect.api import Caller, create_app
+from papaia_connect.approvals import FOLLOW_EVERY_S, FourEyes, SettingsFollower
+from papaia_connect.crypto import MasterKeys
+from papaia_connect.model import Person, RegistryError
+from papaia_connect.registry import Registry
 
 ROOT = Path(__file__).resolve().parents[1]
 CALLERS = {
-    "t-dora": Caller.person("dora", {"staff"}, {"connections-admin"}, client="connections-web"),
-    "t-erik": Caller.person("erik", {"staff"}, {"connections-admin"}, client="connections-web"),
-    "t-gerd": Caller.person("gerd", {"staff"}, {"papaia-confirm"}, client="connections-web"),
-    "t-anna": Caller.person("anna", {"staff"}, client="connections-web"),
+    "t-dora": Caller.person("dora", {"staff"}, {"connect-admin"}, client="connect-web"),
+    "t-erik": Caller.person("erik", {"staff"}, {"connect-admin"}, client="connect-web"),
+    "t-gerd": Caller.person("gerd", {"staff"}, {"papaia-confirm"}, client="connect-web"),
+    "t-anna": Caller.person("anna", {"staff"}, client="connect-web"),
 }
 IMAP = {
     "protocol": "imap",
@@ -34,7 +34,7 @@ IMAP = {
     "max_class": "personal",
     "groups": ["staff"],
 }
-DORA = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
+DORA = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
 
 
 class Client:
@@ -100,9 +100,9 @@ def test_catalog_off_a_second_person_approves_without_the_flag(tmp_path: Path) -
     assert target.state == "proposed"
     # the operator switches four eyes off while the target waits
     write_catalog(tmp_path / "platform" / "services.json", "off")
-    erik = Person("erik", frozenset({"staff"}), frozenset({"connections-admin"}))
+    erik = Person("erik", frozenset({"staff"}), frozenset({"connect-admin"}))
     reg.approvals = FourEyes.from_env(
-        {"CONNECTIONS_PLATFORM_CATALOG": str(tmp_path / "platform" / "services.json")}
+        {"CONNECT_PLATFORM_CATALOG": str(tmp_path / "platform" / "services.json")}
     )
     assert asyncio.run(reg.approve_target(erik, target.id)).approved_by == "erik"
 
@@ -116,11 +116,11 @@ def test_catalog_on_the_proposer_is_refused_and_a_second_person_approves(tmp_pat
     assert r.status_code == 201 and r.json()["state"] == "proposed"
     t = r.json()["id"]
     r = c.call("POST", f"/api/v1/targets/{t}/approve", "dora")
-    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-FOUR-EYES"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECT-FOUR-EYES"
     r = c.call("POST", f"/api/v1/targets/{t}/approve", "erik")
     assert r.status_code == 200 and r.json()["approved_by"] == "erik"
     refused, approved = c.rows("approve_target")
-    assert (refused["result"], refused["error_code"]) == ("denied", "CONNECTIONS-FOUR-EYES")
+    assert (refused["result"], refused["error_code"]) == ("denied", "CONNECT-FOUR-EYES")
     assert "detail" not in refused and "detail" not in approved
     assert "detail" not in c.rows("propose_target")[0]
 
@@ -144,11 +144,11 @@ def test_catalog_off_the_confirmation_role_alone_is_no_approval_right(tmp_path: 
     t = c.call("POST", "/api/v1/targets", "dora", json=IMAP).json()["id"]
     write_catalog(tmp_path / "platform" / "services.json", "off")
     c.registry.approvals = FourEyes.from_env(
-        {"CONNECTIONS_PLATFORM_CATALOG": str(tmp_path / "platform" / "services.json")}
+        {"CONNECT_PLATFORM_CATALOG": str(tmp_path / "platform" / "services.json")}
     )
     assert c.call("GET", "/api/v1/targets", "gerd").json()["targets"] == []
     r = c.call("POST", f"/api/v1/targets/{t}/approve", "gerd")
-    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-FORBIDDEN"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECT-FORBIDDEN"
 
 
 def test_a_refused_row_never_carries_the_flag(tmp_path: Path) -> None:
@@ -157,7 +157,7 @@ def test_a_refused_row_never_carries_the_flag(tmp_path: Path) -> None:
     class Refusing(MemoryStore):
         async def put_target(self, target: Any) -> None:
             if target.state == "approved":
-                raise RegistryError("CONNECTIONS-FOUR-EYES")
+                raise RegistryError("CONNECT-FOUR-EYES")
             await super().put_target(target)
 
     c = Client(tmp_path, four_eyes(tmp_path, "off"))
@@ -176,7 +176,7 @@ def test_kritis_refuses_the_proposer_with_the_catalog_off(tmp_path: Path) -> Non
     t = c.call("POST", "/api/v1/targets", "dora", json={**IMAP, "tls": True}).json()
     assert t["state"] == "proposed"
     r = c.call("POST", f"/api/v1/targets/{t['id']}/approve", "dora")
-    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-FOUR-EYES"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECT-FOUR-EYES"
     # also when the rule object was built for another profile: the registry's profile counts
     reg = Registry(
         MemoryStore(),
@@ -190,18 +190,18 @@ def test_kritis_refuses_the_proposer_with_the_catalog_off(tmp_path: Path) -> Non
 
 
 def test_a_missing_or_invalid_catalog_means_four_eyes_on(tmp_path: Path) -> None:
-    missing = {"CONNECTIONS_PLATFORM_CATALOG": str(tmp_path / "none" / "services.json")}
+    missing = {"CONNECT_PLATFORM_CATALOG": str(tmp_path / "none" / "services.json")}
     assert FourEyes.from_env(missing).required()
-    assert FourEyes.from_env({**missing, "CONNECTIONS_PROFILE": "kritis"}).required()
+    assert FourEyes.from_env({**missing, "CONNECT_PROFILE": "kritis"}).required()
     broken = tmp_path / "broken.json"
     broken.write_text(json.dumps({"format": "papaia.platform-services/1"}))
-    assert FourEyes.from_env({"CONNECTIONS_PLATFORM_CATALOG": str(broken)}).required()
+    assert FourEyes.from_env({"CONNECT_PLATFORM_CATALOG": str(broken)}).required()
     # an `off` with the old field next to it is no valid catalog either
     path = write_catalog(tmp_path / "old" / "services.json", "off")
     data = json.loads(path.read_text())
     data["approvals"]["single_admin_exception"] = True
     path.write_text(json.dumps(data))
-    assert FourEyes.from_env({"CONNECTIONS_PLATFORM_CATALOG": str(path)}).required()
+    assert FourEyes.from_env({"CONNECT_PLATFORM_CATALOG": str(path)}).required()
     # and a registry built without a rule needs four eyes
     reg = Registry(
         MemoryStore(),
@@ -219,16 +219,16 @@ def test_an_unknown_profile_is_refused(tmp_path: Path) -> None:
 
 def test_the_catalog_path_comes_from_the_environment(tmp_path: Path) -> None:
     path = write_catalog(tmp_path / "p" / "services.json", "off")
-    assert not FourEyes.from_env({"CONNECTIONS_PLATFORM_CATALOG": str(path)}).required()
+    assert not FourEyes.from_env({"CONNECT_PLATFORM_CATALOG": str(path)}).required()
     assert FourEyes.from_env({}).path == Path("/etc/papaia/platform/services.json")
 
 
 def test_no_setting_of_its_own() -> None:
     """A3: the only setting is `approvals.four_eyes` in the platform catalog."""
     for name in (".env.example", "README.md"):
-        assert "CONNECTIONS_FOUR_EYES" not in (ROOT / name).read_text()
-    for source in (ROOT / "src" / "papaia_connections").rglob("*.py"):
-        assert "CONNECTIONS_FOUR_EYES" not in source.read_text(), source
+        assert "CONNECT_FOUR_EYES" not in (ROOT / name).read_text()
+    for source in (ROOT / "src" / "papaia_connect").rglob("*.py"):
+        assert "CONNECT_FOUR_EYES" not in source.read_text(), source
 
 
 # --- the database setting follows the catalog --------------------------------
@@ -268,7 +268,7 @@ def test_a_change_from_off_to_on_reaches_the_database_within_60_s(tmp_path: Path
         assert now[0] - changed_at <= 60, "not within 60 s"  # noqa: PLR2004
     [row] = store.audit_rows
     validate_event(row, stage="submission")
-    assert (row["event"], row["writer"]) == ("config_changed", "papaia-connections/settings")
+    assert (row["event"], row["writer"]) == ("config_changed", "papaia-connect/settings")
     # unchanged afterwards: nothing written again
     writes = db.writes
     now[0] += 60
@@ -297,7 +297,7 @@ def test_a_failed_write_is_tried_again(tmp_path: Path, caplog: pytest.LogCapture
         stop.set()
         await task
 
-    with caplog.at_level(logging.WARNING, logger="papaia_connections.approvals"):
+    with caplog.at_level(logging.WARNING, logger="papaia_connect.approvals"):
         asyncio.run(run())
     assert db.value is True
     assert any("four eyes" in r.getMessage() for r in caplog.records)

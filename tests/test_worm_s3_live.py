@@ -13,16 +13,16 @@ import httpx
 import pytest
 from memory_store import MemoryStore, ephemeral_signer
 
-from papaia_connections.journal import FileSigner
-from papaia_connections.model import RegistryError
-from papaia_connections.worm import S3Target, decode, export_journal, sign_v4, verify_export
+from papaia_connect.journal import FileSigner
+from papaia_connect.model import RegistryError
+from papaia_connect.worm import S3Target, decode, export_journal, sign_v4, verify_export
 
 pytestmark = pytest.mark.s3
 
 # Server and credentials of the run, made by `make test-s3`.
-ENDPOINT = os.environ.get("CONNECTIONS_TEST_S3_URL", "")
-ACCESS = os.environ.get("CONNECTIONS_TEST_S3_ACCESS_KEY", "")
-SECRET = os.environ.get("CONNECTIONS_TEST_S3_SECRET_KEY", "")
+ENDPOINT = os.environ.get("CONNECT_TEST_S3_URL", "")
+ACCESS = os.environ.get("CONNECT_TEST_S3_ACCESS_KEY", "")
+SECRET = os.environ.get("CONNECT_TEST_S3_SECRET_KEY", "")
 
 
 async def _bucket(http: httpx.AsyncClient, *, lock: bool) -> str:
@@ -102,7 +102,7 @@ def test_a_bucket_without_object_lock_is_refused() -> None:
 
 
 def test_the_scheduled_export_writes_to_a_locked_bucket(tmp_path: Path) -> None:
-    from papaia_connections.worm import export_loop  # noqa: PLC0415
+    from papaia_connect.worm import export_loop  # noqa: PLC0415
 
     async def run() -> None:
         async with httpx.AsyncClient() as http:

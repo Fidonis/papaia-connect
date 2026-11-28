@@ -5,7 +5,7 @@ CREATE TABLE service_holds (
     since   timestamptz NOT NULL DEFAULT now(),
     reason  text        NOT NULL
 );
-GRANT SELECT, INSERT, DELETE ON service_holds TO connections_app;
+GRANT SELECT, INSERT, DELETE ON service_holds TO connect_app;
 
 -- A person's view of the uses of their accounts.
 CREATE INDEX journal_uses_by_person ON journal ((facts->>'person'), seq)

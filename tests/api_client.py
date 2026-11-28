@@ -10,14 +10,14 @@ import httpx
 from catalogs import four_eyes
 from memory_store import MemoryStore, ephemeral_signer
 
-from papaia_connections.api import Caller, create_app
-from papaia_connections.crypto import MasterKeys
-from papaia_connections.registry import Registry
+from papaia_connect.api import Caller, create_app
+from papaia_connect.crypto import MasterKeys
+from papaia_connect.registry import Registry
 
 CALLERS = {
-    "t-dora": Caller.person("dora", {"staff"}, {"connections-admin"}, client="connections-web"),
-    "t-anna": Caller.person("anna", {"staff"}, client="connections-web"),
-    "t-ben": Caller.person("ben", {"staff"}, client="connections-web"),
+    "t-dora": Caller.person("dora", {"staff"}, {"connect-admin"}, client="connect-web"),
+    "t-anna": Caller.person("anna", {"staff"}, client="connect-web"),
+    "t-ben": Caller.person("ben", {"staff"}, client="connect-web"),
     # services by their registered service account; the assistant only through its gate
     "t-flow": Caller.service("flow", client="flow-control", subject="f3a1c0de"),
     "t-gate-anna": Caller.delegated("assist", "anna", client="assist-gate"),

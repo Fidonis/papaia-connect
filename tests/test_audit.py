@@ -15,11 +15,11 @@ from papaia_kit.audit import validate_event
 from papaia_kit.audit.outbox import outbox_ddl
 from papaia_kit.correlation import is_valid_correlation_id
 
-from papaia_connections.api import Caller, create_app
-from papaia_connections.audit import transport_from_env
-from papaia_connections.db import numbered
-from papaia_connections.model import RegistryError
-from papaia_connections.sealing import recipient_key
+from papaia_connect.api import Caller, create_app
+from papaia_connect.audit import transport_from_env
+from papaia_connect.db import numbered
+from papaia_connect.model import RegistryError
+from papaia_connect.sealing import recipient_key
 
 CID = "X-Papaia-Correlation-Id"
 
@@ -47,8 +47,8 @@ def test_every_use_leaves_one_row_with_the_correlation_id(tmp_path: Path) -> Non
         "format": "papaia.audit/1",
         "event": "operation",
         "role": "server",
-        "writer": "papaia-connections",
-        "catalog_id": "connections",
+        "writer": "papaia-connect",
+        "catalog_id": "connect",
         "effect": "read",
         "result": "allowed",
         "correlation_id": "run-42-step-3",
@@ -56,7 +56,7 @@ def test_every_use_leaves_one_row_with_the_correlation_id(tmp_path: Path) -> Non
         "identity_kind": "service",
         "service_account": "flow-control",
         "azp": "flow-control",
-        "aud": "papaia-connections",
+        "aud": "papaia-connect",
         "object_ref": {"type": "account", "id": account},
     }
     assert use(c, account, who="gate-anna").status_code == 200
@@ -85,7 +85,7 @@ def test_a_use_that_cannot_be_recorded_does_not_happen(tmp_path: Path) -> None:
     store.failing = True
     # The call fails as a whole: an internal error, no credential handed over.
     r = use(c, account)
-    assert r.status_code == 500 and r.json()["code"] == "CONNECTIONS-ERROR"
+    assert r.status_code == 500 and r.json()["code"] == "CONNECT-ERROR"
     assert "sealed" not in r.json()
     assert "account.used" not in [e.kind for e in store._journal]
 
@@ -95,7 +95,7 @@ def test_a_refused_call_leaves_a_denied_row(tmp_path: Path) -> None:
     account = c.account(c.target(), "pw-1")
     assert use(c, account, who="flow", person="ben").status_code == 403
     [row] = of(c, "use_account")
-    assert (row["result"], row["error_code"]) == ("denied", "CONNECTIONS-NOT-ALLOWED")
+    assert (row["result"], row["error_code"]) == ("denied", "CONNECT-NOT-ALLOWED")
     assert c.call("DELETE", f"/api/v1/me/accounts/{account}", "ben").status_code == 404
     [row] = of(c, "delete_account")
     assert (row["result"], row["sub"], row["effect"]) == ("denied", "ben", "delete")
@@ -157,14 +157,14 @@ def test_the_outbox_depth_is_a_metric(tmp_path: Path) -> None:
     c = Client(tmp_path)
     c.account(c.target(), "pw-1")
     text = c.call("GET", "/metrics", None).text
-    assert 'papaia_audit_outbox_depth{source="papaia-connections"} 2' in text
+    assert 'papaia_audit_outbox_depth{source="papaia-connect"} 2' in text
 
 
 def test_the_migration_creates_the_outbox_of_the_kit() -> None:
-    text = (resources.files("papaia_connections.migrations") / "0011_audit_outbox.sql").read_text()
+    text = (resources.files("papaia_connect.migrations") / "0011_audit_outbox.sql").read_text()
     for statement in outbox_ddl("postgres"):
         assert f"{statement};" in text
-    assert "ON audit_outbox TO connections_app" in text
+    assert "ON audit_outbox TO connect_app" in text
 
 
 def test_the_statements_of_the_kit_get_numbered_parameters() -> None:
@@ -179,17 +179,17 @@ def test_delivery_needs_the_whole_client_certificate_and_kritis_needs_delivery(
 ) -> None:
     assert transport_from_env({}) is None  # the rows wait in the outbox
     with pytest.raises(RegistryError) as exc:
-        transport_from_env({"CONNECTIONS_PROFILE": "kritis"})
-    assert exc.value.code == "CONNECTIONS-TLS"
+        transport_from_env({"CONNECT_PROFILE": "kritis"})
+    assert exc.value.code == "CONNECT-TLS"
     with pytest.raises(RegistryError):
-        transport_from_env({"CONNECTIONS_AUDIT_CERT": str(tmp_path / "c.crt")})
+        transport_from_env({"CONNECT_AUDIT_CERT": str(tmp_path / "c.crt")})
     files = {
-        "CONNECTIONS_AUDIT_CERT": str(tmp_path / "c.crt"),
-        "CONNECTIONS_AUDIT_KEY": str(tmp_path / "c.key"),
-        "CONNECTIONS_AUDIT_CA": str(tmp_path / "ca.crt"),
+        "CONNECT_AUDIT_CERT": str(tmp_path / "c.crt"),
+        "CONNECT_AUDIT_KEY": str(tmp_path / "c.key"),
+        "CONNECT_AUDIT_CA": str(tmp_path / "ca.crt"),
     }
     with pytest.raises(RegistryError) as exc:
         transport_from_env(files)  # the files do not exist
-    assert exc.value.code == "CONNECTIONS-TLS" and str(tmp_path) not in str(exc.value)
+    assert exc.value.code == "CONNECT-TLS" and str(tmp_path) not in str(exc.value)
     with pytest.raises(RegistryError):
-        transport_from_env({**files, "CONNECTIONS_AUDIT_URL": "http://papaia-audit:8443/v1/ingest"})
+        transport_from_env({**files, "CONNECT_AUDIT_URL": "http://papaia-audit:8443/v1/ingest"})

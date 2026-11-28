@@ -128,7 +128,7 @@ def test_the_own_image_is_named_by_its_digest_from_the_build_metadata(
     code, _ = run(capsys, "--metadata", metadata, "--no-fix", tmp_path / "n.txt", NO_FIX)
     assert code == 0
     first = (tmp_path / "n.txt").read_text(encoding="utf-8").splitlines()[0]
-    assert first.split("\t")[:2] == [f"ghcr.io/fidonis/papaia-connections@{digest}", "linux/amd64"]
+    assert first.split("\t")[:2] == [f"ghcr.io/fidonis/papaia-connect@{digest}", "linux/amd64"]
 
 
 @pytest.mark.parametrize(
@@ -396,8 +396,8 @@ def test_an_entry_that_covers_a_finding_without_a_fix_fails_the_run(
 @pytest.mark.parametrize(
     "image",
     [
-        "ghcr.io/fidonis/papaia-connections@sha256:" + "c" * 64,
-        "papaia-connections@sha256:" + "c" * 64,
+        "ghcr.io/fidonis/papaia-connect@sha256:" + "c" * 64,
+        "papaia-connect@sha256:" + "c" * 64,
     ],
 )
 def test_an_entry_for_the_own_image_is_refused(

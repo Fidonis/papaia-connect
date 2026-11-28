@@ -1,6 +1,6 @@
 # Trademark notice
 
-This document is the official trademark notice for the `papaia-connections`
+This document is the official trademark notice for the `papaia-connect`
 project. It is published alongside the MIT license (see [`LICENSE`](LICENSE))
 and complements it: the MIT license grants broad rights to the *source code*,
 the trademark notice restricts how the project's *name and identity* may be
@@ -15,7 +15,7 @@ The following are unregistered trademarks of **Fidonis GmbH**
   marks (logo).
 - **"papaia"** — the name of the platform and the corresponding word and
   figurative marks.
-- **"papaia Connections"** / **"papaia-connections"** — the name of this
+- **"papaia Connect"** / **"papaia-connect"** — the name of this
   project.
 
 Fidonis reserves all rights in these marks. Their use is governed by the
@@ -34,8 +34,8 @@ implied.
 You may, without seeking permission from Fidonis:
 
 - State factually that your software or service uses or integrates with
-  `papaia-connections`.
-- Refer to `papaia-connections` by name in articles, blog posts, books,
+  `papaia-connect`.
+- Refer to `papaia-connect` by name in articles, blog posts, books,
   conference talks, code comments and similar editorial contexts.
 - Distribute unmodified copies of the project together with the project name
   and this trademark notice.
@@ -47,17 +47,17 @@ You may, without seeking permission from Fidonis:
 
 You may not, without prior written permission from Fidonis:
 
-- Use the names "papaia", `papaia-connections`, "Fidonis", or any confusingly
+- Use the names "papaia", `papaia-connect`, "Fidonis", or any confusingly
   similar variant as the name of your own product, service, company or
   commercial offering.
 - Use the Fidonis or papaia logo or word marks in a way that suggests
   endorsement, sponsorship or affiliation that does not exist.
 - Use a modified version of the project's source code under the name
-  `papaia-connections` in a way that implies the modified version is the
+  `papaia-connect` in a way that implies the modified version is the
   official Fidonis release. Modified versions must either be clearly marked as
   such or distributed under a different name.
 - Register a domain name, package name or social media handle that includes
-  "Fidonis", "papaia" or `papaia-connections` in a way that suggests official
+  "Fidonis", "papaia" or `papaia-connect` in a way that suggests official
   affiliation.
 
 ## How to ask for permission

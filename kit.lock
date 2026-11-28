@@ -1,17 +1,18 @@
 # Version of papaia-kit this repository is built and checked with.
 #
-# The kit has no package index yet: its files are vendored under
-# vendor/papaia-kit/<version>/ and every file is listed here with its SHA-256.
+# The kit has no package index: its release files (GitHub release v<version>,
+# file kit.lock of that release) are vendored under vendor/papaia-kit/<version>/
+# and every file is listed here with its SHA-256.
 # The test suite compares the folder with this list; uv.lock
 # takes the kit from that folder only (pyproject.toml, [tool.uv.sources]).
 # The image carries the same version in the label org.opencontainers.image.papaia-kit.
 
 version = "0.1.0"
-# Release build of the kit the wheel comes from: commit and SOURCE_DATE_EPOCH.
-# Builds of the same version number differ in commit and checksum only.
-commit = "849e344064472d94a5c934170f58162ef296c94c"
-source_date_epoch = 1795592298
+# Release build of the kit the wheel comes from: commit and SOURCE_DATE_EPOCH
+# of the tag v0.1.0.
+commit = "b0d9d819b7eef89ad3efd3c9916d604c776663dc"
+source_date_epoch = 1795884962
 
 [[files]]
 name = "papaia_kit-0.1.0-py3-none-any.whl"
-sha256 = "7ecccf90d47cce795a5b07712f9f4806839dcd0211aba71bf2f16eb6e7b1211e"
+sha256 = "e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2"

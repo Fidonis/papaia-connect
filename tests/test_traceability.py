@@ -25,7 +25,7 @@ CITATION = {
     "Bill of materials sha256": f"`{BOM}`",
     "papaia": "`" + "1" * 40 + "` (1.10.0-rc.1)",
     "papaia-me": "`" + "2" * 40 + "`",
-    "papaia-connections": "`" + "3" * 40 + "`",
+    "papaia-connect": "`" + "3" * 40 + "`",
 }
 CASES = [
     ("install-start", "passed", "01a21aeb-1a9a-7c0c-b6cd-ae4e10eb5edb"),
@@ -104,7 +104,7 @@ def test_the_document_cites_the_passing_joint_run_of_the_release_candidates() ->
     )
     assert citation["papaia"].startswith("`2165772cde0c16d31363c891f26d06b273699584`")
     assert citation["papaia-me"] == "`47ebc9eb292f826a36da6b46d9c75baf8553dff2`"
-    assert citation["papaia-connections"] == "`120b4e7c9cd7b279ea1468840140b5b6efe1c414`"
+    assert citation["papaia-connect"] == "`120b4e7c9cd7b279ea1468840140b5b6efe1c414`"
     assert len(parsed.cases) == 27
     assert all(result == "passed" for result, _ in parsed.cases.values())
 
@@ -174,7 +174,7 @@ def test_a_row_with_an_empty_proof_fails(root: Path) -> None:
 
 @pytest.mark.parametrize(
     "field",
-    ["Run id", "Date", "Result", "Report sha256", "papaia", "papaia-me", "papaia-connections"],
+    ["Run id", "Date", "Result", "Report sha256", "papaia", "papaia-me", "papaia-connect"],
 )
 def test_a_citation_without_a_required_field_fails(root: Path, field: str) -> None:
     citation = {k: v for k, v in CITATION.items() if k != field}

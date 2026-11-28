@@ -1,4 +1,4 @@
-"""Check that every CONNECTIONS-* code in the server code is in the kit's error list.
+"""Check that every CONNECT-* code in the server code is in the kit's error list.
 
 The registry answers with the error envelope of the kit (`error.v1`); a code
 the kit does not list would get the generic class and text, so a client could
@@ -6,7 +6,7 @@ not tell what happened. Every string literal of the Python files under the
 given directories is searched; a code must stand whole in one literal, so a
 code put together at run time (for example in an f-string) is reported too.
 
-    uv run --locked python ci/error_codes.py src/papaia_connections
+    uv run --locked python ci/error_codes.py src/papaia_connect
 
 Exit code 0 when every code is listed, 1 with one line per unknown code and
 its places, 2 on a usage error.
@@ -23,8 +23,8 @@ from pathlib import Path
 from papaia_kit.errors import is_known_code
 
 # The prefix and whatever follows of the characters a code is made of: an
-# incomplete code ("CONNECTIONS-" in front of a placeholder) is reported.
-_CODE = re.compile(r"(?<![A-Z0-9-])CONNECTIONS-[A-Z0-9-]*")
+# incomplete code ("CONNECT-" in front of a placeholder) is reported.
+_CODE = re.compile(r"(?<![A-Z0-9-])CONNECT-[A-Z0-9-]*")
 
 
 def _literals(tree: ast.AST) -> Iterator[tuple[str, int]]:

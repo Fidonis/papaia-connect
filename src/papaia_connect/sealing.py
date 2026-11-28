@@ -29,7 +29,7 @@ from cryptography.hazmat.primitives import hpke
 from cryptography.hazmat.primitives.asymmetric import ec, mlkem
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-CONTEXT = b"papaia-connections/hand-over/v3"
+CONTEXT = b"papaia-connect/hand-over/v3"
 SUITE_NAME = "hpke-mlkem1024-p384-hkdf-sha384-aes-256-gcm"
 SUITE = hpke.Suite(hpke.KEM.MLKEM1024_P384, hpke.KDF.HKDF_SHA384, hpke.AEAD.AES_256_GCM)
 MLKEM_BYTES = 1568

@@ -25,4 +25,4 @@ CREATE TRIGGER journal_export_forward BEFORE UPDATE OR DELETE ON journal_exports
 CREATE TRIGGER journal_export_no_truncate BEFORE TRUNCATE ON journal_exports
     FOR EACH STATEMENT EXECUTE FUNCTION journal_export_forward();
 
-GRANT SELECT, INSERT, UPDATE ON journal_exports TO connections_app;
+GRANT SELECT, INSERT, UPDATE ON journal_exports TO connect_app;

@@ -16,15 +16,15 @@ import pytest
 from catalogs import four_eyes as rule
 from memory_store import MemoryStore, ephemeral_signer
 
-from papaia_connections.crypto import MasterKeys
-from papaia_connections.journal import verify_journal
-from papaia_connections.main import command, remove_person
-from papaia_connections.model import Person, RegistryError
-from papaia_connections.registry import Registry
-from papaia_connections.removal import plan_removal, remove
-from papaia_connections.sealing import recipient_key
+from papaia_connect.crypto import MasterKeys
+from papaia_connect.journal import verify_journal
+from papaia_connect.main import command, remove_person
+from papaia_connect.model import Person, RegistryError
+from papaia_connect.registry import Registry
+from papaia_connect.removal import plan_removal, remove
+from papaia_connect.sealing import recipient_key
 
-ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
+ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
 ANNA = Person("anna", frozenset({"staff", "team-sales", "team-legal"}))
 BEN = Person("ben", frozenset({"staff"}))
 CEM = Person("cem", frozenset({"staff", "team-sales"}))
@@ -135,13 +135,13 @@ def test_a_service_is_refused_the_credentials_of_a_removed_person(
     async def no_decryption(*_: Any, **__: Any) -> Any:
         raise AssertionError("nothing may be decrypted for a removed person")
 
-    monkeypatch.setattr("papaia_connections.registry.open_values", no_decryption)
+    monkeypatch.setattr("papaia_connect.registry.open_values", no_decryption)
     _, public = recipient_key()
     for account in (setup.anna_mail, setup.legal, setup.sales):
         for service, actor in (("assist", "svc-assist-notify"), ("flow", "flow-control")):
             with pytest.raises(RegistryError) as exc:
                 run(setup.reg.use(service, "anna", account, public, "n-1", actor=actor))
-            assert exc.value.code == "CONNECTIONS-FORBIDDEN"
+            assert exc.value.code == "CONNECT-FORBIDDEN"
     assert run(setup.reg.usable("assist", "anna")) == []
 
 
@@ -155,7 +155,7 @@ def test_a_person_who_signs_in_again_is_no_longer_refused(setup: Setup) -> None:
                 "assist", "anna", setup.anna_mail, public, "n-1", actor="svc-assist-notify"
             )
         )
-    assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"  # the account is gone for good
+    assert exc.value.code == "CONNECT-NOT-ALLOWED"  # the account is gone for good
 
 
 def test_the_journal_holds_one_entry_without_any_secret(setup: Setup) -> None:
@@ -173,7 +173,7 @@ def test_the_journal_holds_one_entry_without_any_secret(setup: Setup) -> None:
     assert SECRET not in text and "password" not in text
     assert run(verify_journal(journal, setup.signer)) == (True, len(journal))
     [row] = [r for r in setup.store.audit_rows if r.get("event") == "config_changed"]
-    assert row["writer"] == "papaia-connections/remove-person"
+    assert row["writer"] == "papaia-connect/remove-person"
     assert row["detail"] == {"count": 3}
     assert SECRET not in json.dumps(row)
 
@@ -181,7 +181,7 @@ def test_the_journal_holds_one_entry_without_any_secret(setup: Setup) -> None:
 def test_a_failed_journal_entry_removes_nothing(setup: Setup) -> None:
     class Broken:
         async def mac(self, digest: str) -> str:
-            raise RegistryError("CONNECTIONS-KEYS", "key service refused hmac")
+            raise RegistryError("CONNECT-KEYS", "key service refused hmac")
 
         async def check(self, digest: str, mac: str) -> bool:
             return False
@@ -269,20 +269,20 @@ def test_an_invalid_subject_is_refused(setup: Setup, subject: str) -> None:
     assert len(run(setup.store.accounts())) == 6
     with pytest.raises(RegistryError) as exc:
         run(remove(setup.store, setup.signer, subject, operator="dora", reason="left"))
-    assert exc.value.code == "CONNECTIONS-INVALID"
+    assert exc.value.code == "CONNECT-INVALID"
 
 
 def test_the_command_needs_the_owner_login(capsys: pytest.CaptureFixture[str]) -> None:
-    env = {"CONNECTIONS_DB_URL": "postgresql://connections_service@db/connections"}
+    env = {"CONNECT_DB_URL": "postgresql://connect_service@db/connect"}
     assert command(["remove-person", "anna"], env) == 1
     out = capsys.readouterr().out
-    assert "CONNECTIONS_MIGRATE_DB_URL" in out and "postgresql://" not in out
+    assert "CONNECT_MIGRATE_DB_URL" in out and "postgresql://" not in out
 
 
 def test_the_command_checks_its_arguments_before_it_connects(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    env = {"CONNECTIONS_MIGRATE_DB_URL": "postgresql://owner:never-used@127.0.0.1:1/x"}
+    env = {"CONNECT_MIGRATE_DB_URL": "postgresql://owner:never-used@127.0.0.1:1/x"}
     assert command(["remove-person", "anna smith"], env) == 2
     assert command(["remove-person", "anna", "--force"], env) == 2
     assert "never-used" not in capsys.readouterr().out

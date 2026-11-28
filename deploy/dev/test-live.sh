@@ -4,7 +4,7 @@
 # 127.0.0.1 and removes them afterwards; nothing is written to the checkout.
 # Arguments go to pytest (for example a single test file).
 #
-# TEST_PREFIX names the containers (default papaia-connections-test);
+# TEST_PREFIX names the containers (default papaia-connect-test);
 # TEST_PORT_DB and TEST_PORT_BAO fix the host ports, else free ones are taken.
 set -euo pipefail
 
@@ -16,7 +16,7 @@ random_hex() {
     od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'
 }
 
-run="${TEST_PREFIX:-papaia-connections-test}-live-$(random_hex 4)"
+run="${TEST_PREFIX:-papaia-connect-test}-live-$(random_hex 4)"
 db="${run}-db"
 bao="${run}-bao"
 # Passed by name (`-e NAME`), so the values never show on a command line.
@@ -27,7 +27,7 @@ export POSTGRES_PASSWORD BAO_DEV_ROOT_TOKEN_ID
 trap 'docker rm --force "${db}" "${bao}" >/dev/null 2>&1 || true' EXIT
 
 docker run --detach --rm --name "${db}" -p "127.0.0.1:${TEST_PORT_DB:-}:5432" \
-    -e POSTGRES_DB=connections -e POSTGRES_USER=connections -e POSTGRES_PASSWORD \
+    -e POSTGRES_DB=connect -e POSTGRES_USER=connect -e POSTGRES_PASSWORD \
     --tmpfs /var/lib/postgresql \
     --mount "type=bind,source=${here}/initdb,target=/docker-entrypoint-initdb.d,readonly" \
     "${postgres_image}" >/dev/null
@@ -45,8 +45,8 @@ bao_port="$(host_port "${bao}" 8200)"
 # check over TCP answers only once the real server is up.
 ready=""
 for _ in $(seq 90); do
-    if docker exec "${db}" pg_isready --quiet --host 127.0.0.1 --username connections \
-        --dbname connections_test \
+    if docker exec "${db}" pg_isready --quiet --host 127.0.0.1 --username connect \
+        --dbname connect_test \
         && curl --silent --fail --output /dev/null "http://127.0.0.1:${bao_port}/v1/sys/health"; then
         ready=yes
         break
@@ -55,8 +55,8 @@ for _ in $(seq 90); do
 done
 [[ -n "${ready}" ]] || { echo "test-live: database or OpenBao did not start" >&2; exit 1; }
 
-export CONNECTIONS_TEST_DB_URL="postgresql://connections:${POSTGRES_PASSWORD}@127.0.0.1:${db_port}/connections_test"
-export CONNECTIONS_TEST_BAO_URL="http://127.0.0.1:${bao_port}"
-export CONNECTIONS_TEST_BAO_TOKEN="${BAO_DEV_ROOT_TOKEN_ID}"
+export CONNECT_TEST_DB_URL="postgresql://connect:${POSTGRES_PASSWORD}@127.0.0.1:${db_port}/connect_test"
+export CONNECT_TEST_BAO_URL="http://127.0.0.1:${bao_port}"
+export CONNECT_TEST_BAO_TOKEN="${BAO_DEV_ROOT_TOKEN_ID}"
 unset POSTGRES_PASSWORD BAO_DEV_ROOT_TOKEN_ID
 uv run --locked pytest -q -m live "$@"

@@ -17,9 +17,9 @@ import pytest
 from api_client import CALLERS, Client
 from papaia_kit.audit import validate_event
 
-from papaia_connections.api import Caller, create_app
-from papaia_connections.client import ConnectionsClient, ConnectionsError, Credentials
-from papaia_connections.sealing import recipient_key
+from papaia_connect.api import Caller, create_app
+from papaia_connect.client import ConnectClient, ConnectError, Credentials
+from papaia_connect.sealing import recipient_key
 
 MARK = "mark-FLO33-5c1e8b07a4"
 CID = "X-Papaia-Correlation-Id"
@@ -67,14 +67,14 @@ class Recording(httpx.AsyncBaseTransport):
 
 def as_service(
     c: Client, service: str, token: str
-) -> tuple[ConnectionsClient, Recording, httpx.AsyncClient]:
+) -> tuple[ConnectClient, Recording, httpx.AsyncClient]:
     wire = Recording(c.app)
     http = httpx.AsyncClient(transport=wire, base_url="http://r")
 
     async def bearer() -> str:
         return token
 
-    return ConnectionsClient(http, bearer, service=service), wire, http
+    return ConnectClient(http, bearer, service=service), wire, http
 
 
 def run[T](make: Callable[[], Awaitable[T]]) -> T:
@@ -90,23 +90,23 @@ def test_the_account_of_another_person_is_refused(tmp_path: Path) -> None:
     # like an account that does not exist.
     for who, person in (("flow", "ben"), ("gate-ben", None)):
         r = use(c, account, who, person)
-        assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-NOT-ALLOWED", who
+        assert r.status_code == 403 and r.json()["code"] == "CONNECT-NOT-ALLOWED", who
     missing = use(c, "0" * 32, "flow", "ben")
     assert missing.status_code == 403
     # Same answer apart from the correlation id of each request.
     alike = [{k: v for k, v in x.json().items() if k != "correlation_id"} for x in (r, missing)]
-    assert alike[0] == alike[1] and alike[0]["code"] == "CONNECTIONS-NOT-ALLOWED"
+    assert alike[0] == alike[1] and alike[0]["code"] == "CONNECT-NOT-ALLOWED"
     # Anna's token does not open the way for a person named in the request.
     r = use(c, account, "gate-anna", "ben")
-    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-FORBIDDEN"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECT-FORBIDDEN"
     listed = c.call("POST", "/api/v1/use/accounts", "flow", json={"person": "ben"})
     assert listed.json() == {"accounts": []}
     rows = of(c, "use_account")
     assert [(r["result"], r["error_code"]) for r in rows] == [
-        ("denied", "CONNECTIONS-NOT-ALLOWED"),
-        ("denied", "CONNECTIONS-NOT-ALLOWED"),
-        ("denied", "CONNECTIONS-NOT-ALLOWED"),
-        ("denied", "CONNECTIONS-FORBIDDEN"),
+        ("denied", "CONNECT-NOT-ALLOWED"),
+        ("denied", "CONNECT-NOT-ALLOWED"),
+        ("denied", "CONNECT-NOT-ALLOWED"),
+        ("denied", "CONNECT-FORBIDDEN"),
     ]
     assert rows[0]["object_ref"] == {"type": "account", "id": account}
     for row in rows:
@@ -124,9 +124,9 @@ def test_without_the_consent_of_the_person_the_registry_refuses_with_a_code_of_i
     assert c.call("DELETE", f"/api/v1/me/mandates/{account}/flow", "anna").status_code == 204
 
     r = use(c, account, "flow")
-    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-CONSENT-MISSING"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECT-CONSENT-MISSING"
     row = of(c, "use_account")[-1]
-    assert (row["result"], row["error_code"]) == ("denied", "CONNECTIONS-CONSENT-MISSING")
+    assert (row["result"], row["error_code"]) == ("denied", "CONNECT-CONSENT-MISSING")
     assert row["object_ref"] == {"type": "account", "id": account}
     validate_event(row, stage="submission")
     assert [e.kind for e in c.store._journal].count("account.used") == 1
@@ -134,10 +134,10 @@ def test_without_the_consent_of_the_person_the_registry_refuses_with_a_code_of_i
     assert listed.json() == {"accounts": []}
     # The code tells nothing about the accounts of others: for Ben the account
     # looks as before, and a service Anna excluded learns nothing either.
-    assert use(c, account, "flow", "ben").json()["code"] == "CONNECTIONS-NOT-ALLOWED"
+    assert use(c, account, "flow", "ben").json()["code"] == "CONNECT-NOT-ALLOWED"
     body = {"services": ["assist"]}
     assert c.call("PATCH", f"/api/v1/me/accounts/{account}", "anna", json=body).status_code == 200
-    assert use(c, account, "flow").json()["code"] == "CONNECTIONS-NOT-ALLOWED"
+    assert use(c, account, "flow").json()["code"] == "CONNECT-NOT-ALLOWED"
     # Choosing the service again is the consent: a new mandate.
     body = {"services": ["assist", "flow"]}
     assert c.call("PATCH", f"/api/v1/me/accounts/{account}", "anna", json=body).status_code == 200
@@ -153,12 +153,12 @@ def test_the_client_tells_missing_consent_apart(tmp_path: Path) -> None:
     flow, _, http = as_service(c, "flow", "t-flow")
 
     async def go() -> None:
-        with pytest.raises(ConnectionsError) as missing:
+        with pytest.raises(ConnectError) as missing:
             await flow.credentials("anna", account)
-        assert missing.value.code == "CONNECTIONS-CONSENT-MISSING" and missing.value.consent_missing
-        with pytest.raises(ConnectionsError) as foreign:
+        assert missing.value.code == "CONNECT-CONSENT-MISSING" and missing.value.consent_missing
+        with pytest.raises(ConnectError) as foreign:
             await flow.credentials("ben", account)
-        assert foreign.value.code == "CONNECTIONS-NOT-ALLOWED"
+        assert foreign.value.code == "CONNECT-NOT-ALLOWED"
         assert not foreign.value.consent_missing
         await http.aclose()
 
@@ -189,9 +189,9 @@ def test_the_value_is_in_no_answer_log_or_record(
             held.append(credentials)
         async with assist.use("anna", account, correlation_id="turn-9") as credentials:
             assert credentials.secret("password") == MARK
-        with pytest.raises(ConnectionsError) as refused:
+        with pytest.raises(ConnectError) as refused:
             await flow.credentials("ben", account, correlation_id="run-8-step-1")
-        assert refused.value.code == "CONNECTIONS-NOT-ALLOWED"
+        assert refused.value.code == "CONNECT-NOT-ALLOWED"
         assert MARK not in str(refused.value) + repr(refused.value)
         await flow_http.aclose()
         await assist_http.aclose()
@@ -200,9 +200,9 @@ def test_the_value_is_in_no_answer_log_or_record(
 
     # After the use the service holds nothing it could show.
     [credentials] = held
-    with pytest.raises(ConnectionsError) as closed:
+    with pytest.raises(ConnectError) as closed:
         credentials.secret("password")
-    assert closed.value.code == "CONNECTIONS-CLOSED" and MARK not in repr(credentials)
+    assert closed.value.code == "CONNECT-CLOSED" and MARK not in repr(credentials)
     # Every answer, every request of a service, every log line and every record.
     wire = flow_wire.requests + flow_wire.answers + assist_wire.requests + assist_wire.answers
     assert len(wire) == 8 and all(MARK not in part for part in wire)
@@ -236,9 +236,9 @@ def test_the_hand_over_opens_only_for_the_calling_service(tmp_path: Path) -> Non
     posing, _, http = as_service(c, "assist", "t-flow")
 
     async def go() -> None:
-        with pytest.raises(ConnectionsError) as exc:
+        with pytest.raises(ConnectError) as exc:
             await posing.credentials("anna", account)
-        assert exc.value.code == "CONNECTIONS-SEALING"
+        assert exc.value.code == "CONNECT-SEALING"
         with pytest.raises(ValueError, match="correlation id"):
             await posing.credentials("anna", account, correlation_id="not valid\r\nX-Other: 1")
         await http.aclose()
@@ -283,9 +283,9 @@ def test_a_malformed_use_is_refused_before_any_account_is_read(
     _, public = recipient_key()
     body = {"person": "anna", "account": account, "public_key": public, "client_nonce": "n-1"}
     r = c.call("POST", "/api/v1/use", "flow", json={**body, field: value})
-    assert r.status_code == 422 and r.json()["code"] == "CONNECTIONS-INVALID"
+    assert r.status_code == 422 and r.json()["code"] == "CONNECT-INVALID"
     [row] = of(c, "use_account")
-    assert (row["result"], row["error_code"]) == ("denied", "CONNECTIONS-INVALID")
+    assert (row["result"], row["error_code"]) == ("denied", "CONNECT-INVALID")
     assert "account.used" not in [e.kind for e in c.store._journal]
 
 

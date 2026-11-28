@@ -1,6 +1,6 @@
 """The registry's storage port in memory, for the tests.
 
-`papaia_connections.db.DbStore` keeps the same in PostgreSQL; the product
+`papaia_connect.db.DbStore` keeps the same in PostgreSQL; the product
 package carries no in-process store and no throw-away journal key.
 """
 
@@ -17,10 +17,10 @@ from typing import Any
 
 from papaia_kit.audit.outbox import prepare_row
 
-from papaia_connections.crypto import Envelope
-from papaia_connections.journal import KEY_BYTES, FileSigner, Signer
-from papaia_connections.model import GENESIS, Account, JournalEntry, RegistryError, Target, chained
-from papaia_connections.store import now
+from papaia_connect.crypto import Envelope
+from papaia_connect.journal import KEY_BYTES, FileSigner, Signer
+from papaia_connect.model import GENESIS, Account, JournalEntry, RegistryError, Target, chained
+from papaia_connect.store import now
 
 
 def ephemeral_signer() -> FileSigner:
@@ -210,9 +210,9 @@ class MemoryStore:
         self, target: str, old_seq: int, seq: int, digest: str, name: str
     ) -> None:
         if seq <= old_seq:
-            raise RegistryError("CONNECTIONS-JOURNAL", "the export position only moves forward")
+            raise RegistryError("CONNECT-JOURNAL", "the export position only moves forward")
         if (await self.export_cursor(target))[0] != old_seq:
-            raise RegistryError("CONNECTIONS-JOURNAL", "the export position moved meanwhile")
+            raise RegistryError("CONNECT-JOURNAL", "the export position moved meanwhile")
         self._exports[target] = (seq, digest, name)
 
     async def kids_in_use(self) -> set[str]:

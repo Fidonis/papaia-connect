@@ -1,6 +1,6 @@
 """Fixture of the error code check: only codes of the kit list, also in an f-string."""
 
-STATE = "CONNECTIONS-STATE"
+STATE = "CONNECT-STATE"
 KIND = "KEYS"
-JOINED = f"CONNECTIONS-{KIND}"
-DETAIL = f"CONNECTIONS-TLS: {KIND}"
+JOINED = f"CONNECT-{KIND}"
+DETAIL = f"CONNECT-TLS: {KIND}"

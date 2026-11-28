@@ -29,11 +29,11 @@ from papaia_kit.errors import (
     parse_envelope,
 )
 
-from papaia_connections import api
-from papaia_connections.api import create_app
-from papaia_connections.client import ConnectionsClient, ConnectionsError
-from papaia_connections.model import RegistryError
-from papaia_connections.sealing import recipient_key
+from papaia_connect import api
+from papaia_connect.api import create_app
+from papaia_connect.client import ConnectClient, ConnectError
+from papaia_connect.model import RegistryError
+from papaia_connect.sealing import recipient_key
 
 CORRELATION = "0192f5d4-7c1e-7a3b-9f00-c0ffee000001"
 SCHEMA = json.loads(
@@ -72,7 +72,7 @@ def account(c: Client, target: str, who: str = "anna") -> str:
 def test_unauthenticated(tmp_path: Path) -> None:
     c = Client(tmp_path)
     r = call(c, "GET", "/api/v1/me/accounts", None)
-    body = envelope(r, "CONNECTIONS-UNAUTHENTICATED", ErrorClass.UNAUTHENTICATED)
+    body = envelope(r, "CONNECT-UNAUTHENTICATED", ErrorClass.UNAUTHENTICATED)
     assert body["correlation_id"] == CORRELATION and r.status_code == 401
 
 
@@ -82,14 +82,14 @@ def test_forbidden_or_not_found(tmp_path: Path) -> None:
     # Another person's account and an account that does not exist look alike.
     other = call(c, "DELETE", f"/api/v1/me/accounts/{acc}", "ben")
     missing = call(c, "DELETE", "/api/v1/me/accounts/no-such-account", "ben")
-    a = envelope(other, "CONNECTIONS-NOT-FOUND", ErrorClass.FORBIDDEN_OR_NOT_FOUND)
-    b = envelope(missing, "CONNECTIONS-NOT-FOUND", ErrorClass.FORBIDDEN_OR_NOT_FOUND)
+    a = envelope(other, "CONNECT-NOT-FOUND", ErrorClass.FORBIDDEN_OR_NOT_FOUND)
+    b = envelope(missing, "CONNECT-NOT-FOUND", ErrorClass.FORBIDDEN_OR_NOT_FOUND)
     assert other.status_code == missing.status_code == 404
     assert {k: v for k, v in a.items()} == {k: v for k, v in b.items()}
     assert a["correlation_id"] == CORRELATION
     # A person without the administrator right proposes no target.
     r = call(c, "POST", "/api/v1/targets", "anna", json=IMAP)
-    envelope(r, "CONNECTIONS-FORBIDDEN", ErrorClass.FORBIDDEN_OR_NOT_FOUND)
+    envelope(r, "CONNECT-FORBIDDEN", ErrorClass.FORBIDDEN_OR_NOT_FOUND)
 
 
 def test_refusals_with_a_reason_stay_in_the_class_of_a_refusal(tmp_path: Path) -> None:
@@ -99,7 +99,7 @@ def test_refusals_with_a_reason_stay_in_the_class_of_a_refusal(tmp_path: Path) -
     _, public = recipient_key()
     body = {"person": "anna", "account": acc, "public_key": public, "client_nonce": "n"}
     r = call(c, "POST", "/api/v1/use", "flow", json=body)
-    envelope(r, "CONNECTIONS-CONSENT-MISSING", ErrorClass.FORBIDDEN_OR_NOT_FOUND)
+    envelope(r, "CONNECT-CONSENT-MISSING", ErrorClass.FORBIDDEN_OR_NOT_FOUND)
     assert r.status_code == 403
 
 
@@ -108,16 +108,16 @@ def test_invalid_input(tmp_path: Path) -> None:
     t = c.target()
     body = {"target": t, "label": "P", "username": "anna", "secret": {"password": SECRET}}
     r = call(c, "POST", "/api/v1/me/accounts", "anna", json={**body, "colour": "red"})
-    envelope(r, "CONNECTIONS-INVALID", ErrorClass.INVALID_INPUT)
+    envelope(r, "CONNECT-INVALID", ErrorClass.INVALID_INPUT)
     big = call(c, "POST", "/api/v1/me/accounts", "anna", content=b" " * (api.BODY_MAX + 1))
-    envelope(big, "CONNECTIONS-TOO-LARGE", ErrorClass.INVALID_INPUT)
+    envelope(big, "CONNECT-TOO-LARGE", ErrorClass.INVALID_INPUT)
 
 
 def test_conflict(tmp_path: Path) -> None:
     c = Client(tmp_path)
     t = c.target()  # approved on creation
     r = call(c, "POST", f"/api/v1/targets/{t}/approve", "dora")
-    envelope(r, "CONNECTIONS-STATE", ErrorClass.CONFLICT)
+    envelope(r, "CONNECT-STATE", ErrorClass.CONFLICT)
 
 
 def test_rate_limited(tmp_path: Path) -> None:
@@ -125,7 +125,7 @@ def test_rate_limited(tmp_path: Path) -> None:
     c.app = create_app(c.registry, CALLERS.get, use_rate=(1, 0.001))
     assert call(c, "POST", "/api/v1/use/accounts", "flow", json={"person": "anna"}).is_success
     r = call(c, "POST", "/api/v1/use/accounts", "flow", json={"person": "anna"})
-    body = envelope(r, "CONNECTIONS-RATE", ErrorClass.RATE_LIMITED)
+    body = envelope(r, "CONNECT-RATE", ErrorClass.RATE_LIMITED)
     assert body["retryable"] is True and r.headers["retry-after"] == str(body["retry_after"])
 
 
@@ -140,16 +140,16 @@ def test_budget_exceeded(tmp_path: Path) -> None:
         body = {"person": who, "account": acc, "public_key": public, "client_nonce": "n"}
         last = call(c, "POST", "/api/v1/use", "flow", json=body)
     assert last is not None
-    envelope(last, "CONNECTIONS-SERVICE-HELD", ErrorClass.BUDGET_EXCEEDED)
+    envelope(last, "CONNECT-SERVICE-HELD", ErrorClass.BUDGET_EXCEEDED)
 
 
 @pytest.mark.parametrize(
     ("code", "error_class"),
     [
-        ("CONNECTIONS-KEYS", ErrorClass.UPSTREAM_UNAVAILABLE),
-        ("CONNECTIONS-TLS", ErrorClass.UPSTREAM_UNAVAILABLE),
-        ("CONNECTIONS-JOURNAL", ErrorClass.UPSTREAM_UNAVAILABLE),
-        ("CONNECTIONS-SEALING", ErrorClass.CONTRACT_MISMATCH),
+        ("CONNECT-KEYS", ErrorClass.UPSTREAM_UNAVAILABLE),
+        ("CONNECT-TLS", ErrorClass.UPSTREAM_UNAVAILABLE),
+        ("CONNECT-JOURNAL", ErrorClass.UPSTREAM_UNAVAILABLE),
+        ("CONNECT-SEALING", ErrorClass.CONTRACT_MISMATCH),
     ],
 )
 def test_failures_of_backends_and_contracts(
@@ -177,23 +177,23 @@ def test_an_unexpected_failure_is_an_internal_error_without_its_text(
 
     monkeypatch.setattr(c.registry, "accounts_of", broken)
     r = call(c, "GET", "/api/v1/me/accounts", "anna")
-    envelope(r, "CONNECTIONS-ERROR", ErrorClass.INTERNAL_ERROR)
+    envelope(r, "CONNECT-ERROR", ErrorClass.INTERNAL_ERROR)
     assert c.rows()[-1]["correlation_id"] == CORRELATION
 
 
 def test_unknown_routes_and_methods_answer_with_the_envelope(tmp_path: Path) -> None:
     c = Client(tmp_path)
     r = call(c, "GET", "/api/v1/nothing-here", None)
-    envelope(r, "CONNECTIONS-NOT-FOUND", ErrorClass.FORBIDDEN_OR_NOT_FOUND)
+    envelope(r, "CONNECT-NOT-FOUND", ErrorClass.FORBIDDEN_OR_NOT_FOUND)
     r = call(c, "PUT", "/api/v1/targets", "dora")
-    envelope(r, "CONNECTIONS-INVALID", ErrorClass.INVALID_INPUT)
+    envelope(r, "CONNECT-INVALID", ErrorClass.INVALID_INPUT)
     assert r.json()["correlation_id"] == CORRELATION
 
 
 def test_a_malformed_correlation_id_is_replaced_in_header_and_body(tmp_path: Path) -> None:
     c = Client(tmp_path)
     r = c.call("GET", "/api/v1/me/accounts", None, headers={api.CORRELATION_HEADER: "a b\x01"})
-    body = envelope(r, "CONNECTIONS-UNAUTHENTICATED", ErrorClass.UNAUTHENTICATED)
+    body = envelope(r, "CONNECT-UNAUTHENTICATED", ErrorClass.UNAUTHENTICATED)
     assert body["correlation_id"] != "a b\x01"
 
 
@@ -217,21 +217,21 @@ def test_the_python_client_still_reads_the_code() -> None:
     """Existing clients read `code`; the envelope keeps it at the top level."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        body = {"code": "CONNECTIONS-CONSENT-MISSING", "class": "forbidden_or_not_found"}
+        body = {"code": "CONNECT-CONSENT-MISSING", "class": "forbidden_or_not_found"}
         return httpx.Response(403, json=body, headers={"Content-Type": CONTENT_TYPE})
 
     async def token() -> str:
         return "service-token"
 
-    async def go() -> ConnectionsError:
+    async def go() -> ConnectError:
         transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport, base_url="http://r") as http:
-            client = ConnectionsClient(http, token, service="flow")
+            client = ConnectClient(http, token, service="flow")
             try:
                 await client.accounts("anna")
-            except ConnectionsError as exc:
+            except ConnectError as exc:
                 return exc
         raise AssertionError("no refusal")
 
     refused = asyncio.run(go())
-    assert refused.code == "CONNECTIONS-CONSENT-MISSING" and refused.consent_missing
+    assert refused.code == "CONNECT-CONSENT-MISSING" and refused.consent_missing

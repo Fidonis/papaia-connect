@@ -26,13 +26,13 @@ from typing import Any, NoReturn
 import httpx
 from papaia_kit.correlation import correlation_headers
 
-from papaia_connections.model import CONSENT_MISSING
-from papaia_connections.sealing import SealingError, new_nonce, open_sealed, recipient_key
+from papaia_connect.model import CONSENT_MISSING
+from papaia_connect.sealing import SealingError, new_nonce, open_sealed, recipient_key
 
 Token = Callable[[], Awaitable[str]]
 
 
-class ConnectionsError(Exception):
+class ConnectError(Exception):
     """A call the registry refused or that failed; only its code, never a value."""
 
     def __init__(self, code: str) -> None:
@@ -93,7 +93,7 @@ class Credentials:
 
     def secret(self, name: str) -> str:
         if self._values is None:
-            raise ConnectionsError("CONNECTIONS-CLOSED")
+            raise ConnectError("CONNECT-CLOSED")
         return self._values[name]
 
     def close(self) -> None:
@@ -109,7 +109,7 @@ class Credentials:
         raise TypeError("credentials are not copied or serialised")
 
 
-class ConnectionsClient:
+class ConnectClient:
     def __init__(self, http: httpx.AsyncClient, token: Token, *, service: str) -> None:
         self.http, self.token, self.service = http, token, service
 
@@ -122,16 +122,16 @@ class ConnectionsClient:
         try:
             r = await self.http.request(method, url, headers=headers, **kw)
         except httpx.HTTPError:
-            raise ConnectionsError("CONNECTIONS-UNREACHABLE") from None
+            raise ConnectError("CONNECT-UNREACHABLE") from None
         if r.status_code != 200:  # noqa: PLR2004
             try:
-                code = str(r.json().get("code", "CONNECTIONS-ERROR"))
+                code = str(r.json().get("code", "CONNECT-ERROR"))
             except ValueError:
-                code = "CONNECTIONS-ERROR"
-            raise ConnectionsError(code)
+                code = "CONNECT-ERROR"
+            raise ConnectError(code)
         body = r.json()
         if not isinstance(body, dict):
-            raise ConnectionsError("CONNECTIONS-ERROR")
+            raise ConnectError("CONNECT-ERROR")
         return body
 
     async def accounts(
@@ -182,7 +182,7 @@ class ConnectionsClient:
                 client_nonce=nonce,
             )
         except (SealingError, KeyError):
-            raise ConnectionsError("CONNECTIONS-SEALING") from None
+            raise ConnectError("CONNECT-SEALING") from None
         # The destination comes from the sealed claims only.
         info = AccountInfo.of({**body, "target": {**body["target"], **claims["target"]}})
         values = {str(k): str(v) for k, v in claims["values"].items()}

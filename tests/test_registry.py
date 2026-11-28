@@ -11,13 +11,13 @@ import pytest
 from catalogs import four_eyes as rule
 from memory_store import MemoryStore, ephemeral_signer
 
-from papaia_connections.crypto import MasterKeys
-from papaia_connections.model import Person, RegistryError
-from papaia_connections.registry import Registry, verify_chain
-from papaia_connections.sealing import open_sealed, recipient_key
+from papaia_connect.crypto import MasterKeys
+from papaia_connect.model import Person, RegistryError
+from papaia_connect.registry import Registry, verify_chain
+from papaia_connect.sealing import open_sealed, recipient_key
 
-ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
-ADMIN2 = Person("erik", frozenset({"staff"}), frozenset({"connections-admin"}))
+ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
+ADMIN2 = Person("erik", frozenset({"staff"}), frozenset({"connect-admin"}))
 ANNA = Person("anna", frozenset({"staff", "team-sales"}))
 BEN = Person("ben", frozenset({"staff"}))
 SERVICES = ("assist", "flow", "studio", "data")
@@ -77,7 +77,7 @@ def test_one_administrator_suffices_with_four_eyes_off(tmp_path: Path) -> None:
     assert [e.kind for e in run(reg.journal())] == ["target.proposed", "target.approved"]
     with pytest.raises(RegistryError) as again:
         run(reg.approve_target(ADMIN2, target.id))
-    assert again.value.code == "CONNECTIONS-STATE"
+    assert again.value.code == "CONNECT-STATE"
 
 
 def test_with_four_eyes_a_target_needs_a_second_administrator(tmp_path: Path) -> None:
@@ -85,10 +85,10 @@ def test_with_four_eyes_a_target_needs_a_second_administrator(tmp_path: Path) ->
     target = run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"]}))
     with pytest.raises(RegistryError) as own:
         run(reg.approve_target(ADMIN, target.id))
-    assert own.value.code == "CONNECTIONS-FOUR-EYES"
+    assert own.value.code == "CONNECT-FOUR-EYES"
     with pytest.raises(RegistryError) as person:
         run(reg.approve_target(ANNA, target.id))
-    assert person.value.code == "CONNECTIONS-FORBIDDEN"
+    assert person.value.code == "CONNECT-FORBIDDEN"
     assert run(reg.approve_target(ADMIN2, target.id)).state == "approved"
 
 
@@ -96,7 +96,7 @@ def test_only_an_administrator_proposes_a_target(tmp_path: Path) -> None:
     reg = registry(tmp_path)
     with pytest.raises(RegistryError) as exc:
         run(reg.propose_target(ANNA, {**IMAP, "groups": ["staff"]}))
-    assert exc.value.code == "CONNECTIONS-FORBIDDEN"
+    assert exc.value.code == "CONNECT-FORBIDDEN"
 
 
 @pytest.mark.parametrize(
@@ -114,7 +114,7 @@ def test_a_malformed_target_is_refused(tmp_path: Path, bad: dict[str, Any]) -> N
     reg = registry(tmp_path)
     with pytest.raises(RegistryError) as exc:
         run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"], **bad}))
-    assert exc.value.code == "CONNECTIONS-INVALID"
+    assert exc.value.code == "CONNECT-INVALID"
 
 
 def test_a_person_adds_an_own_account_without_further_approval(tmp_path: Path) -> None:
@@ -138,7 +138,7 @@ def test_no_account_on_a_target_that_is_not_approved(tmp_path: Path) -> None:
         run(
             reg.add_account(ANNA, str(target.id), label="x", username="a", secret={"password": "p"})
         )
-    assert exc.value.code == "CONNECTIONS-TARGET-NOT-APPROVED"
+    assert exc.value.code == "CONNECT-TARGET-NOT-APPROVED"
 
 
 def test_no_account_on_a_target_of_other_groups(tmp_path: Path) -> None:
@@ -146,7 +146,7 @@ def test_no_account_on_a_target_of_other_groups(tmp_path: Path) -> None:
     target = approved(reg, groups=["team-hr"])
     with pytest.raises(RegistryError) as exc:
         run(reg.add_account(ANNA, target, label="x", username="a", secret={"password": "p"}))
-    assert exc.value.code == "CONNECTIONS-TARGET-NOT-APPROVED"
+    assert exc.value.code == "CONNECT-TARGET-NOT-APPROVED"
 
 
 def test_a_service_gets_the_credentials_sealed_for_one_call(tmp_path: Path) -> None:
@@ -184,7 +184,7 @@ def test_a_service_the_person_excluded_gets_nothing(tmp_path: Path) -> None:
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
         run(use(reg, "flow", "anna", account.id, public, "n-1"))
-    assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"
+    assert exc.value.code == "CONNECT-NOT-ALLOWED"
     assert run(use(reg, "assist", "anna", account.id, public, "n-1")).reference
 
 
@@ -195,7 +195,7 @@ def test_a_service_cannot_use_the_account_of_another_person(tmp_path: Path) -> N
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
         run(use(reg, "assist", "ben", account.id, public, "n-1"))
-    assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"
+    assert exc.value.code == "CONNECT-NOT-ALLOWED"
 
 
 def test_an_unknown_service_gets_nothing(tmp_path: Path) -> None:
@@ -241,7 +241,7 @@ def test_only_a_member_creates_a_team_account(tmp_path: Path) -> None:
                 BEN, target, label="x", username="x", secret={"password": "p"}, team="team-sales"
             )
         )
-    assert exc.value.code == "CONNECTIONS-FORBIDDEN"
+    assert exc.value.code == "CONNECT-FORBIDDEN"
 
 
 def test_the_owner_deletes_the_account_and_no_service_gets_it_again(tmp_path: Path) -> None:
@@ -254,7 +254,7 @@ def test_the_owner_deletes_the_account_and_no_service_gets_it_again(tmp_path: Pa
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
         run(use(reg, "assist", "anna", account.id, public, "n-1"))
-    assert exc.value.code == "CONNECTIONS-NOT-ALLOWED"
+    assert exc.value.code == "CONNECT-NOT-ALLOWED"
 
 
 def test_a_service_lists_the_accounts_a_person_lets_it_use(tmp_path: Path) -> None:
@@ -275,7 +275,7 @@ def test_withdrawing_a_target_stops_its_accounts(tmp_path: Path) -> None:
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
         run(use(reg, "assist", "anna", account.id, public, "n-1"))
-    assert exc.value.code == "CONNECTIONS-TARGET-NOT-APPROVED"
+    assert exc.value.code == "CONNECT-TARGET-NOT-APPROVED"
 
 
 def test_the_master_key_rotates_while_values_stay_readable(tmp_path: Path) -> None:
@@ -315,7 +315,7 @@ def test_credentials_are_bound_to_their_account(tmp_path: Path) -> None:
     _, public = recipient_key()
     with pytest.raises(RegistryError) as exc:
         run(use(reg, "assist", "anna", b.id, public, "n-1"))
-    assert exc.value.code == "CONNECTIONS-KEYS"
+    assert exc.value.code == "CONNECT-KEYS"
 
 
 def test_a_master_key_still_in_use_cannot_be_retired(tmp_path: Path) -> None:
@@ -327,7 +327,7 @@ def test_a_master_key_still_in_use_cannot_be_retired(tmp_path: Path) -> None:
     keys.add("k2", activate=True)
     with pytest.raises(RegistryError) as exc:
         run(reg.retire_master("k1"))  # not rotated yet
-    assert exc.value.code == "CONNECTIONS-KEYS"
+    assert exc.value.code == "CONNECT-KEYS"
     _, public = recipient_key()
     assert run(use(reg, "assist", "anna", account.id, public, "n-1")).reference
 
@@ -353,7 +353,7 @@ def test_a_calendar_account_names_the_path_of_its_collection(tmp_path: Path) -> 
                     ANNA, target, label="K", username="a", secret={"password": "p"}, path=bad
                 )
             )
-        assert exc.value.code == "CONNECTIONS-INVALID"
+        assert exc.value.code == "CONNECT-INVALID"
 
 
 def test_the_chain_of_the_journal_can_be_checked(tmp_path: Path) -> None:
@@ -403,7 +403,7 @@ def test_critical_infrastructure_needs_four_eyes_and_tls(tmp_path: Path) -> None
     assert target.state == "proposed"
     with pytest.raises(RegistryError) as exc:
         run(reg.propose_target(ADMIN, {**IMAP, "groups": ["staff"], "tls": False}))
-    assert exc.value.code == "CONNECTIONS-INVALID"
+    assert exc.value.code == "CONNECT-INVALID"
 
 
 class NoFullScan(MemoryStore):
@@ -455,7 +455,7 @@ def test_a_service_reaching_for_too_many_persons_is_held_until_released(tmp_path
     run(use(reg, "assist", "ben", ids[1], public, "n-3"))
     with pytest.raises(RegistryError) as held:
         run(use(reg, "assist", "carl", ids[2], public, "n-4"))
-    assert held.value.code == "CONNECTIONS-SERVICE-HELD"
+    assert held.value.code == "CONNECT-SERVICE-HELD"
     with pytest.raises(RegistryError):  # held for everyone now, also known persons
         run(use(reg, "assist", "anna", ids[0], public, "n-5"))
     assert run(use(reg, "flow", "anna", ids[0], public, "n-6")).reference  # other services go on
@@ -507,7 +507,7 @@ def test_with_the_persons_token_the_service_needs_no_standing_mandate(tmp_path: 
     now[0] += 31 * 86400  # the mandate for use without the person ran out
     with pytest.raises(RegistryError) as alone:
         run(use(reg, "assist", "anna", account.id, public, "n-1"))
-    assert alone.value.code == "CONNECTIONS-CONSENT-MISSING"
+    assert alone.value.code == "CONNECT-CONSENT-MISSING"
     assert run(use(reg, "assist", "anna", account.id, public, "n-2", by_person=True)).reference
     entry = run(reg.journal())[-1]
     assert entry.kind == "account.used" and entry.facts["by"] == "person-token"
@@ -571,12 +571,12 @@ def test_an_ended_mandate_stays_ended_when_the_person_comes_back(tmp_path: Path)
     run(reg.seen(ANNA))  # the person's next request renews running mandates only
     with pytest.raises(RegistryError) as seen:
         run(use(reg, "assist", "anna", account.id, public, "n-1"))
-    assert seen.value.code == "CONNECTIONS-CONSENT-MISSING"
+    assert seen.value.code == "CONNECT-CONSENT-MISSING"
     # working with the person's own token does not give the mandate back either
     assert run(use(reg, "assist", "anna", account.id, public, "n-2", by_person=True)).reference
     with pytest.raises(RegistryError) as used:
         run(use(reg, "assist", "anna", account.id, public, "n-3"))
-    assert used.value.code == "CONNECTIONS-CONSENT-MISSING"
+    assert used.value.code == "CONNECT-CONSENT-MISSING"
     assert run(reg.usable("assist", "anna")) == []
     # the other services keep their mandates and are renewed
     assert run(use(reg, "flow", "anna", account.id, public, "n-4")).reference
@@ -590,7 +590,7 @@ def test_keeping_the_service_chosen_does_not_give_the_mandate_back(tmp_path: Pat
     run(reg.seen(ANNA))
     with pytest.raises(RegistryError) as kept:
         run(use(reg, "assist", "anna", account.id, public, "n-1"))
-    assert kept.value.code == "CONNECTIONS-CONSENT-MISSING"
+    assert kept.value.code == "CONNECT-CONSENT-MISSING"
 
 
 def test_choosing_the_service_again_gives_a_new_mandate(tmp_path: Path) -> None:

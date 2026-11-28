@@ -1,11 +1,11 @@
-# Traceability of papaia Connections 0.1.0
+# Traceability of papaia Connect 0.1.0
 
 This page lists the platform requirements the connection registry answers for
 in release 0.1.0 and, per requirement, the test that proves it: a test of this
 repository (`tests/<file>.py::<test>`) or a case of the joint test of the
-platform core, papaia Me and papaia Connections (`joint:<case>`).
+platform core, papaia Me and papaia Connect (`joint:<case>`).
 
-The release of papaia Connections is gated by that joint test: the release
+The release of papaia Connect is gated by that joint test: the release
 candidates of the three repositories are installed together with the real
 installer, with real sign-in and real calls between them, and are backed up,
 restored, switched off and upgraded. The run cited below passed on the
@@ -31,7 +31,7 @@ address.
 | Bill of materials sha256 | `1c1ab093fc5e978768dd1530e076a32bf54ffc8e4277c2fedff25c51e331b07a` |
 | papaia | `2165772cde0c16d31363c891f26d06b273699584` (1.10.0-rc.1) |
 | papaia-me | `47ebc9eb292f826a36da6b46d9c75baf8553dff2` |
-| papaia-connections | `120b4e7c9cd7b279ea1468840140b5b6efe1c414` |
+| papaia-connect | `120b4e7c9cd7b279ea1468840140b5b6efe1c414` |
 
 The report is kept by the release team; its sha256 above identifies it. The
 bill of materials of the candidates is signed with a test key (scope `test`,
@@ -92,7 +92,7 @@ running realm in one observation.
 | PLT-36 | Pinned image, scanned and published only with the recorded digest | `tests/test_release.py::test_publish_refuses_to_push_before_the_built_digest_matches_the_recorded_one`, `tests/test_ci_pipeline.py::test_every_container_image_is_pinned_by_digest`, `tests/test_scan_gate.py::test_fixable_critical_and_high_findings_fail_and_are_named`, `tests/test_image_packages.py::test_the_final_stage_upgrades_only_recorded_packages_in_their_exact_version` |
 | PLT-37 | Release, tag and the entry in the bill of materials | `tests/test_release.py::test_a_tag_of_the_project_version_passes_the_version_and_changelog_checks`, `tests/test_release.py::test_the_recorded_digest_is_read_from_the_annotated_tag`, `tests/test_ci_pipeline.py::test_the_vendored_kit_matches_kit_lock_and_uv_lock`; the candidate is part of the bill of materials cited above |
 | PLT-38 | Green CI with every mandatory check | `tests/test_ci_pipeline.py::test_every_mandatory_check_is_a_job_running_its_make_target`, `tests/test_ci_pipeline.py::test_the_live_suites_are_jobs_on_every_release_push_and_pull_request`, `tests/test_ci_local.py::test_a_run_is_green_only_on_a_clean_commit` |
-| PLT-39 | Joint end-to-end test of the pairing papaia Me to papaia Connections: positive and negative case, all cases passed, report with digests, duration and correlation ids | `joint:me-connections-reads-granted`, `joint:me-connections-not-yet-paired`, `joint:me-connections-delete-approved`, `tests/test_traceability.py::test_the_document_cites_the_passing_joint_run_of_the_release_candidates` |
+| PLT-39 | Joint end-to-end test of the pairing papaia Me to papaia Connect: positive and negative case, all cases passed, report with digests, duration and correlation ids | `joint:me-connections-reads-granted`, `joint:me-connections-not-yet-paired`, `joint:me-connections-delete-approved`, `tests/test_traceability.py::test_the_document_cites_the_passing_joint_run_of_the_release_candidates` |
 | PLT-40 | Licenses of dependencies and images | `tests/test_ci_pipeline.py::test_the_license_is_decided`, `tests/test_ci_pipeline.py::test_the_kit_is_listed_under_its_license_without_a_notice_duty`, `tests/test_ci_pipeline.py::test_the_image_ships_license_and_notice_files` |
 | PLT-53 | One source of stored credentials: write-only, used without viewing, the person's mandates listed and ended through Mein Bereich | `tests/test_secret_standard.py::test_no_route_returns_the_clear_value_to_any_role`, `tests/test_catalog.py::test_no_operation_returns_a_credential_and_only_one_takes_it`, `tests/test_use_without_viewing.py::test_the_value_is_in_no_answer_log_or_record`, `tests/test_owner_login.py::test_the_service_refuses_to_hold_the_owner_dsn`, `tests/test_api.py::test_a_person_lists_and_ends_mandates`, `joint:me-connections-reads-granted`, `joint:restore-connections`; Mein Bereich listing and ending a person's mandates: `P31-me-lists-and-ends`, which needs Flow and the Assistant as callers of the registry and runs in the full joint test, not in the run cited here |
 | PLT-58 | Mandates: given by choosing a service, limited in time, ended by the person, an ended mandate stays ended | `tests/test_registry.py::test_a_mandate_runs_out_unless_the_person_is_active`, `tests/test_registry.py::test_the_person_ends_the_mandate_but_keeps_the_service`, `tests/test_registry.py::test_an_ended_mandate_stays_ended_when_the_person_comes_back`, `tests/test_api.py::test_an_ended_mandate_stays_ended_after_the_persons_next_request`, `tests/test_db_live.py::test_an_ended_mandate_stays_ended_in_the_database` |

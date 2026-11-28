@@ -21,7 +21,7 @@ body:
       label: Steps to reproduce
       description: Minimal steps to trigger the bug.
       placeholder: |
-        1. Start the registry with `CONNECTIONS_PROFILE=...`
+        1. Start the registry with `CONNECT_PROFILE=...`
         2. Call `POST /api/v1/...`
         3. Observe ...
     validations:

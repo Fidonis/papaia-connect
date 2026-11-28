@@ -1,4 +1,4 @@
-"""Entry point: `python -m papaia_connections.main` (the container runs it)."""
+"""Entry point: `python -m papaia_connect.main` (the container runs it)."""
 
 from __future__ import annotations
 
@@ -20,26 +20,26 @@ import httpx
 import uvicorn
 from papaia_kit.audit.transport import ThreadedIngestTransport
 
-from papaia_connections.api import create_app
-from papaia_connections.approvals import FourEyes, SettingsFollower
-from papaia_connections.audit import transport_from_env
-from papaia_connections.auth import TokenVerifier
-from papaia_connections.crypto import KeyProvider, MasterKeys, OpenBaoTransit
-from papaia_connections.db import DbStore, MigrationError, grant_service, migrate
-from papaia_connections.journal import FileSigner, OpenBaoSigner, Signer, verify_journal
-from papaia_connections.model import RegistryError
-from papaia_connections.registry import Registry
-from papaia_connections.removal import (
+from papaia_connect.api import create_app
+from papaia_connect.approvals import FourEyes, SettingsFollower
+from papaia_connect.audit import transport_from_env
+from papaia_connect.auth import TokenVerifier
+from papaia_connect.crypto import KeyProvider, MasterKeys, OpenBaoTransit
+from papaia_connect.db import DbStore, MigrationError, grant_service, migrate
+from papaia_connect.journal import FileSigner, OpenBaoSigner, Signer, verify_journal
+from papaia_connect.model import RegistryError
+from papaia_connect.registry import Registry
+from papaia_connect.removal import (
     plan_removal,
     remove,
     valid_operator,
     valid_reason,
     valid_subject,
 )
-from papaia_connections.service_accounts import check_gates, check_service_clients
-from papaia_connections.store import Store
-from papaia_connections.tls import openssl_conf_for, server_context
-from papaia_connections.worm import (
+from papaia_connect.service_accounts import check_gates, check_service_clients
+from papaia_connect.store import Store
+from papaia_connect.tls import openssl_conf_for, server_context
+from papaia_connect.worm import (
     RETENTION_DAYS,
     DirTarget,
     S3Target,
@@ -49,11 +49,11 @@ from papaia_connections.worm import (
     verify_export,
 )
 
-export_log = logging.getLogger("papaia_connections.export")
-start_log = logging.getLogger("papaia_connections.start")
+export_log = logging.getLogger("papaia_connect.export")
+start_log = logging.getLogger("papaia_connect.start")
 
 if TYPE_CHECKING:
-    from papaia_connections.hsm import Pkcs11Token
+    from papaia_connect.hsm import Pkcs11Token
 
 # Requests in flight may finish after SIGTERM before the process ends.
 GRACE_S = 20
@@ -71,7 +71,7 @@ def _pairs(text: str) -> dict[str, str]:
 def _secret_file(path: str) -> str:
     p = Path(path)
     if p.stat().st_mode & 0o077:
-        raise RegistryError("CONNECTIONS-KEYS", f"{path} readable by others")
+        raise RegistryError("CONNECT-KEYS", f"{path} readable by others")
     return p.read_text().strip()
 
 
@@ -81,27 +81,27 @@ PROFILES = ("standard", "kritis")
 def profile_of(env: Mapping[str, str]) -> str:
     """The registry's profile: the platform-wide one unless the registry is stricter."""
     platform = env.get("PAPAIA_SECURITY_PROFILE", "standard") or "standard"
-    own = env.get("CONNECTIONS_PROFILE", "") or platform
+    own = env.get("CONNECT_PROFILE", "") or platform
     if platform not in PROFILES or own not in PROFILES:
-        raise RegistryError("CONNECTIONS-INVALID", "unknown security profile")
+        raise RegistryError("CONNECT-INVALID", "unknown security profile")
     if platform == "kritis" and own != "kritis":
-        raise RegistryError("CONNECTIONS-INVALID", "the platform runs kritis, the registry too")
+        raise RegistryError("CONNECT-INVALID", "the platform runs kritis, the registry too")
     return own
 
 
 # The development flag that lets the service run as the owner of the schema.
-DEV_OWNER_LOGIN = "CONNECTIONS_DEV_OWNER_LOGIN"
-OWNER_URL = "CONNECTIONS_MIGRATE_DB_URL"
+DEV_OWNER_LOGIN = "CONNECT_DEV_OWNER_LOGIN"
+OWNER_URL = "CONNECT_MIGRATE_DB_URL"
 
 
 def owner_login_allowed(env: Mapping[str, str]) -> bool:
     """Whether the development flag is set; refused under kritis and for other values."""
     raw = env.get(DEV_OWNER_LOGIN, "")
     if raw not in ("", "true"):
-        raise RegistryError("CONNECTIONS-INVALID", f"{DEV_OWNER_LOGIN} is true or empty")
+        raise RegistryError("CONNECT-INVALID", f"{DEV_OWNER_LOGIN} is true or empty")
     if raw and profile_of(env) == "kritis":
         raise RegistryError(
-            "CONNECTIONS-INVALID",
+            "CONNECT-INVALID",
             f"kritis: the service never runs as the owner of the schema; unset {DEV_OWNER_LOGIN}",
         )
     return raw == "true"
@@ -111,11 +111,11 @@ def _refuse_owner_login(env: Mapping[str, str]) -> None:
     """Refuse the owner as the service's login, unless in development (with a warning)."""
     if profile_of(env) == "kritis":
         raise RegistryError(
-            "CONNECTIONS-INVALID", "kritis: the service login is the owner of the schema"
+            "CONNECT-INVALID", "kritis: the service login is the owner of the schema"
         )
     if not owner_login_allowed(env):
         raise RegistryError(
-            "CONNECTIONS-INVALID",
+            "CONNECT-INVALID",
             "the service login is the owner of the schema; give the service its own login"
             f" (README, Installation) or, in development only, set {DEV_OWNER_LOGIN}=true",
         )
@@ -131,24 +131,24 @@ def _login(env: Mapping[str, str], name: str) -> str:
     try:
         login = urlparse(env[name]).username
     except KeyError:
-        raise RegistryError("CONNECTIONS-INVALID", f"{name} is not set") from None
+        raise RegistryError("CONNECT-INVALID", f"{name} is not set") from None
     except ValueError:
         login = None
     if not login:
-        raise RegistryError("CONNECTIONS-INVALID", f"{name} names no login")
+        raise RegistryError("CONNECT-INVALID", f"{name} names no login")
     return login
 
 
 async def migrate_command(env: Mapping[str, str]) -> int:
     """`migrate`: the init container. Migrations as the owner, then the service's grant.
 
-    `CONNECTIONS_MIGRATE_DB_URL` is the owner's login; of `CONNECTIONS_DB_URL`
+    `CONNECT_MIGRATE_DB_URL` is the owner's login; of `CONNECT_DB_URL`
     only the login name is used. Equal logins are refused unless the
     development flag is set; never under kritis. Prints no URL.
     """
     try:
         owner_login_allowed(env)
-        owner, service = _login(env, OWNER_URL), _login(env, "CONNECTIONS_DB_URL")
+        owner, service = _login(env, OWNER_URL), _login(env, "CONNECT_DB_URL")
         same = owner == service
         if same:
             _refuse_owner_login(env)
@@ -166,8 +166,8 @@ async def migrate_command(env: Mapping[str, str]) -> int:
 def _no_owner_url(env: Mapping[str, str]) -> None:
     if env.get(OWNER_URL):
         raise RegistryError(
-            "CONNECTIONS-INVALID",
-            f"{OWNER_URL} belongs to the init container connections-migrate;"
+            "CONNECT-INVALID",
+            f"{OWNER_URL} belongs to the init container connect-migrate;"
             " remove it from the service",
         )
 
@@ -181,7 +181,7 @@ class SchemaProbe(Protocol):
 async def check_service_login(env: Mapping[str, str], probe: SchemaProbe) -> bool:
     """Before the service serves: its own login, a migrated schema. True: owner (development).
 
-    The owner's URL belongs to the init container `connections-migrate` only;
+    The owner's URL belongs to the init container `connect-migrate` only;
     a serving process that holds it, or whose login could alter the schema,
     does not start (development flag aside, never under kritis).
     """
@@ -193,7 +193,7 @@ async def check_service_login(env: Mapping[str, str], probe: SchemaProbe) -> boo
         return True
     if await probe.pending_migrations():
         raise RegistryError(
-            "CONNECTIONS-INVALID", "the schema is not migrated; run connections-migrate first"
+            "CONNECT-INVALID", "the schema is not migrated; run connect-migrate first"
         )
     return False
 
@@ -208,49 +208,49 @@ async def keys_from_env(
       the profile for critical infrastructure.
     - Every key id stored credentials need must be available.
     """
-    kritis = env.get("CONNECTIONS_PROFILE", "standard") == "kritis"
+    kritis = env.get("CONNECT_PROFILE", "standard") == "kritis"
     in_use = await store.kids_in_use()
-    kind = env.get("CONNECTIONS_KEY_PROVIDER", "file")
+    kind = env.get("CONNECT_KEY_PROVIDER", "file")
     keys: KeyProvider
     if kind == "file":
         if kritis:
-            raise RegistryError("CONNECTIONS-KEYS", "critical infrastructure needs a key service")
+            raise RegistryError("CONNECT-KEYS", "critical infrastructure needs a key service")
         files = MasterKeys.open_or_create(
-            Path(env.get("CONNECTIONS_KEY_DIR", "/var/lib/connections/keys")),
+            Path(env.get("CONNECT_KEY_DIR", "/var/lib/connect/keys")),
             may_create=not in_use,
         )
         keys, missing = files, in_use - set(files.kids())
     elif kind == "openbao":
-        url = env.get("CONNECTIONS_OPENBAO_URL", "")
+        url = env.get("CONNECT_OPENBAO_URL", "")
         if kritis and not url.startswith("https://"):
-            raise RegistryError("CONNECTIONS-KEYS", "the key service needs https")
+            raise RegistryError("CONNECT-KEYS", "the key service needs https")
         bao = OpenBaoTransit(
             httpx.AsyncClient(base_url=url),
-            token=_secret_file(env["CONNECTIONS_OPENBAO_TOKEN_FILE"]),
-            key=env.get("CONNECTIONS_OPENBAO_KEY", "papaia-connections"),
+            token=_secret_file(env["CONNECT_OPENBAO_TOKEN_FILE"]),
+            key=env.get("CONNECT_OPENBAO_KEY", "papaia-connect"),
         )
         keys, missing = bao, in_use - {bao.active}
     elif kind == "pkcs11":
         keys, missing = await _pkcs11_keys(env, in_use, kritis=kritis)
     else:
-        raise RegistryError("CONNECTIONS-KEYS", f"unknown key provider {kind}")
+        raise RegistryError("CONNECT-KEYS", f"unknown key provider {kind}")
     if missing:
-        raise RegistryError("CONNECTIONS-KEYS", f"keys missing: {', '.join(sorted(missing))}")
+        raise RegistryError("CONNECT-KEYS", f"keys missing: {', '.join(sorted(missing))}")
     return keys
 
 
 async def signer_from_env(env: Mapping[str, str], store: Store) -> Signer:
     """The key of the journal marks, kept where the master keys are kept."""
-    if env.get("CONNECTIONS_KEY_PROVIDER", "file") == "pkcs11":
+    if env.get("CONNECT_KEY_PROVIDER", "file") == "pkcs11":
         return await _pkcs11_signer(env, store)
-    if env.get("CONNECTIONS_KEY_PROVIDER", "file") == "openbao":
+    if env.get("CONNECT_KEY_PROVIDER", "file") == "openbao":
         return OpenBaoSigner(
-            httpx.AsyncClient(base_url=env.get("CONNECTIONS_OPENBAO_URL", "")),
-            token=_secret_file(env["CONNECTIONS_OPENBAO_TOKEN_FILE"]),
-            key=env.get("CONNECTIONS_OPENBAO_JOURNAL_KEY", "papaia-connections-journal"),
+            httpx.AsyncClient(base_url=env.get("CONNECT_OPENBAO_URL", "")),
+            token=_secret_file(env["CONNECT_OPENBAO_TOKEN_FILE"]),
+            key=env.get("CONNECT_OPENBAO_JOURNAL_KEY", "papaia-connect-journal"),
         )
     return FileSigner.open_or_create(
-        Path(env.get("CONNECTIONS_KEY_DIR", "/var/lib/connections/keys")),
+        Path(env.get("CONNECT_KEY_DIR", "/var/lib/connect/keys")),
         # Entries written before marks existed need no key; once one entry is
         # marked, a lost key must stop the start.
         may_create=not any(e.v == 2 for e in await store.journal()),  # noqa: PLR2004
@@ -266,46 +266,46 @@ def person_rules(env: Mapping[str, str]) -> tuple[int, frozenset[str], dict[str,
     Under kritis a mandate ends after 30 days at most, and a service whose
     gate can bring the person's token never works without it.
     """
-    gates = _pairs(env.get("CONNECTIONS_DELEGATE_CLIENTS", ""))
-    named = frozenset(filter(None, env.get("CONNECTIONS_PERSON_TOKEN_SERVICES", "").split(",")))
-    kritis = env.get("CONNECTIONS_PROFILE") == "kritis"
-    raw = env.get("CONNECTIONS_MANDATE_DAYS", "")
+    gates = _pairs(env.get("CONNECT_DELEGATE_CLIENTS", ""))
+    named = frozenset(filter(None, env.get("CONNECT_PERSON_TOKEN_SERVICES", "").split(",")))
+    kritis = env.get("CONNECT_PROFILE") == "kritis"
+    raw = env.get("CONNECT_MANDATE_DAYS", "")
     try:
         days = int(raw) if raw else (KRITIS_MANDATE_DAYS if kritis else 0)
     except ValueError:
-        raise RegistryError("CONNECTIONS-INVALID", "mandate days") from None
+        raise RegistryError("CONNECT-INVALID", "mandate days") from None
     if days < 0 or (kritis and not 0 < days <= KRITIS_MANDATE_DAYS):
-        raise RegistryError("CONNECTIONS-INVALID", "kritis: mandates end within 30 days")
+        raise RegistryError("CONNECT-INVALID", "kritis: mandates end within 30 days")
     if kritis:
         named |= frozenset(gates.values())
     return days, named, gates
 
 
 def _pkcs11_token(env: Mapping[str, str]) -> Pkcs11Token:
-    """The logged-in token of `CONNECTIONS_PKCS11_*`; the PIN only from a file."""
+    """The logged-in token of `CONNECT_PKCS11_*`; the PIN only from a file."""
     try:
-        from papaia_connections.hsm import Pkcs11Token  # noqa: PLC0415 - optional extra
+        from papaia_connect.hsm import Pkcs11Token  # noqa: PLC0415 - optional extra
     except ImportError:
         raise RegistryError(
-            "CONNECTIONS-KEYS", "the key provider pkcs11 needs the extra papaia-connections[hsm]"
+            "CONNECT-KEYS", "the key provider pkcs11 needs the extra papaia-connect[hsm]"
         ) from None
     try:
-        module = env["CONNECTIONS_PKCS11_MODULE"]
-        label = env["CONNECTIONS_PKCS11_TOKEN_LABEL"]
-        pin_file = env["CONNECTIONS_PKCS11_PIN_FILE"]
+        module = env["CONNECT_PKCS11_MODULE"]
+        label = env["CONNECT_PKCS11_TOKEN_LABEL"]
+        pin_file = env["CONNECT_PKCS11_PIN_FILE"]
     except KeyError as missing:
-        raise RegistryError("CONNECTIONS-KEYS", f"{missing.args[0]} is not set") from None
+        raise RegistryError("CONNECT-KEYS", f"{missing.args[0]} is not set") from None
     return Pkcs11Token.open(module, label, _secret_file(pin_file))
 
 
 async def _pkcs11_keys(
     env: Mapping[str, str], in_use: set[str], *, kritis: bool
 ) -> tuple[KeyProvider, set[str]]:
-    from papaia_connections.hsm import Pkcs11Keys  # noqa: PLC0415 - optional extra
+    from papaia_connect.hsm import Pkcs11Keys  # noqa: PLC0415 - optional extra
 
     keys = await Pkcs11Keys.open(
         _pkcs11_token(env),
-        env.get("CONNECTIONS_PKCS11_KEY_LABEL", "papaia-connections"),
+        env.get("CONNECT_PKCS11_KEY_LABEL", "papaia-connect"),
         # Generated in the token on a first start only; never in the profile
         # kritis, where the key is made by the key custodians beforehand.
         may_create=not in_use and not kritis,
@@ -314,20 +314,20 @@ async def _pkcs11_keys(
 
 
 async def _pkcs11_signer(env: Mapping[str, str], store: Store) -> Signer:
-    from papaia_connections.hsm import Pkcs11Signer  # noqa: PLC0415 - optional extra
+    from papaia_connect.hsm import Pkcs11Signer  # noqa: PLC0415 - optional extra
 
-    kritis = env.get("CONNECTIONS_PROFILE", "standard") == "kritis"
+    kritis = env.get("CONNECT_PROFILE", "standard") == "kritis"
     marked = any(e.v == 2 for e in await store.journal())  # noqa: PLR2004
     return await Pkcs11Signer.open(
         _pkcs11_token(env),
-        env.get("CONNECTIONS_PKCS11_JOURNAL_KEY_LABEL", "papaia-connections-journal"),
+        env.get("CONNECT_PKCS11_JOURNAL_KEY_LABEL", "papaia-connect-journal"),
         may_create=not marked and not kritis,
     )
 
 
 async def verify_command(env: Mapping[str, str]) -> int:
     """`verify-journal`: 0 when chain and marks hold, 1 with the first bad entry."""
-    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
+    store = await DbStore.connect(env["CONNECT_DB_URL"], max_size=2)
     try:
         ok, at = await verify_journal(await store.journal(), await signer_from_env(env, store))
     finally:
@@ -339,34 +339,32 @@ async def verify_command(env: Mapping[str, str]) -> int:
 def worm_targets_from_env(env: Mapping[str, str], http: httpx.AsyncClient) -> list[WormTarget]:
     """The write-once targets of the journal copy: a directory, a bucket, or both."""
     targets: list[WormTarget] = []
-    if env.get("CONNECTIONS_WORM_DIR"):
-        targets.append(DirTarget(Path(env["CONNECTIONS_WORM_DIR"])))
-    if env.get("CONNECTIONS_WORM_S3_URL"):
-        url = env["CONNECTIONS_WORM_S3_URL"]
-        if env.get("CONNECTIONS_PROFILE", "standard") == "kritis" and not url.startswith(
-            "https://"
-        ):
-            raise RegistryError("CONNECTIONS-INVALID", "the journal storage needs https")
+    if env.get("CONNECT_WORM_DIR"):
+        targets.append(DirTarget(Path(env["CONNECT_WORM_DIR"])))
+    if env.get("CONNECT_WORM_S3_URL"):
+        url = env["CONNECT_WORM_S3_URL"]
+        if env.get("CONNECT_PROFILE", "standard") == "kritis" and not url.startswith("https://"):
+            raise RegistryError("CONNECT-INVALID", "the journal storage needs https")
         try:
-            days = int(env.get("CONNECTIONS_WORM_RETENTION_DAYS", str(RETENTION_DAYS)))
-            bucket = env["CONNECTIONS_WORM_S3_BUCKET"]
-            access = _secret_file(env["CONNECTIONS_WORM_S3_ACCESS_KEY_FILE"])
-            secret = _secret_file(env["CONNECTIONS_WORM_S3_SECRET_KEY_FILE"])
+            days = int(env.get("CONNECT_WORM_RETENTION_DAYS", str(RETENTION_DAYS)))
+            bucket = env["CONNECT_WORM_S3_BUCKET"]
+            access = _secret_file(env["CONNECT_WORM_S3_ACCESS_KEY_FILE"])
+            secret = _secret_file(env["CONNECT_WORM_S3_SECRET_KEY_FILE"])
         except KeyError as missing:
-            raise RegistryError("CONNECTIONS-INVALID", f"{missing.args[0]} is not set") from None
+            raise RegistryError("CONNECT-INVALID", f"{missing.args[0]} is not set") from None
         except ValueError:
             days = 0
         if days < 1:
-            raise RegistryError("CONNECTIONS-INVALID", "retention of the journal copy in days")
+            raise RegistryError("CONNECT-INVALID", "retention of the journal copy in days")
         targets.append(
             S3Target(
                 http,
                 endpoint=url,
                 bucket=bucket,
-                region=env.get("CONNECTIONS_WORM_S3_REGION", "us-east-1"),
+                region=env.get("CONNECT_WORM_S3_REGION", "us-east-1"),
                 access_key=access,
                 secret_key=secret,
-                prefix=env.get("CONNECTIONS_WORM_S3_PREFIX", "journal/"),
+                prefix=env.get("CONNECT_WORM_S3_PREFIX", "journal/"),
                 retention_days=days,
             )
         )
@@ -374,11 +372,11 @@ def worm_targets_from_env(env: Mapping[str, str], http: httpx.AsyncClient) -> li
 
 
 def export_every(args: list[str], env: Mapping[str, str]) -> float | None:
-    """Seconds between exports: `--every N` or `CONNECTIONS_WORM_EVERY_S`; None runs once."""
-    raw = env.get("CONNECTIONS_WORM_EVERY_S", "") or None
+    """Seconds between exports: `--every N` or `CONNECT_WORM_EVERY_S`; None runs once."""
+    raw = env.get("CONNECT_WORM_EVERY_S", "") or None
     if args:
         if len(args) != 2 or args[0] != "--every":  # noqa: PLR2004
-            raise RegistryError("CONNECTIONS-INVALID", "usage: export-journal [--every SECONDS]")
+            raise RegistryError("CONNECT-INVALID", "usage: export-journal [--every SECONDS]")
         raw = args[1]
     if raw is None:
         return None
@@ -387,7 +385,7 @@ def export_every(args: list[str], env: Mapping[str, str]) -> float | None:
     except ValueError:
         every = 0.0
     if every <= 0:
-        raise RegistryError("CONNECTIONS-INVALID", "the export interval must be above 0 s")
+        raise RegistryError("CONNECT-INVALID", "the export interval must be above 0 s")
     return every
 
 
@@ -416,17 +414,17 @@ async def export_command(
     Once: prints one line per target, exit 1 on any failure. With an
     interval it runs until SIGTERM (or `stop`) and logs one line per target
     and run (`journal export ok target=...` or `journal export failed
-    target=...`); `CONNECTIONS_WORM_MAX_FAILURES` failed runs in a row end it
+    target=...`); `CONNECT_WORM_MAX_FAILURES` failed runs in a row end it
     with exit 1. Only one process exports at a time (advisory lock).
     """
     async with httpx.AsyncClient() as probe:
         configured = bool(worm_targets_from_env(env, probe))
     if not configured:
-        print("no journal storage configured (CONNECTIONS_WORM_*)")  # noqa: T201
+        print("no journal storage configured (CONNECT_WORM_*)")  # noqa: T201
         # As a service without a storage the copy is switched off and stops;
         # kritis needs the copy, and a single run was asked for one.
         return 0 if every is not None and profile_of(env) != "kritis" else 1
-    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=3)
+    store = await DbStore.connect(env["CONNECT_DB_URL"], max_size=3)
     try:
         async with httpx.AsyncClient() as http:
             targets = worm_targets_from_env(env, http)
@@ -453,7 +451,7 @@ async def export_command(
                 once,
                 every=every,
                 stop=stop or asyncio.Event(),
-                max_failures=int(env.get("CONNECTIONS_WORM_MAX_FAILURES", "0") or "0"),
+                max_failures=int(env.get("CONNECT_WORM_MAX_FAILURES", "0") or "0"),
             )
             export_log.info(
                 "journal export stopped runs=%d failures=%d", stats.runs, stats.failures
@@ -477,13 +475,13 @@ async def init_keys_command(env: Mapping[str, str]) -> int:
 
     Prints key labels and ids only. Refuses when either key exists already.
     """
-    key = env.get("CONNECTIONS_PKCS11_KEY_LABEL", "papaia-connections")
-    journal = env.get("CONNECTIONS_PKCS11_JOURNAL_KEY_LABEL", "papaia-connections-journal")
+    key = env.get("CONNECT_PKCS11_KEY_LABEL", "papaia-connect")
+    journal = env.get("CONNECT_PKCS11_JOURNAL_KEY_LABEL", "papaia-connect-journal")
     if key == journal:
         print("no keys created: the master key and the journal key must differ in their labels")  # noqa: T201
         return 1
     try:
-        from papaia_connections.hsm import create_keys  # noqa: PLC0415 - optional extra
+        from papaia_connect.hsm import create_keys  # noqa: PLC0415 - optional extra
 
         kids = await create_keys(_pkcs11_token(env), key, journal)
     except (RegistryError, ImportError) as exc:
@@ -496,7 +494,7 @@ async def init_keys_command(env: Mapping[str, str]) -> int:
 
 async def verify_export_command(env: Mapping[str, str]) -> int:
     """`verify-export`: read every copy back and compare it with the database."""
-    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
+    store = await DbStore.connect(env["CONNECT_DB_URL"], max_size=2)
     failed = False
     try:
         async with httpx.AsyncClient() as http:
@@ -526,7 +524,7 @@ async def rotate_keys(registry: Registry) -> int:
 
 async def rotate_keys_command(env: Mapping[str, str]) -> int:
     """`rotate-keys`: new master key, every credential sealed again, old keys removed."""
-    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
+    store = await DbStore.connect(env["CONNECT_DB_URL"], max_size=2)
     try:
         async with httpx.AsyncClient() as http:
             keys = await keys_from_env(env, store, http)
@@ -536,11 +534,11 @@ async def rotate_keys_command(env: Mapping[str, str]) -> int:
         await store.pool.close()
 
 
-EXPORT_FORMAT = "papaia.connections-export/1"
+EXPORT_FORMAT = "papaia.connect-export/1"
 
 
 async def export_exit(store: Store) -> dict[str, Any]:
-    """Targets, accounts and mandates in the open format `schemas/connections-export-1.json`.
+    """Targets, accounts and mandates in the open format `schemas/connect-export-1.json`.
 
     Credentials are not part of it, neither clear nor sealed: there is no way
     to take them out of the registry.
@@ -595,7 +593,7 @@ async def export_exit_command(env: Mapping[str, str], args: list[str]) -> int:
     if len(args) != 2 or args[0] != "--out":  # noqa: PLR2004
         print("usage: export-exit --out FILE")  # noqa: T201
         return 2
-    store = await DbStore.connect(env["CONNECTIONS_DB_URL"], max_size=2)
+    store = await DbStore.connect(env["CONNECT_DB_URL"], max_size=2)
     try:
         exported = await export_exit(store)
     finally:
@@ -767,14 +765,14 @@ def registered_callers(services: Mapping[str, str], gates: Mapping[str, str]) ->
 
 def main() -> None:
     env = {**os.environ}
-    env["CONNECTIONS_PROFILE"] = profile_of(env)
+    env["CONNECT_PROFILE"] = profile_of(env)
     strict = openssl_conf_for(env)
     if strict is not None:
         # OpenSSL reads its configuration once at start; only hybrid
         # post-quantum groups in the profile kritis.
         os.execve(  # noqa: S606 - the same interpreter and module
             sys.executable,
-            [sys.executable, "-m", "papaia_connections.main", *sys.argv[1:]],
+            [sys.executable, "-m", "papaia_connect.main", *sys.argv[1:]],
             {**os.environ, "OPENSSL_CONF": strict},
         )
     # The journal lines go to the service log for a collector outside the host.
@@ -782,18 +780,18 @@ def main() -> None:
     code = command(sys.argv[1:], env)
     if code is not None:
         sys.exit(code)
-    dsn = env["CONNECTIONS_DB_URL"]
+    dsn = env["CONNECT_DB_URL"]
     # Migrations run as the owner of the schema in the init container
-    # (`migrate`); the service itself as a member of connections_app, which
+    # (`migrate`); the service itself as a member of connect_app, which
     # cannot change the journal's triggers and never sees the owner's login.
     # The four-eyes rule of the platform catalog (approvals.four_eyes).
     four_eyes = FourEyes.from_env(env)
-    services = _pairs(env.get("CONNECTIONS_SERVICE_CLIENTS", ""))
+    services = _pairs(env.get("CONNECT_SERVICE_CLIENTS", ""))
     mandate_days, person_token_services, gates = person_rules(env)
     registered_callers(services, gates)
-    profile = env["CONNECTIONS_PROFILE"]
+    profile = env["CONNECT_PROFILE"]
     tls = server_context(env)
-    audience = env.get("CONNECTIONS_AUDIENCE", "papaia-connections")
+    audience = env.get("CONNECT_AUDIENCE", "papaia-connect")
     audit_transport = transport_from_env(env)
 
     async def serve() -> None:
@@ -801,10 +799,10 @@ def main() -> None:
         store = await service_store(env, dsn)
         http = httpx.AsyncClient()
         verifier = TokenVerifier.from_issuer(
-            env["CONNECTIONS_OIDC_ISSUER"],
+            env["CONNECT_OIDC_ISSUER"],
             http,
             audience=audience,
-            person_clients=set(filter(None, env.get("CONNECTIONS_PERSON_CLIENTS", "").split(","))),
+            person_clients=set(filter(None, env.get("CONNECT_PERSON_CLIENTS", "").split(","))),
             service_clients=services,
             delegate_clients=gates,
         )
@@ -817,14 +815,14 @@ def main() -> None:
             four_eyes=four_eyes,
             profile=profile,
             signer=signer,
-            persons_per_hour=int(env.get("CONNECTIONS_USE_PERSONS_PER_HOUR", "500")),
+            persons_per_hour=int(env.get("CONNECT_USE_PERSONS_PER_HOUR", "500")),
             mandate_days=mandate_days,
             person_token_services=person_token_services,
         )
         config = uvicorn.Config(
             create_app(registry, verifier, audience=audience),
             host="0.0.0.0",  # noqa: S104 - inside its container network
-            port=int(env.get("CONNECTIONS_PORT", "8080")),
+            port=int(env.get("CONNECT_PORT", "8080")),
             log_level="info",
             timeout_graceful_shutdown=GRACE_S,
         )
@@ -842,8 +840,8 @@ def main() -> None:
         # the rows wait in the outbox and its depth shows under /metrics.
         delivery = None
         if audit_transport is None:
-            logging.getLogger("papaia_connections.audit").warning(
-                "audit delivery is off (CONNECTIONS_AUDIT_*): rows stay in the outbox"
+            logging.getLogger("papaia_connect.audit").warning(
+                "audit delivery is off (CONNECT_AUDIT_*): rows stay in the outbox"
             )
         else:
             writer = store.audit_writer(ThreadedIngestTransport(audit_transport))

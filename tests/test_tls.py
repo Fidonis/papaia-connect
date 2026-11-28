@@ -12,8 +12,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from papaia_connections.model import RegistryError
-from papaia_connections.tls import server_context
+from papaia_connect.model import RegistryError
+from papaia_connect.tls import server_context
 
 
 def cert(tmp_path: Path, name: str) -> tuple[Path, Path]:
@@ -51,50 +51,50 @@ def test_no_tls_settings_mean_plain_http_outside_critical_infrastructure() -> No
 
 def test_critical_infrastructure_refuses_plain_http() -> None:
     with pytest.raises(RegistryError):
-        server_context({"CONNECTIONS_PROFILE": "kritis"})
+        server_context({"CONNECT_PROFILE": "kritis"})
 
 
 def test_tls_is_1_3_only(tmp_path: Path) -> None:
-    crt, key = cert(tmp_path, "connections")
-    ctx = server_context({"CONNECTIONS_TLS_CERT": str(crt), "CONNECTIONS_TLS_KEY": str(key)})
+    crt, key = cert(tmp_path, "connect")
+    ctx = server_context({"CONNECT_TLS_CERT": str(crt), "CONNECT_TLS_KEY": str(key)})
     assert ctx is not None
     assert ctx.minimum_version == ssl.TLSVersion.TLSv1_3
     assert ctx.verify_mode == ssl.CERT_NONE
 
 
 def test_a_client_ca_requires_client_certificates(tmp_path: Path) -> None:
-    crt, key = cert(tmp_path, "connections")
+    crt, key = cert(tmp_path, "connect")
     ca, _ = cert(tmp_path, "services-ca")
     ctx = server_context(
         {
-            "CONNECTIONS_TLS_CERT": str(crt),
-            "CONNECTIONS_TLS_KEY": str(key),
-            "CONNECTIONS_TLS_CLIENT_CA": str(ca),
+            "CONNECT_TLS_CERT": str(crt),
+            "CONNECT_TLS_KEY": str(key),
+            "CONNECT_TLS_CLIENT_CA": str(ca),
         }
     )
     assert ctx is not None and ctx.verify_mode == ssl.CERT_REQUIRED
 
 
 def test_critical_infrastructure_requires_client_certificates(tmp_path: Path) -> None:
-    crt, key = cert(tmp_path, "connections")
+    crt, key = cert(tmp_path, "connect")
     with pytest.raises(RegistryError):
         server_context(
             {
-                "CONNECTIONS_PROFILE": "kritis",
-                "CONNECTIONS_TLS_CERT": str(crt),
-                "CONNECTIONS_TLS_KEY": str(key),
+                "CONNECT_PROFILE": "kritis",
+                "CONNECT_TLS_CERT": str(crt),
+                "CONNECT_TLS_KEY": str(key),
             }
         )
 
 
 def test_critical_infrastructure_offers_only_hybrid_post_quantum_groups(tmp_path: Path) -> None:
-    from papaia_connections.tls import openssl_conf_for  # noqa: PLC0415
+    from papaia_connect.tls import openssl_conf_for  # noqa: PLC0415
 
     strict = tmp_path / "kritis.cnf"
     strict.write_text("Groups = SecP384r1MLKEM1024:X25519MLKEM768\n")
-    env = {"CONNECTIONS_PROFILE": "kritis", "CONNECTIONS_OPENSSL_KRITIS_CONF": str(strict)}
+    env = {"CONNECT_PROFILE": "kritis", "CONNECT_OPENSSL_KRITIS_CONF": str(strict)}
     assert openssl_conf_for(env) == str(strict)
     assert openssl_conf_for({**env, "OPENSSL_CONF": str(strict)}) is None  # already in force
-    assert openssl_conf_for({"CONNECTIONS_PROFILE": "standard"}) is None
+    assert openssl_conf_for({"CONNECT_PROFILE": "standard"}) is None
     with pytest.raises(RegistryError):
-        openssl_conf_for({**env, "CONNECTIONS_OPENSSL_KRITIS_CONF": str(tmp_path / "missing")})
+        openssl_conf_for({**env, "CONNECT_OPENSSL_KRITIS_CONF": str(tmp_path / "missing")})

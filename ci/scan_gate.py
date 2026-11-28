@@ -45,7 +45,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_EXCEPTIONS = REPO_ROOT / "security" / "exceptions.yaml"
-OWN_IMAGE = "ghcr.io/fidonis/papaia-connections"
+OWN_IMAGE = "ghcr.io/fidonis/papaia-connect"
 OWN_NAME = OWN_IMAGE.rsplit("/", 1)[1]
 # The files whose image references count as pinned (`name:tag@sha256:...`).
 PIN_FILES = ("Dockerfile", "Makefile")
@@ -221,7 +221,7 @@ def load_report(path: Path) -> Report:
 
 
 def own_image_label(path: Path) -> str:
-    """`ghcr.io/fidonis/papaia-connections@<index digest>` from the buildx metadata."""
+    """`ghcr.io/fidonis/papaia-connect@<index digest>` from the buildx metadata."""
     try:
         data = json.loads(_read(path, MAX_SMALL_BYTES))
     except json.JSONDecodeError as exc:

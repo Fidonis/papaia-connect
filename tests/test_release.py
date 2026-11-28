@@ -54,10 +54,10 @@ def tree(
     docker_version: str = "0.1.0",
     changelog: str = "## [0.1.0] - 2026-11-23\n\n### Added\n\n- The registry.\n",
     adr_status: str = "accepted",
-    approved_by: str = "connections maintainers, security officer",
+    approved_by: str = "connect maintainers, security officer",
 ) -> Path:
     (tmp_path / "pyproject.toml").write_text(
-        f'[project]\nname = "papaia-connections"\nversion = "{version}"\n', encoding="utf-8"
+        f'[project]\nname = "papaia-connect"\nversion = "{version}"\n', encoding="utf-8"
     )
     (tmp_path / "Dockerfile").write_text(
         f"FROM scratch\nARG VERSION={docker_version}\nARG REVISION=unknown\n", encoding="utf-8"
@@ -172,7 +172,7 @@ def test_the_recorded_digest_is_read_from_the_annotated_tag(repo: Path) -> None:
         "-a",
         "v0.1.0",
         "-m",
-        "papaia-connections 0.1.0",
+        "papaia-connect 0.1.0",
         "-m",
         f"Image-Digest: {DIGEST_A}",
     )
@@ -182,7 +182,7 @@ def test_the_recorded_digest_is_read_from_the_annotated_tag(repo: Path) -> None:
 @pytest.mark.parametrize(
     "message",
     [
-        "papaia-connections 0.1.0",
+        "papaia-connect 0.1.0",
         f"Image-Digest: {DIGEST_A}\nImage-Digest: {DIGEST_B}",
         "Image-Digest: sha256:abc",
         f"Image-Digest: {DIGEST_A.upper()}",
@@ -292,7 +292,7 @@ def test_publish_labels_and_tags_the_image_with_the_version_without_the_v() -> N
 
 def test_the_example_configuration_names_no_client_that_does_not_exist() -> None:
     text = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "connections-web" not in text
+    assert "connect-web" not in text
 
 
 def test_no_unused_form_parser_is_a_runtime_dependency() -> None:
@@ -325,5 +325,5 @@ def test_the_image_ships_the_package_list_of_the_base_image() -> None:
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert (
         "COPY licenses/base-image-packages.md "
-        "/usr/share/licenses/papaia-connections/BASE_IMAGE_PACKAGES.md" in text
+        "/usr/share/licenses/papaia-connect/BASE_IMAGE_PACKAGES.md" in text
     )

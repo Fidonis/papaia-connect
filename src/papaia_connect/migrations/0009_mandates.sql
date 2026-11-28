@@ -7,7 +7,7 @@ CREATE TABLE mandates (
     expires_at timestamptz,
     PRIMARY KEY (account_id, service)
 );
-GRANT SELECT, INSERT, UPDATE, DELETE ON mandates TO connections_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON mandates TO connect_app;
 
 -- Existing choices keep working: mandates without an end.
 INSERT INTO mandates (account_id, service)

@@ -5,7 +5,7 @@
 # configuration through the environment; nothing is written to the checkout.
 # Arguments go to pytest.
 #
-# TEST_PREFIX names the container (default papaia-connections-test);
+# TEST_PREFIX names the container (default papaia-connect-test);
 # TEST_PORT_S3 fixes the host port, else a free one is taken.
 set -euo pipefail
 
@@ -15,7 +15,7 @@ random_hex() {
     od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'
 }
 
-name="${TEST_PREFIX:-papaia-connections-test}-s3-$(random_hex 4)"
+name="${TEST_PREFIX:-papaia-connect-test}-s3-$(random_hex 4)"
 access="worm-$(random_hex 8)"
 secret="$(random_hex 24)"
 S3_CONFIG="$(printf '{"identities":[{"name":"journal-export","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' "${access}" "${secret}")"
@@ -44,8 +44,8 @@ done
 # would otherwise wait for them.
 sleep 5
 
-export CONNECTIONS_TEST_S3_URL="http://127.0.0.1:${port}"
-export CONNECTIONS_TEST_S3_ACCESS_KEY="${access}"
-export CONNECTIONS_TEST_S3_SECRET_KEY="${secret}"
+export CONNECT_TEST_S3_URL="http://127.0.0.1:${port}"
+export CONNECT_TEST_S3_ACCESS_KEY="${access}"
+export CONNECT_TEST_S3_SECRET_KEY="${secret}"
 unset S3_CONFIG
 uv run --locked pytest -q -m s3 "$@"

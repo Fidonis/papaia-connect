@@ -20,7 +20,7 @@ DATA_CLASSES = (
     "special",
     "professional_secret",
 )
-ADMIN_ROLE = "connections-admin"
+ADMIN_ROLE = "connect-admin"
 # Platform role "Bestätigung": the second person of an approval while four eyes are on.
 CONFIRM_ROLE = "papaia-confirm"
 HOST = re.compile(
@@ -37,7 +37,7 @@ SUBJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:-]{0,254}$")
 # The person lets the service use the account, but only while it is there: no
 # running mandate and no token of the person. The only refusal of a use that
 # says more than "not allowed", so a service can tell the person what to do.
-CONSENT_MISSING = "CONNECTIONS-CONSENT-MISSING"
+CONSENT_MISSING = "CONNECT-CONSENT-MISSING"
 
 
 class RegistryError(Exception):

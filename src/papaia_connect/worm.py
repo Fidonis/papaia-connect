@@ -42,9 +42,9 @@ from xml.etree import ElementTree
 
 import httpx
 
-from papaia_connections.journal import Signer, verify_journal, verify_structure
-from papaia_connections.model import JournalEntry, RegistryError
-from papaia_connections.store import Store
+from papaia_connect.journal import Signer, verify_journal, verify_structure
+from papaia_connect.model import JournalEntry, RegistryError
+from papaia_connect.store import Store
 
 BATCH = 1000
 NAME = re.compile(r"^journal-(\d{12})-(\d{12})-([0-9a-f]{64})\.ndjson$")
@@ -54,7 +54,7 @@ S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
 
 
 def _error(detail: str) -> RegistryError:
-    return RegistryError("CONNECTIONS-JOURNAL", detail)
+    return RegistryError("CONNECT-JOURNAL", detail)
 
 
 def batch_name(entries: Sequence[JournalEntry]) -> str:
@@ -401,7 +401,7 @@ async def verify_export(
     return ExportCheck(True, len(ordered), len(names))
 
 
-log = logging.getLogger("papaia_connections.export")
+log = logging.getLogger("papaia_connect.export")
 JITTER = 0.1
 
 

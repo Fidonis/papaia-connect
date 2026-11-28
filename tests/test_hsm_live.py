@@ -20,10 +20,10 @@ import pytest
 from cryptography.hazmat.primitives.keywrap import aes_key_unwrap_with_padding
 from memory_store import MemoryStore
 
-from papaia_connections.crypto import open_values, rewrap, seal_values
-from papaia_connections.journal import verify_journal
-from papaia_connections.main import keys_from_env, signer_from_env
-from papaia_connections.model import RegistryError
+from papaia_connect.crypto import open_values, rewrap, seal_values
+from papaia_connect.journal import verify_journal
+from papaia_connect.main import keys_from_env, signer_from_env
+from papaia_connect.model import RegistryError
 
 pytestmark = pytest.mark.hsm
 
@@ -65,10 +65,10 @@ def softhsm(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 
 def _env(pin: Path, **extra: str) -> dict[str, str]:
     return {
-        "CONNECTIONS_KEY_PROVIDER": "pkcs11",
-        "CONNECTIONS_PKCS11_MODULE": MODULE,
-        "CONNECTIONS_PKCS11_TOKEN_LABEL": TOKEN,
-        "CONNECTIONS_PKCS11_PIN_FILE": str(pin),
+        "CONNECT_KEY_PROVIDER": "pkcs11",
+        "CONNECT_PKCS11_MODULE": MODULE,
+        "CONNECT_PKCS11_TOKEN_LABEL": TOKEN,
+        "CONNECT_PKCS11_PIN_FILE": str(pin),
         **extra,
     }
 
@@ -78,13 +78,13 @@ def _label() -> str:
 
 
 def _token(pin: Path) -> Any:
-    from papaia_connections.hsm import Pkcs11Token  # noqa: PLC0415
+    from papaia_connect.hsm import Pkcs11Token  # noqa: PLC0415
 
     return Pkcs11Token.open(MODULE, TOKEN, PIN)
 
 
 def test_data_keys_are_wrapped_in_the_token_with_rfc5649(softhsm: Path) -> None:
-    from papaia_connections.hsm import KWP, Pkcs11Keys  # noqa: PLC0415
+    from papaia_connect.hsm import KWP, Pkcs11Keys  # noqa: PLC0415
 
     async def run() -> None:
         label = _label()
@@ -106,7 +106,7 @@ def test_the_token_output_is_rfc5649(softhsm: Path) -> None:
     """Cross-check with an independent implementation on a known throw-away key."""
     from pkcs11.constants import Attribute  # noqa: PLC0415
 
-    from papaia_connections.hsm import _session_key, kwp_wrap, rfc5649_mechanism  # noqa: PLC0415
+    from papaia_connect.hsm import _session_key, kwp_wrap, rfc5649_mechanism  # noqa: PLC0415
 
     token = _token(softhsm)
 
@@ -125,7 +125,7 @@ def test_the_token_output_is_rfc5649(softhsm: Path) -> None:
 
 
 def test_aes_gcm_wrapping_binds_the_account(softhsm: Path) -> None:
-    from papaia_connections.hsm import GCM, Pkcs11Keys  # noqa: PLC0415
+    from papaia_connect.hsm import GCM, Pkcs11Keys  # noqa: PLC0415
 
     async def run() -> None:
         keys = await Pkcs11Keys.open(_token(softhsm), _label(), may_create=True, kwp=False)
@@ -146,7 +146,7 @@ def test_the_master_key_is_generated_in_the_token_and_cannot_leave_it(softhsm: P
     from pkcs11.exceptions import PKCS11Error  # noqa: PLC0415
     from pkcs11.mechanisms import KeyType, Mechanism  # noqa: PLC0415
 
-    from papaia_connections.hsm import Pkcs11Keys  # noqa: PLC0415
+    from papaia_connect.hsm import Pkcs11Keys  # noqa: PLC0415
 
     label = _label()
     token = _token(softhsm)
@@ -183,7 +183,7 @@ def test_a_key_that_could_leave_the_token_is_refused(softhsm: Path) -> None:
     from pkcs11.constants import Attribute  # noqa: PLC0415
     from pkcs11.mechanisms import KeyType  # noqa: PLC0415
 
-    from papaia_connections.hsm import Pkcs11Keys  # noqa: PLC0415
+    from papaia_connect.hsm import Pkcs11Keys  # noqa: PLC0415
 
     label = _label()
     token = _token(softhsm)
@@ -204,7 +204,7 @@ def test_a_key_that_could_leave_the_token_is_refused(softhsm: Path) -> None:
 
 
 def test_rotation_rewraps_and_old_keys_still_unwrap(softhsm: Path) -> None:
-    from papaia_connections.hsm import Pkcs11Keys  # noqa: PLC0415
+    from papaia_connect.hsm import Pkcs11Keys  # noqa: PLC0415
 
     async def run() -> None:
         token = _token(softhsm)
@@ -221,7 +221,7 @@ def test_rotation_rewraps_and_old_keys_still_unwrap(softhsm: Path) -> None:
 
 
 def test_journal_marks_are_computed_in_the_token(softhsm: Path) -> None:
-    from papaia_connections.hsm import Pkcs11Signer  # noqa: PLC0415
+    from papaia_connect.hsm import Pkcs11Signer  # noqa: PLC0415
 
     async def run() -> None:
         signer = await Pkcs11Signer.open(_token(softhsm), _label(), may_create=True)
@@ -239,7 +239,7 @@ def test_journal_marks_are_computed_in_the_token(softhsm: Path) -> None:
 
 
 def test_start_up_with_pkcs11_and_the_profile_kritis(softhsm: Path) -> None:
-    from papaia_connections.hsm import Pkcs11Keys, Pkcs11Signer  # noqa: PLC0415
+    from papaia_connect.hsm import Pkcs11Keys, Pkcs11Signer  # noqa: PLC0415
 
     async def keys(env: dict[str, str], store: MemoryStore) -> Any:
         import httpx  # noqa: PLC0415
@@ -250,10 +250,10 @@ def test_start_up_with_pkcs11_and_the_profile_kritis(softhsm: Path) -> None:
     label, journal = _label(), _label()
     env = _env(
         softhsm,
-        CONNECTIONS_PKCS11_KEY_LABEL=label,
-        CONNECTIONS_PKCS11_JOURNAL_KEY_LABEL=journal,
+        CONNECT_PKCS11_KEY_LABEL=label,
+        CONNECT_PKCS11_JOURNAL_KEY_LABEL=journal,
     )
-    kritis = {**env, "CONNECTIONS_PROFILE": "kritis"}
+    kritis = {**env, "CONNECT_PROFILE": "kritis"}
     # kritis: no key is generated automatically
     with pytest.raises(RegistryError):
         asyncio.run(keys(kritis, MemoryStore()))
@@ -269,7 +269,7 @@ def test_start_up_with_pkcs11_and_the_profile_kritis(softhsm: Path) -> None:
     assert isinstance(asyncio.run(keys(kritis, store)), Pkcs11Keys)
     assert isinstance(asyncio.run(signer_from_env(kritis, store)), Pkcs11Signer)
     # stored credentials whose key the token lacks stop the start
-    lost = {**env, "CONNECTIONS_PKCS11_KEY_LABEL": _label()}
+    lost = {**env, "CONNECT_PKCS11_KEY_LABEL": _label()}
     with pytest.raises(RegistryError):
         asyncio.run(keys(lost, store))
     store._envelopes["a2"] = replace(store._envelopes["a1"], account_id="a2", kid="pkcs11:gone")
@@ -285,8 +285,8 @@ def test_a_wrong_pin_refuses_the_start(softhsm: Path) -> None:
     wrong.chmod(0o600)
     code = (
         "import asyncio, httpx, sys\n"
-        "from papaia_connections.main import keys_from_env\n"
-        "from papaia_connections.model import RegistryError\n"
+        "from papaia_connect.main import keys_from_env\n"
+        "from papaia_connect.model import RegistryError\n"
         "from memory_store import MemoryStore\n"
         "async def go(env):\n"
         "    async with httpx.AsyncClient() as http:\n"
@@ -317,15 +317,15 @@ def test_the_key_ceremony_command_creates_both_keys_once(
 ) -> None:
     from pkcs11.constants import Attribute  # noqa: PLC0415
 
-    from papaia_connections.hsm import Pkcs11Keys, Pkcs11Signer  # noqa: PLC0415
-    from papaia_connections.main import init_keys_command  # noqa: PLC0415
+    from papaia_connect.hsm import Pkcs11Keys, Pkcs11Signer  # noqa: PLC0415
+    from papaia_connect.main import init_keys_command  # noqa: PLC0415
 
     label, journal = _label(), _label()
     kritis = _env(
         softhsm,
-        CONNECTIONS_PROFILE="kritis",
-        CONNECTIONS_PKCS11_KEY_LABEL=label,
-        CONNECTIONS_PKCS11_JOURNAL_KEY_LABEL=journal,
+        CONNECT_PROFILE="kritis",
+        CONNECT_PKCS11_KEY_LABEL=label,
+        CONNECT_PKCS11_JOURNAL_KEY_LABEL=journal,
     )
     assert asyncio.run(init_keys_command(kritis)) == 0
     out = capsys.readouterr().out
@@ -360,15 +360,13 @@ def test_the_key_ceremony_creates_nothing_if_one_key_exists(
 ) -> None:
     from pkcs11.constants import Attribute  # noqa: PLC0415
 
-    from papaia_connections.hsm import Pkcs11Signer  # noqa: PLC0415
-    from papaia_connections.main import init_keys_command  # noqa: PLC0415
+    from papaia_connect.hsm import Pkcs11Signer  # noqa: PLC0415
+    from papaia_connect.main import init_keys_command  # noqa: PLC0415
 
     label, journal = _label(), _label()
     token = _token(softhsm)
     asyncio.run(Pkcs11Signer.open(token, journal, may_create=True))
-    env = _env(
-        softhsm, CONNECTIONS_PKCS11_KEY_LABEL=label, CONNECTIONS_PKCS11_JOURNAL_KEY_LABEL=journal
-    )
+    env = _env(softhsm, CONNECT_PKCS11_KEY_LABEL=label, CONNECT_PKCS11_JOURNAL_KEY_LABEL=journal)
     assert asyncio.run(init_keys_command(env)) == 1
     assert "exists already" in capsys.readouterr().out
     found = asyncio.run(token.run(lambda s: list(s.get_objects({Attribute.LABEL: label}))))

@@ -1,6 +1,6 @@
 # Schlüsseltausch im Verbindungsregister
 
-Gilt für die Ablage `connections/credentials` (gespeicherte Zugangsdaten). Der
+Gilt für die Ablage `connect/credentials` (gespeicherte Zugangsdaten). Der
 Tausch läuft im Betrieb. Eine Nutzung, die genau in den Augenblick des Tauschs
 fällt, kann einmal mit einem Fehler enden und gelingt bei der Wiederholung.
 
@@ -11,14 +11,14 @@ fällt, kann einmal mit einem Fehler enden und gelingt bei der Wiederholung.
   fremde Hände gelangt sein kann,
 - nach dem Ausscheiden einer Person mit Zugriff auf das Schlüssel-Volume.
 
-## Ablauf mit Schlüsseldateien (`CONNECTIONS_KEY_PROVIDER=file`)
+## Ablauf mit Schlüsseldateien (`CONNECT_KEY_PROVIDER=file`)
 
 1. Sicherung von Datenbank und Schlüssel-Volume anlegen (beide gehören
    zusammen; eine Datenbank ohne ihre Schlüssel ist nicht lesbar).
 2. Im Container des Registers ausführen:
 
    ```sh
-   python -m papaia_connections.main rotate-keys
+   python -m papaia_connect.main rotate-keys
    ```
 
    Der Befehl legt einen neuen Hauptschlüssel an, verschlüsselt jeden
@@ -26,10 +26,10 @@ fällt, kann einmal mit einem Fehler enden und gelingt bei der Wiederholung.
    löscht die Schlüsseldateien, die nichts mehr brauchen. Ausgabe, Beispiel:
    `12 credentials re-encrypted under k2, retired: k1`. Die Ausgabe nennt nur
    Anzahlen und Schlüsselkennungen.
-3. Prüfen: `python -m papaia_connections.main verify-journal` meldet
+3. Prüfen: `python -m papaia_connect.main verify-journal` meldet
    `journal ok`; im Journal stehen `keys.rotated` und `keys.retired`, im Audit
    eine Zeile `config_changed` des Schreibers
-   `papaia-connections/rotate-keys`. Eine Nutzung eines Kontos funktioniert
+   `papaia-connect/rotate-keys`. Eine Nutzung eines Kontos funktioniert
    weiter.
 4. Neue Sicherung von Datenbank und Schlüssel-Volume anlegen. Ältere
    Sicherungen enthalten den alten Schlüssel und die alten Daten; sie nach dem
@@ -47,7 +47,7 @@ erneut ausführen.
 
 1. Neue Schlüsselversion im Schlüsseldienst erzeugen bzw. den neuen Schlüssel
    im Hardwaremodul in der Schlüsselzeremonie anlegen.
-2. `python -m papaia_connections.main rotate-keys` ausführen; alle Zugänge
+2. `python -m papaia_connect.main rotate-keys` ausführen; alle Zugänge
    werden unter dem aktiven Schlüssel neu verschlüsselt.
 3. Die alte Schlüsselversion im Schlüsseldienst für die Entschlüsselung
    sperren bzw. den alten Schlüssel im Hardwaremodul nach dessen Verfahren

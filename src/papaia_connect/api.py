@@ -8,7 +8,7 @@ Two kinds of callers, both with a token of the platform's identity provider:
   fetch credentials sealed for one call. A service token never manages
   accounts.
 
-Every route is one operation of the catalog entry `connections`
+Every route is one operation of the catalog entry `connect`
 (`deploy/catalog/exposes.yaml`). A request body is an object with the fields
 of its operation only. Uses, writes, deletes, refusals and calls of services
 leave an audit row with the correlation id of the request
@@ -40,7 +40,7 @@ from papaia_kit.correlation import correlation_id_from_headers
 from papaia_kit.errors import build_envelope, is_known_code
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from papaia_connections.audit import (
+from papaia_connect.audit import (
     PENDING,
     SOURCE,
     Operation,
@@ -49,7 +49,7 @@ from papaia_connections.audit import (
     operation_event,
     refer,
 )
-from papaia_connections.model import (
+from papaia_connect.model import (
     CONSENT_MISSING,
     SUBJECT_MAX,
     Account,
@@ -57,10 +57,10 @@ from papaia_connections.model import (
     RegistryError,
     Target,
 )
-from papaia_connections.registry import NONCE_MAX, Registry
-from papaia_connections.service_accounts import service_account
+from papaia_connect.registry import NONCE_MAX, Registry
+from papaia_connect.service_accounts import service_account
 
-log = logging.getLogger("papaia_connections.api")
+log = logging.getLogger("papaia_connect.api")
 
 READY_TIMEOUT_S = 2.0
 # Requests are small; anything larger is refused before it is parsed.
@@ -80,17 +80,17 @@ USE_RATE = (100, 50.0)
 # (forbidden_or_not_found: 404). Refusals of a known object answer 403; every
 # status must be one the kit allows for the class of the code (tests).
 STATUS = {
-    "CONNECTIONS-FORBIDDEN": 403,
-    "CONNECTIONS-NOT-ALLOWED": 403,
+    "CONNECT-FORBIDDEN": 403,
+    "CONNECT-NOT-ALLOWED": 403,
     CONSENT_MISSING: 403,
-    "CONNECTIONS-FOUR-EYES": 403,
-    "CONNECTIONS-TARGET-NOT-APPROVED": 403,
+    "CONNECT-FOUR-EYES": 403,
+    "CONNECT-TARGET-NOT-APPROVED": 403,
 }
 # Code of a failure the registry did not expect; its text is never shown.
-GENERIC_CODE = "CONNECTIONS-ERROR"
+GENERIC_CODE = "CONNECT-ERROR"
 # Answers of the framework itself (no route, method not served).
-FRAMEWORK_CODES = {404: "CONNECTIONS-NOT-FOUND"}
-FRAMEWORK_DEFAULT = "CONNECTIONS-INVALID"
+FRAMEWORK_CODES = {404: "CONNECT-NOT-FOUND"}
+FRAMEWORK_DEFAULT = "CONNECT-INVALID"
 CLIENT_ERRORS = (400, 500)
 LANGUAGES = ("de", "en")
 ACCEPT_LANGUAGE_MAX = 256
@@ -147,12 +147,12 @@ class Caller:
 
     def as_person(self) -> Person:
         if self.kind != "person":
-            raise RegistryError("CONNECTIONS-FORBIDDEN")
+            raise RegistryError("CONNECT-FORBIDDEN")
         return Person(self.name, self.groups, self.roles)
 
     def as_service(self) -> str:
         if self.kind not in ("service", "delegated"):
-            raise RegistryError("CONNECTIONS-FORBIDDEN")
+            raise RegistryError("CONNECT-FORBIDDEN")
         return self.name
 
 
@@ -241,19 +241,17 @@ class Metrics:
         self.sums[route] = self.sums.get(route, 0.0) + seconds
 
     def render(self, held: int) -> str:
-        out = ["# TYPE connections_requests_total counter"]
+        out = ["# TYPE connect_requests_total counter"]
         for (route, code), n in sorted(self.counts.items()):
-            out.append(f'connections_requests_total{{route="{route}",code="{code}"}} {n}')
-        out.append("# TYPE connections_request_seconds histogram")
+            out.append(f'connect_requests_total{{route="{route}",code="{code}"}} {n}')
+        out.append("# TYPE connect_request_seconds histogram")
         for route, buckets in sorted(self.latency.items()):
             for bound, n in zip((*BUCKETS, "+Inf"), buckets, strict=True):
-                out.append(
-                    f'connections_request_seconds_bucket{{route="{route}",le="{bound}"}} {n}'
-                )
-            out.append(f'connections_request_seconds_sum{{route="{route}"}} {self.sums[route]:.6f}')
-            out.append(f'connections_request_seconds_count{{route="{route}"}} {buckets[-1]}')
-        out.append("# TYPE connections_services_held gauge")
-        out.append(f"connections_services_held {held}")
+                out.append(f'connect_request_seconds_bucket{{route="{route}",le="{bound}"}} {n}')
+            out.append(f'connect_request_seconds_sum{{route="{route}"}} {self.sums[route]:.6f}')
+            out.append(f'connect_request_seconds_count{{route="{route}"}} {buckets[-1]}')
+        out.append("# TYPE connect_services_held gauge")
+        out.append(f"connect_services_held {held}")
         return "\n".join(out) + "\n"
 
 
@@ -281,20 +279,20 @@ async def _json(request: Request, *fields: str) -> dict[str, Any]:
     """The body as an object with fields of `fields` only."""
     declared = request.headers.get("Content-Length", "")
     if declared.isdigit() and int(declared) > BODY_MAX:
-        raise RegistryError("CONNECTIONS-TOO-LARGE")
+        raise RegistryError("CONNECT-TOO-LARGE")
     raw = b""
     async for chunk in request.stream():
         raw += chunk
         if len(raw) > BODY_MAX:
-            raise RegistryError("CONNECTIONS-TOO-LARGE")
+            raise RegistryError("CONNECT-TOO-LARGE")
     try:
         body = json.loads(raw)
     except ValueError:
-        raise RegistryError("CONNECTIONS-INVALID", "body is not JSON") from None
+        raise RegistryError("CONNECT-INVALID", "body is not JSON") from None
     if not isinstance(body, dict):
-        raise RegistryError("CONNECTIONS-INVALID", "body must be an object")
+        raise RegistryError("CONNECT-INVALID", "body must be an object")
     if not set(body) <= set(fields):
-        raise RegistryError("CONNECTIONS-INVALID", "unknown field")
+        raise RegistryError("CONNECT-INVALID", "unknown field")
     return body
 
 
@@ -302,16 +300,16 @@ def _text(body: dict[str, Any], name: str, limit: int) -> str:
     """A field that is a text of 1 to `limit` characters; nothing is converted."""
     value = body.get(name)
     if not isinstance(value, str) or not 0 < len(value) <= limit:
-        raise RegistryError("CONNECTIONS-INVALID", name)
+        raise RegistryError("CONNECT-INVALID", name)
     return value
 
 
 def _secret(value: Any) -> dict[str, str]:
     if not isinstance(value, dict) or not 0 < len(value) <= SECRET_FIELDS_MAX:
-        raise RegistryError("CONNECTIONS-INVALID", "secret")
+        raise RegistryError("CONNECT-INVALID", "secret")
     out = {str(k): str(v) for k, v in value.items()}
     if any(len(k) > SECRET_KEY_MAX or len(v) > SECRET_VALUE_MAX for k, v in out.items()):
-        raise RegistryError("CONNECTIONS-INVALID", "secret too large")
+        raise RegistryError("CONNECT-INVALID", "secret too large")
     return out
 
 
@@ -328,7 +326,7 @@ def create_app(  # noqa: C901, PLR0915
         """The service calling a use endpoint, within its rate."""
         service = caller.as_service()
         if not bucket.take(service):
-            raise RegistryError("CONNECTIONS-RATE")
+            raise RegistryError("CONNECT-RATE")
         return service
 
     def for_person(caller: Caller, body: dict[str, Any]) -> str:
@@ -336,12 +334,12 @@ def create_app(  # noqa: C901, PLR0915
         named = body.get("person")
         if caller.kind == "delegated":
             if named not in (None, "", caller.on_behalf):
-                raise RegistryError("CONNECTIONS-FORBIDDEN")
+                raise RegistryError("CONNECT-FORBIDDEN")
             return caller.on_behalf
         return _text(body, "person", SUBJECT_MAX)
 
     metrics = Metrics()
-    app = FastAPI(title="papaia-connections", openapi_url=None, docs_url=None, redoc_url=None)
+    app = FastAPI(title="papaia-connect", openapi_url=None, docs_url=None, redoc_url=None)
 
     async def framework_error(request: Request, exc: Exception) -> Response:
         """No route or method not served: the same envelope as every other refusal."""
@@ -401,7 +399,7 @@ def create_app(  # noqa: C901, PLR0915
                     or not caller.acting()[0]
                     or (caller.kind == "service" and not caller.account)
                 ):
-                    return _error("CONNECTIONS-UNAUTHENTICATED", correlation_id, _language(request))
+                    return _error("CONNECT-UNAUTHENTICATED", correlation_id, _language(request))
                 sub, account = caller.acting()
                 pending = Pending(
                     operation_event(
@@ -496,7 +494,7 @@ def create_app(  # noqa: C901, PLR0915
     @route("GET", "/api/v1/services/held", op="list_held_services", effect="read")
     async def held(request: Request, caller: Caller) -> Response:
         if not caller.as_person().admin:
-            raise RegistryError("CONNECTIONS-FORBIDDEN")
+            raise RegistryError("CONNECT-FORBIDDEN")
         return JSONResponse({"held": sorted(await registry.store.holds())})
 
     @route("POST", "/api/v1/services/{service}/release", 204, op="release_service", effect="write")
@@ -541,7 +539,7 @@ def create_app(  # noqa: C901, PLR0915
         secret = _secret(body.get("secret"))
         services = body.get("services")
         if services is not None and not isinstance(services, list):
-            raise RegistryError("CONNECTIONS-INVALID", "services")
+            raise RegistryError("CONNECT-INVALID", "services")
         account = await registry.add_account(
             person,
             str(body.get("target", "")),
@@ -561,7 +559,7 @@ def create_app(  # noqa: C901, PLR0915
         body = await _json(request, "services")
         services = body.get("services")
         if not isinstance(services, list):
-            raise RegistryError("CONNECTIONS-INVALID", "services")
+            raise RegistryError("CONNECT-INVALID", "services")
         account = await registry.set_services(
             caller.as_person(), request.path_params["account_id"], [str(s) for s in services]
         )
@@ -580,7 +578,7 @@ def create_app(  # noqa: C901, PLR0915
         body = await _json(request, "person", "protocol")
         person, protocol = for_person(caller, body), body.get("protocol")
         if protocol is not None and not isinstance(protocol, str):
-            raise RegistryError("CONNECTIONS-INVALID", "protocol")
+            raise RegistryError("CONNECT-INVALID", "protocol")
         accounts = await registry.usable(
             service, person, protocol=protocol, by_person=caller.kind == "delegated"
         )

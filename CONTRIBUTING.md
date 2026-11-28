@@ -1,6 +1,6 @@
-# Contributing to papaia Connections
+# Contributing to papaia Connect
 
-Thanks for considering a contribution to papaia Connections! This document
+Thanks for considering a contribution to papaia Connect! This document
 describes how to file issues, propose changes, and what is expected from
 contributors.
 
@@ -11,8 +11,8 @@ focused on the project.
 
 ## Where to ask questions
 
-- **General questions, ideas, brainstorming** → [GitHub Discussions](https://github.com/Fidonis/papaia-connections/discussions)
-- **Bugs, feature requests, documentation issues** → [GitHub Issues](https://github.com/Fidonis/papaia-connections/issues), using the [issue templates](https://github.com/Fidonis/papaia-connections/issues/new/choose)
+- **General questions, ideas, brainstorming** → [GitHub Discussions](https://github.com/Fidonis/papaia-connect/discussions)
+- **Bugs, feature requests, documentation issues** → [GitHub Issues](https://github.com/Fidonis/papaia-connect/issues), using the [issue templates](https://github.com/Fidonis/papaia-connect/issues/new/choose)
 - **Security vulnerabilities** → e-mail to `security@fidonis.de`, never a public issue (see [SECURITY.md](SECURITY.md))
 
 ## Reporting bugs and requesting features
@@ -140,7 +140,7 @@ in `license-exceptions.toml` with an ADR under `docs/adr/`.
 
 ## Trademarks
 
-"Fidonis", "papaia" and "papaia-connections" are trademarks of Fidonis GmbH.
+"Fidonis", "papaia" and "papaia-connect" are trademarks of Fidonis GmbH.
 See [TRADEMARK.md](TRADEMARK.md) for the rules on how you may
 and may not use them.
 

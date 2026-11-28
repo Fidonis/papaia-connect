@@ -9,7 +9,7 @@ existing registered name such as `flow-control`). A client the register does
 not list is refused; no field of a request names an account.
 
 The installation maps clients to the services persons choose for their
-accounts (`CONNECTIONS_SERVICE_CLIENTS`, `CONNECTIONS_DELEGATE_CLIENTS`).
+accounts (`CONNECT_SERVICE_CLIENTS`, `CONNECT_DELEGATE_CLIENTS`).
 Each entry must belong to the module of its service in the register, so a
 client of one module cannot act as another.
 """
@@ -20,7 +20,7 @@ from collections.abc import Mapping
 
 from papaia_kit.names import MAX_NAME_LENGTH, Kind, lookup
 
-from papaia_connections.model import RegistryError
+from papaia_connect.model import RegistryError
 
 
 def service_account(client: object) -> str | None:
@@ -50,17 +50,17 @@ def belongs_to(account: object, service: str) -> bool:
 def check_service_clients(clients: Mapping[str, str]) -> None:
     """Every client is a registered service account of its service's module.
 
-    Raises `CONNECTIONS-INVALID` naming the first client that is not; the
+    Raises `CONNECT-INVALID` naming the first client that is not; the
     registry does not start with such a configuration.
     """
     for client, service in clients.items():
         if not is_service_account(client):
             raise RegistryError(
-                "CONNECTIONS-INVALID", f"service client {client!r} is no registered service account"
+                "CONNECT-INVALID", f"service client {client!r} is no registered service account"
             )
         if not belongs_to(client, service):
             raise RegistryError(
-                "CONNECTIONS-INVALID",
+                "CONNECT-INVALID",
                 f"service account {client!r} does not belong to the module of service {service!r}",
             )
 
@@ -71,11 +71,11 @@ def check_gates(gates: Mapping[str, str]) -> None:
         entry = lookup(client, Kind.CLIENT) if isinstance(client, str) else None
         if entry is None or not entry.token_exchange:
             raise RegistryError(
-                "CONNECTIONS-INVALID",
+                "CONNECT-INVALID",
                 f"gate {client!r} is no registered client with token exchange",
             )
         if entry.owner != _module(service):
             raise RegistryError(
-                "CONNECTIONS-INVALID",
+                "CONNECT-INVALID",
                 f"gate {client!r} belongs to {entry.owner}, not to service {service!r}",
             )

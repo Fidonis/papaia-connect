@@ -33,7 +33,7 @@ from pkcs11.exceptions import MultipleObjectsReturned, NoSuchKey, PKCS11Error
 from pkcs11.mechanisms import GCMParams, KeyType, Mechanism
 from pkcs11.types import Key, Session
 
-from papaia_connections.model import RegistryError
+from papaia_connect.model import RegistryError
 
 PREFIX = "pkcs11:"
 KWP, GCM = b"kwp1:", b"gcm1:"
@@ -41,7 +41,7 @@ NONCE_BYTES = 12
 AES_BYTES = 32
 HMAC_BYTES = 48
 LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-GCM_AAD = b"papaia-connections/data-key/v1\x00"
+GCM_AAD = b"papaia-connect/data-key/v1\x00"
 # Mechanism numbers that may mean RFC 5649 key wrap; the probe decides.
 KWP_CANDIDATES = (Mechanism.AES_KEY_WRAP_KWP, Mechanism.AES_KEY_WRAP_PAD)
 
@@ -49,7 +49,7 @@ T = TypeVar("T")
 
 
 def _error(detail: str) -> RegistryError:
-    return RegistryError("CONNECTIONS-KEYS", detail)
+    return RegistryError("CONNECT-KEYS", detail)
 
 
 class Pkcs11Token:

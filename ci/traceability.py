@@ -38,7 +38,7 @@ CITATION_HEADING = "## Joint test of the release candidates"
 CASES_HEADING = "### Cases of the run"
 REQUIREMENTS_HEADING = "## Requirements"
 
-CANDIDATES = ("papaia", "papaia-me", "papaia-connections")
+CANDIDATES = ("papaia", "papaia-me", "papaia-connect")
 REQUIRED = ("Run id", "Date", "Result", "Report sha256", *CANDIDATES)
 OPTIONAL = ("Protocol", "Duration", "Bill of materials sha256")
 

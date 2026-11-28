@@ -16,20 +16,20 @@ from catalogs import four_eyes
 from memory_store import MemoryStore, ephemeral_signer
 from papaia_kit.names import Kind, lookup
 
-from papaia_connections.api import Caller, create_app
-from papaia_connections.auth import TokenVerifier
-from papaia_connections.crypto import MasterKeys
-from papaia_connections.model import Person, RegistryError
-from papaia_connections.registry import Registry
-from papaia_connections.sealing import recipient_key
-from papaia_connections.service_accounts import (
+from papaia_connect.api import Caller, create_app
+from papaia_connect.auth import TokenVerifier
+from papaia_connect.crypto import MasterKeys
+from papaia_connect.model import Person, RegistryError
+from papaia_connect.registry import Registry
+from papaia_connect.sealing import recipient_key
+from papaia_connect.service_accounts import (
     check_gates,
     check_service_clients,
     is_service_account,
     service_account,
 )
 
-ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
+ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
 PERSONS = {"anna", "ben", "dora"}
 IMAP = {
     "protocol": "imap",
@@ -39,7 +39,7 @@ IMAP = {
     "groups": ["staff"],
 }
 CALLERS = {
-    "t-anna": Caller.person("anna", {"staff"}, client="connections-web"),
+    "t-anna": Caller.person("anna", {"staff"}, client="connect-web"),
     "t-flow": Caller.service("flow", client="flow-control", subject="f3a1c0de"),
     "t-gate-anna": Caller.delegated("assist", "anna", client="assist-gate"),
     # the client id the assistant's core used to call with; not in the register
@@ -145,7 +145,7 @@ def test_the_service_clients_of_the_installation_are_checked_against_the_registe
     ):
         with pytest.raises(RegistryError) as exc:
             check_service_clients(wrong)
-        assert exc.value.code == "CONNECTIONS-INVALID"
+        assert exc.value.code == "CONNECT-INVALID"
 
 
 def test_the_gates_of_the_installation_are_checked_against_the_register() -> None:
@@ -158,7 +158,7 @@ def test_the_gates_of_the_installation_are_checked_against_the_register() -> Non
     ):
         with pytest.raises(RegistryError) as exc:
             check_gates(wrong)
-        assert exc.value.code == "CONNECTIONS-INVALID"
+        assert exc.value.code == "CONNECT-INVALID"
 
 
 def test_the_token_check_refuses_a_configuration_with_an_unregistered_client() -> None:
@@ -169,9 +169,9 @@ def test_the_token_check_refuses_a_configuration_with_an_unregistered_client() -
     with pytest.raises(RegistryError):
         TokenVerifier(
             "https://auth.example.test/realms/papaia",
-            audience="papaia-connections",
+            audience="papaia-connect",
             keys=NoKeys(),
-            person_clients={"connections-web"},
+            person_clients={"connect-web"},
             service_clients={"assist-core": "assist"},
         )
 
@@ -223,7 +223,7 @@ def test_an_unregistered_client_is_refused_and_leaves_no_journal_entry(tmp_path:
     before = run(a.registry.journal())
     r = a.use("assist-core", account)
     assert r.status_code == 401
-    assert r.json()["code"] == "CONNECTIONS-UNAUTHENTICATED"
+    assert r.json()["code"] == "CONNECT-UNAUTHENTICATED"
     assert run(a.registry.journal()) == before
     listed = a.call("POST", "/api/v1/use/accounts", "assist-core", json={"person": "anna"})
     assert listed.status_code == 401
@@ -291,7 +291,7 @@ def test_the_registry_hands_nothing_to_a_service_without_a_registered_account(
     before = run(reg.journal())
     with pytest.raises(RegistryError) as exc:
         run(reg.use("flow", "anna", account, public, "n-1", actor=actor))
-    assert exc.value.code == "CONNECTIONS-FORBIDDEN"
+    assert exc.value.code == "CONNECT-FORBIDDEN"
     assert run(reg.journal()) == before
 
 
@@ -299,7 +299,7 @@ def test_the_registry_refuses_the_service_account_of_another_module(tmp_path: Pa
     reg, account, public = _ready(tmp_path)
     with pytest.raises(RegistryError) as exc:
         run(reg.use("assist", "anna", account, public, "n-1", actor="flow-control"))
-    assert exc.value.code == "CONNECTIONS-FORBIDDEN"
+    assert exc.value.code == "CONNECT-FORBIDDEN"
     assert run(reg.use("flow", "anna", account, public, "n-1", actor="flow-control")).reference
 
 
@@ -324,11 +324,11 @@ def _env_example() -> dict[str, str]:
 
 
 def test_the_callers_of_the_example_configuration_are_registered() -> None:
-    from papaia_connections.main import _pairs, registered_callers  # noqa: PLC0415
+    from papaia_connect.main import _pairs, registered_callers  # noqa: PLC0415
 
     env = _env_example()
-    services = _pairs(env["CONNECTIONS_SERVICE_CLIENTS"])
-    gates = _pairs(env["CONNECTIONS_DELEGATE_CLIENTS"])
+    services = _pairs(env["CONNECT_SERVICE_CLIENTS"])
+    gates = _pairs(env["CONNECT_DELEGATE_CLIENTS"])
     assert services == {"flow-control": "flow"}
     registered_callers(services, gates)
 
@@ -336,7 +336,7 @@ def test_the_callers_of_the_example_configuration_are_registered() -> None:
 def test_the_registry_does_not_start_with_an_unregistered_caller(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from papaia_connections.main import registered_callers  # noqa: PLC0415
+    from papaia_connect.main import registered_callers  # noqa: PLC0415
 
     with pytest.raises(SystemExit) as stopped:
         registered_callers({"assist-core": "assist"}, {})

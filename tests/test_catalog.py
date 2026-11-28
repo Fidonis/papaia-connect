@@ -1,4 +1,4 @@
-"""The catalog entry `connections`: valid for the kit and equal to the routes served."""
+"""The catalog entry `connect`: valid for the kit and equal to the routes served."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import yaml
 from api_client import Client
 from papaia_kit.cli import main as kit
 
-from papaia_connections.registry import SECRET_FIELDS
+from papaia_connect.registry import SECRET_FIELDS
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "deploy" / "catalog" / "exposes.yaml"
@@ -29,13 +29,13 @@ def test_the_reader_of_the_platform_catalog_passes_the_consumer_suite_of_the_kit
     assert kit(["conformance", "catalog-consumer"]) == 0
 
 
-def test_the_registry_is_the_entry_connections_of_generation_9() -> None:
+def test_the_registry_is_the_entry_connect_of_generation_9() -> None:
     e = entry()
-    assert (e["id"], e["kind"], e["audience"]) == ("connections", "rest", "papaia-connections")
-    assert e["address"] == {"service": "connections", "port": 8080}
+    assert (e["id"], e["kind"], e["audience"]) == ("connect", "rest", "papaia-connect")
+    assert e["address"] == {"service": "connect", "port": 8080}
     assert e["identity"] == ["person", "service"]
     assert e["requires"] == {"addon_api": [9]}
-    assert [r["name"] for r in e["roles"]] == ["connections-admin"]
+    assert [r["name"] for r in e["roles"]] == ["connect-admin"]
 
 
 def test_every_route_is_declared_and_every_operation_is_served(tmp_path: Path) -> None:
@@ -70,11 +70,11 @@ def test_no_operation_returns_a_credential_and_only_one_takes_it() -> None:
 def test_the_secret_stores_and_their_volumes_are_declared() -> None:
     e = entry()
     volumes = {v["name"]: v["backup"] for v in e["volumes"]}
-    assert volumes == {"connections-db": "include", "connections-keys": "include"}
+    assert volumes == {"connect-db": "include", "connect-keys": "include"}
     assert e["storage"]["secrets"] == [
-        {"kind": "database", "location": "connections-db"},
-        {"kind": "file", "location": "connections-keys"},
+        {"kind": "database", "location": "connect-db"},
+        {"kind": "file", "location": "connect-keys"},
     ]
     assert e["storage"]["personal_data"] is True
     schema = ROOT / e["export"]["exit"]["schema"]
-    assert e["export"]["exit"]["format"] == "papaia.connections-export/1" and schema.is_file()
+    assert e["export"]["exit"]["format"] == "papaia.connect-export/1" and schema.is_file()

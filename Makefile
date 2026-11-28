@@ -21,7 +21,7 @@ COSIGN_IMAGE := ghcr.io/sigstore/cosign/cosign:v3.0.5@sha256:be924970ba7438c22e1
 
 # Containers of the tools: no network, read-only, the caller's user.
 DOCKER_RUN := docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 -e HOME=/tmp --user "$$(id -u):$$(id -g)"
-IMAGE_NAME := papaia-connections
+IMAGE_NAME := papaia-connect
 comma := ,
 PLATFORMS := linux/amd64,linux/arm64
 ARCHES = $(subst linux/,,$(subst $(comma), ,$(PLATFORMS)))
@@ -60,7 +60,7 @@ test: ## Unit tests
 # The suites against live backends start throw-away containers with
 # credentials made per run and remove them afterwards (CI jobs of the same
 # name). TEST_PREFIX names the containers and the test image.
-TEST_PREFIX ?= papaia-connections-test
+TEST_PREFIX ?= papaia-connect-test
 export TEST_PREFIX
 
 test-live: ## Tests against PostgreSQL and OpenBao in containers
@@ -80,10 +80,10 @@ check-words: ## Denied terms in tracked and new files
 
 check-static: ## Conformance: static suite of the kit over the server code
 	mkdir -p $(DIST)
-	$(KIT) conformance static src/papaia_connections --junit $(DIST)/conformance-static.xml
+	$(KIT) conformance static src/papaia_connect --junit $(DIST)/conformance-static.xml
 
-check-error-codes: ## Every CONNECTIONS-* code of the server code is in the error list of the kit
-	$(UV_RUN) python ci/error_codes.py src/papaia_connections
+check-error-codes: ## Every CONNECT-* code of the server code is in the error list of the kit
+	$(UV_RUN) python ci/error_codes.py src/papaia_connect
 
 check-traceability: ## Every requirement of docs/traceability.md has a test; the joint run is cited
 	$(UV_RUN) python ci/traceability.py docs/traceability.md

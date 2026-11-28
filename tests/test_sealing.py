@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives import hpke
 
-from papaia_connections.sealing import (
+from papaia_connect.sealing import (
     SUITE_NAME,
     SealingError,
     open_sealed,
@@ -94,7 +94,7 @@ def test_the_hand_over_is_plain_hpke_with_the_documented_hybrid_suite() -> None:
     plain = suite.decrypt(
         base64.b64decode(sealed["ciphertext"]),
         private,
-        info=b"papaia-connections/hand-over/v3\x00ref-1\x00assist",
+        info=b"papaia-connect/hand-over/v3\x00ref-1\x00assist",
     )
     assert b"pw-1" in plain
 

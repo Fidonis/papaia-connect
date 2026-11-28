@@ -14,8 +14,8 @@ import pytest
 import yaml
 from papaia_kit.cli import main as kit
 
-from papaia_connections.model import RegistryError
-from papaia_connections.worm import RETENTION_DAYS, S3Target
+from papaia_connect.model import RegistryError
+from papaia_connect.worm import RETENTION_DAYS, S3Target
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "deploy" / "catalog" / "exposes.yaml"
@@ -146,10 +146,10 @@ def s3_env(tmp_path: Path) -> dict[str, str]:
         f.write_text("x\n")
         f.chmod(0o600)
     return {
-        "CONNECTIONS_WORM_S3_URL": "https://s3.example.test",
-        "CONNECTIONS_WORM_S3_BUCKET": "worm",
-        "CONNECTIONS_WORM_S3_ACCESS_KEY_FILE": str(ak),
-        "CONNECTIONS_WORM_S3_SECRET_KEY_FILE": str(sk),
+        "CONNECT_WORM_S3_URL": "https://s3.example.test",
+        "CONNECT_WORM_S3_BUCKET": "worm",
+        "CONNECT_WORM_S3_ACCESS_KEY_FILE": str(ak),
+        "CONNECT_WORM_S3_SECRET_KEY_FILE": str(sk),
     }
 
 
@@ -159,7 +159,7 @@ def http() -> Iterator[httpx.AsyncClient]:
 
 
 def _s3(env: dict[str, str], http: httpx.AsyncClient) -> S3Target:
-    from papaia_connections.main import worm_targets_from_env  # noqa: PLC0415
+    from papaia_connect.main import worm_targets_from_env  # noqa: PLC0415
 
     [target] = worm_targets_from_env(env, http)
     assert isinstance(target, S3Target)
@@ -175,7 +175,7 @@ def test_the_copy_is_kept_180_days_by_default(
 def test_a_longer_retention_of_the_operator_is_used_as_given(
     s3_env: dict[str, str], http: httpx.AsyncClient
 ) -> None:
-    longer = {**s3_env, "CONNECTIONS_WORM_RETENTION_DAYS": "730"}
+    longer = {**s3_env, "CONNECT_WORM_RETENTION_DAYS": "730"}
     assert _s3(longer, http).retention_days == 730
 
 
@@ -183,16 +183,16 @@ def test_a_longer_retention_of_the_operator_is_used_as_given(
 def test_zero_negative_or_non_numeric_retention_is_refused(
     s3_env: dict[str, str], http: httpx.AsyncClient, value: str
 ) -> None:
-    from papaia_connections.main import worm_targets_from_env  # noqa: PLC0415
+    from papaia_connect.main import worm_targets_from_env  # noqa: PLC0415
 
     with pytest.raises(RegistryError) as exc:
-        worm_targets_from_env({**s3_env, "CONNECTIONS_WORM_RETENTION_DAYS": value}, http)
-    assert exc.value.code == "CONNECTIONS-INVALID"
+        worm_targets_from_env({**s3_env, "CONNECT_WORM_RETENTION_DAYS": value}, http)
+    assert exc.value.code == "CONNECT-INVALID"
 
 
 def test_the_example_configuration_has_the_default_retention() -> None:
     lines = EXAMPLE.read_text(encoding="utf-8").splitlines()
-    assert "CONNECTIONS_WORM_RETENTION_DAYS=180" in lines
+    assert "CONNECT_WORM_RETENTION_DAYS=180" in lines
 
 
 # --- static exception ---------------------------------------------------------
@@ -204,13 +204,12 @@ def test_the_execve_exception_names_the_operator_configuration() -> None:
         e
         for e in data["exception"]
         if (e["path"], e["within"], e["subject"])
-        == ("src/papaia_connections/main.py", "main", "os.execve")
+        == ("src/papaia_connect/main.py", "main", "os.execve")
     ]
     assert entry["input"] == "operator-config"
-    assert "CONNECTIONS_OPENSSL_KRITIS_CONF" in entry["reason"]
+    assert "CONNECT_OPENSSL_KRITIS_CONF" in entry["reason"]
     assert entry["approved_by"] == (
-        "connections maintainers; countersigned by the security officer "
-        "(ISB, Fidonis GmbH), 2026-11-25"
+        "connect maintainers; countersigned by the security officer (ISB, Fidonis GmbH), 2026-11-25"
     )
 
 
@@ -218,7 +217,7 @@ def test_the_static_suite_passes_with_approved_exceptions_only() -> None:
     cwd = Path.cwd()
     os.chdir(ROOT)
     try:
-        assert kit(["conformance", "static", "src/papaia_connections", "--require-approved"]) == 0
+        assert kit(["conformance", "static", "src/papaia_connect", "--require-approved"]) == 0
     finally:
         os.chdir(cwd)
 
@@ -253,7 +252,7 @@ def test_the_operator_page_describes_the_term_and_the_truncation() -> None:
     text = rendered(OPERATOR_PAGE)
     for word in (
         "180 Tage",
-        "CONNECTIONS_WORM_RETENTION_DAYS",
+        "CONNECT_WORM_RETENTION_DAYS",
         "Prüfpunkt",
         "verify-journal",
         "HMAC",

@@ -19,7 +19,7 @@ ARG VERSION=0.1.0
 ARG REVISION=unknown
 ARG CREATED=1970-01-01T00:00:00Z
 # The kit version equals kit.lock; the tests compare both.
-LABEL org.opencontainers.image.title="papaia-connections" \
+LABEL org.opencontainers.image.title="papaia-connect" \
       org.opencontainers.image.description="Connection registry of the papaia platform" \
       org.opencontainers.image.vendor="Fidonis GmbH" \
       org.opencontainers.image.licenses="MIT" \
@@ -38,20 +38,20 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 # The runtime needs neither pip nor setuptools.
 RUN python -m pip uninstall --yes pip setuptools wheel 2>/dev/null || true \
-    && useradd --system --uid 10001 connections \
-    && install -d -o 10001 -g 10001 -m 0700 /var/lib/connections/keys
+    && useradd --system --uid 10001 connect \
+    && install -d -o 10001 -g 10001 -m 0700 /var/lib/connect/keys
 COPY --from=build /app/.venv /app/.venv
 # Software bill of materials of the installed packages (CycloneDX 1.5).
 COPY --from=build /app/sbom.cdx.json /app/sbom.cdx.json
 # Own license, third-party list, the packages of the base image and the full
 # license text of every Python package.
-COPY LICENSE /usr/share/licenses/papaia-connections/LICENSE
-COPY THIRD_PARTY_LICENSES.md /usr/share/licenses/papaia-connections/THIRD_PARTY_LICENSES.md
-COPY licenses/base-image-packages.md /usr/share/licenses/papaia-connections/BASE_IMAGE_PACKAGES.md
-COPY --from=build /app/license-texts /usr/share/licenses/papaia-connections/texts/
+COPY LICENSE /usr/share/licenses/papaia-connect/LICENSE
+COPY THIRD_PARTY_LICENSES.md /usr/share/licenses/papaia-connect/THIRD_PARTY_LICENSES.md
+COPY licenses/base-image-packages.md /usr/share/licenses/papaia-connect/BASE_IMAGE_PACKAGES.md
+COPY --from=build /app/license-texts /usr/share/licenses/papaia-connect/texts/
 # Key exchange groups of TLS (hybrid post-quantum first); see deploy/.
-COPY deploy/openssl-connections.cnf deploy/openssl-connections-kritis.cnf /app/
-ENV OPENSSL_CONF=/app/openssl-connections.cnf
+COPY deploy/openssl-connect.cnf deploy/openssl-connect-kritis.cnf /app/
+ENV OPENSSL_CONF=/app/openssl-connect.cnf
 USER 10001
 EXPOSE 8080
-ENTRYPOINT ["/app/.venv/bin/python", "-m", "papaia_connections.main"]
+ENTRYPOINT ["/app/.venv/bin/python", "-m", "papaia_connect.main"]

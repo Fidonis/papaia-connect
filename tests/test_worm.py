@@ -19,9 +19,9 @@ import httpx
 import pytest
 from memory_store import MemoryStore, ephemeral_signer
 
-from papaia_connections.journal import FileSigner
-from papaia_connections.model import RegistryError
-from papaia_connections.worm import (
+from papaia_connect.journal import FileSigner
+from papaia_connect.model import RegistryError
+from papaia_connect.worm import (
     DirTarget,
     S3Target,
     batch_name,
@@ -91,7 +91,7 @@ def test_an_export_interrupted_before_the_cursor_moved_completes(tmp_path: Path)
     store = journal(3, signer)
     entries = run(store.journal())
     target = DirTarget(tmp_path)
-    from papaia_connections.worm import encode  # noqa: PLC0415
+    from papaia_connect.worm import encode  # noqa: PLC0415
 
     # the batch reached the storage, the position did not move
     run(target.put(batch_name(entries), encode(entries)))
@@ -385,20 +385,20 @@ def test_s3_wrong_credentials_fail_closed() -> None:
 
 
 def test_targets_from_the_environment(tmp_path: Path) -> None:
-    from papaia_connections.main import worm_targets_from_env  # noqa: PLC0415
+    from papaia_connect.main import worm_targets_from_env  # noqa: PLC0415
 
     ak, sk = tmp_path / "ak", tmp_path / "sk"
     for f in (ak, sk):
         f.write_text("x\n")
         f.chmod(0o600)
     s3 = {
-        "CONNECTIONS_WORM_S3_URL": "https://s3.example.test",
-        "CONNECTIONS_WORM_S3_BUCKET": "worm",
-        "CONNECTIONS_WORM_S3_ACCESS_KEY_FILE": str(ak),
-        "CONNECTIONS_WORM_S3_SECRET_KEY_FILE": str(sk),
+        "CONNECT_WORM_S3_URL": "https://s3.example.test",
+        "CONNECT_WORM_S3_BUCKET": "worm",
+        "CONNECT_WORM_S3_ACCESS_KEY_FILE": str(ak),
+        "CONNECT_WORM_S3_SECRET_KEY_FILE": str(sk),
     }
     http = httpx.AsyncClient()
-    targets = worm_targets_from_env({"CONNECTIONS_WORM_DIR": str(tmp_path / "w"), **s3}, http)
+    targets = worm_targets_from_env({"CONNECT_WORM_DIR": str(tmp_path / "w"), **s3}, http)
     assert [t.name for t in targets] == ["dir", "s3"]
     (s3t,) = [t for t in targets if isinstance(t, S3Target)]
     assert s3t.retention_days == 180
@@ -407,17 +407,17 @@ def test_targets_from_the_environment(tmp_path: Path) -> None:
         worm_targets_from_env(
             {
                 **s3,
-                "CONNECTIONS_WORM_S3_URL": "http://s3.example.test",
-                "CONNECTIONS_PROFILE": "kritis",
+                "CONNECT_WORM_S3_URL": "http://s3.example.test",
+                "CONNECT_PROFILE": "kritis",
             },
             http,
         )
     with pytest.raises(RegistryError):
-        worm_targets_from_env({**s3, "CONNECTIONS_WORM_RETENTION_DAYS": "0"}, http)
+        worm_targets_from_env({**s3, "CONNECT_WORM_RETENTION_DAYS": "0"}, http)
 
 
 def test_the_export_loop_keeps_running_after_a_failure_and_stops_on_request() -> None:
-    from papaia_connections.worm import ExportStats, export_loop  # noqa: PLC0415
+    from papaia_connect.worm import ExportStats, export_loop  # noqa: PLC0415
 
     async def go() -> ExportStats:
         stop = asyncio.Event()
@@ -446,7 +446,7 @@ def test_the_export_loop_keeps_running_after_a_failure_and_stops_on_request() ->
 
 
 def test_the_export_loop_ends_after_too_many_failures_in_a_row() -> None:
-    from papaia_connections.worm import export_loop  # noqa: PLC0415
+    from papaia_connect.worm import export_loop  # noqa: PLC0415
 
     async def once() -> bool:
         return False
@@ -458,7 +458,7 @@ def test_the_export_loop_ends_after_too_many_failures_in_a_row() -> None:
 
 
 def test_a_stop_during_the_wait_ends_the_loop_at_once() -> None:
-    from papaia_connections.worm import export_loop  # noqa: PLC0415
+    from papaia_connect.worm import export_loop  # noqa: PLC0415
 
     async def go() -> float:
         stop = asyncio.Event()
@@ -478,7 +478,7 @@ def test_a_stop_during_the_wait_ends_the_loop_at_once() -> None:
 
 
 def test_the_wait_between_runs_varies_within_the_jitter() -> None:
-    from papaia_connections.worm import next_wait  # noqa: PLC0415
+    from papaia_connect.worm import next_wait  # noqa: PLC0415
 
     assert next_wait(100, 0.1, lambda: 0.0) == pytest.approx(90)
     assert next_wait(100, 0.1, lambda: 1.0) == pytest.approx(110)

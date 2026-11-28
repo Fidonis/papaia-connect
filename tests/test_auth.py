@@ -12,10 +12,10 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from papaia_connections.auth import Jwks, TokenVerifier
+from papaia_connect.auth import Jwks, TokenVerifier
 
 ISSUER = "http://kc/realms/papaia"
-AUD = "papaia-connections"
+AUD = "papaia-connect"
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
@@ -66,13 +66,13 @@ def test_a_person_from_an_allowed_client() -> None:
 
 
 def test_the_administrator_comes_only_from_the_realm_role() -> None:
-    dora = check(token(sub="dora", azp="assist-web", realm_access={"roles": ["connections-admin"]}))
+    dora = check(token(sub="dora", azp="assist-web", realm_access={"roles": ["connect-admin"]}))
     assert dora is not None and dora.as_person().admin
     # a group or a flat claim of the same name does not make an administrator
     extras: tuple[dict[str, Any], ...] = (
-        {"groups": ["/x/connections-admin"]},
-        {"groups": ["connections-admin"]},
-        {"roles": ["connections-admin"]},
+        {"groups": ["/x/connect-admin"]},
+        {"groups": ["connect-admin"]},
+        {"roles": ["connect-admin"]},
     )
     for claims in extras:
         c = check(token(KEY, "k", "RS256", sub="eve", azp="assist-web", **claims))

@@ -28,7 +28,7 @@ die Begründung.
 
 ## Kopie auf einmal beschreibbarem Speicher
 
-`CONNECTIONS_WORM_RETENTION_DAYS` legt fest, wie lange der Bucket jeden
+`CONNECT_WORM_RETENTION_DAYS` legt fest, wie lange der Bucket jeden
 kopierten Abschnitt im Modus COMPLIANCE hält. Vorgabe: 180 Tage, passend zur
 Frist des Journals. Ein größerer Wert ist möglich und eine Entscheidung des
 Betreibers; 0, negative und nicht ganzzahlige Werte lehnt das Register ab.

@@ -11,16 +11,16 @@ import pytest
 from catalogs import four_eyes as rule
 from memory_store import MemoryStore, ephemeral_signer
 
-from papaia_connections.api import Caller, create_app
-from papaia_connections.crypto import MasterKeys
-from papaia_connections.registry import Registry
-from papaia_connections.sealing import open_sealed, recipient_key
+from papaia_connect.api import Caller, create_app
+from papaia_connect.crypto import MasterKeys
+from papaia_connect.registry import Registry
+from papaia_connect.sealing import open_sealed, recipient_key
 
 CALLERS = {
-    "t-dora": Caller.person("dora", {"staff"}, {"connections-admin"}, client="connections-web"),
-    "t-erik": Caller.person("erik", {"staff"}, {"connections-admin"}, client="connections-web"),
-    "t-anna": Caller.person("anna", {"staff"}, client="connections-web"),
-    "t-ben": Caller.person("ben", {"staff"}, client="connections-web"),
+    "t-dora": Caller.person("dora", {"staff"}, {"connect-admin"}, client="connect-web"),
+    "t-erik": Caller.person("erik", {"staff"}, {"connect-admin"}, client="connect-web"),
+    "t-anna": Caller.person("anna", {"staff"}, client="connect-web"),
+    "t-ben": Caller.person("ben", {"staff"}, client="connect-web"),
     # services by their registered service account; the assistant only through its gate
     "t-flow": Caller.service("flow", client="flow-control", subject="f3a1c0de"),
     "t-gate-anna": Caller.delegated("assist", "anna", client="assist-gate"),
@@ -81,7 +81,7 @@ def test_everything_needs_a_sign_in(tmp_path: Path) -> None:
         ("POST", "/api/v1/use/accounts"),
     ]:
         r = c.call(method, url, None)
-        assert r.status_code == 401 and r.json()["code"] == "CONNECTIONS-UNAUTHENTICATED"
+        assert r.status_code == 401 and r.json()["code"] == "CONNECT-UNAUTHENTICATED"
 
 
 def test_a_person_adds_an_account_and_sees_it_without_the_password(tmp_path: Path) -> None:
@@ -180,14 +180,14 @@ def test_the_person_limits_the_services(tmp_path: Path) -> None:
         "flow",
         json={"person": "anna", "account": acc, "public_key": public, "client_nonce": "n"},
     )
-    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-NOT-ALLOWED"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECT-NOT-ALLOWED"
 
 
 def test_four_eyes_over_the_interface_when_switched_on(tmp_path: Path) -> None:
     c = Client(tmp_path, four_eyes=True)
     t = c.call("POST", "/api/v1/targets", "dora", json=IMAP).json()["id"]
     r = c.call("POST", f"/api/v1/targets/{t}/approve", "dora")
-    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-FOUR-EYES"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECT-FOUR-EYES"
     r = c.call("POST", f"/api/v1/targets/{t}/approve", "erik")
     assert r.status_code == 200 and r.json()["state"] == "approved"
 
@@ -279,7 +279,7 @@ def test_an_oversized_request_is_refused(tmp_path: Path) -> None:
         content=b"{" + b" " * 20000 + b"}",
         headers={"Content-Type": "application/json"},
     )
-    assert r.status_code == 422 and r.json()["code"] == "CONNECTIONS-TOO-LARGE"
+    assert r.status_code == 422 and r.json()["code"] == "CONNECT-TOO-LARGE"
 
 
 def test_an_oversized_secret_is_refused(tmp_path: Path) -> None:
@@ -342,7 +342,7 @@ def test_only_an_administrator_releases_a_held_service(tmp_path: Path) -> None:
         ).json()["id"]
         body = {"person": who, "account": acc, "public_key": public, "client_nonce": "n"}
         last = c.call("POST", "/api/v1/use", "flow", json=body)
-    assert last.status_code == 429 and last.json()["code"] == "CONNECTIONS-SERVICE-HELD"
+    assert last.status_code == 429 and last.json()["code"] == "CONNECT-SERVICE-HELD"
     assert c.call("GET", "/api/v1/services/held", "dora").json()["held"] == ["flow"]
     assert c.call("POST", "/api/v1/services/flow/release", "anna").status_code == 403
     assert c.call("POST", "/api/v1/services/flow/release", "dora").status_code == 204
@@ -355,10 +355,10 @@ def test_metrics_count_requests_by_route_and_code_without_personal_data(tmp_path
     c.call("GET", "/api/v1/me/accounts", "anna")
     c.call("GET", "/api/v1/me/accounts", None)
     text = c.call("GET", "/metrics", None).text
-    assert 'connections_requests_total{route="/api/v1/me/accounts",code="200"} 1' in text
-    assert 'connections_requests_total{route="/api/v1/me/accounts",code="401"} 1' in text
-    assert "connections_request_seconds_bucket" in text
-    assert "connections_services_held 0" in text
+    assert 'connect_requests_total{route="/api/v1/me/accounts",code="200"} 1' in text
+    assert 'connect_requests_total{route="/api/v1/me/accounts",code="401"} 1' in text
+    assert "connect_request_seconds_bucket" in text
+    assert "connect_services_held 0" in text
     assert "anna" not in text and "dora" not in text
 
 
@@ -378,7 +378,7 @@ def test_with_the_persons_token_the_person_comes_from_the_token(tmp_path: Path) 
     assert c.call("POST", "/api/v1/use", "gate-anna", json=same).status_code == 200
     other = {**body, "person": "ben"}
     r = c.call("POST", "/api/v1/use", "gate-anna", json=other)
-    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-FORBIDDEN"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECT-FORBIDDEN"
     listed = c.call("POST", "/api/v1/use/accounts", "gate-anna", json={})
     assert [a["id"] for a in listed.json()["accounts"]] == [acc]
     # a person token is no administrator and no person session of its own
@@ -417,7 +417,7 @@ def test_an_ended_mandate_stays_ended_after_the_persons_next_request(tmp_path: P
     _, public = recipient_key()
     body = {"account": acc, "person": "anna", "public_key": public, "client_nonce": "n"}
     r = c.call("POST", "/api/v1/use", "flow", json=body)
-    assert r.status_code == 403 and r.json()["code"] == "CONNECTIONS-CONSENT-MISSING"
+    assert r.status_code == 403 and r.json()["code"] == "CONNECT-CONSENT-MISSING"
     # a use with the person's token (the assistant's gate) does not bring it back
     assert c.call("POST", "/api/v1/use", "gate-anna", json=body).status_code == 200
     assert c.call("POST", "/api/v1/use", "flow", json=body).status_code == 403

@@ -1,4 +1,4 @@
-"""Storage of the registry: the port; `papaia_connections.db.DbStore` implements it."""
+"""Storage of the registry: the port; `papaia_connect.db.DbStore` implements it."""
 
 from __future__ import annotations
 
@@ -7,11 +7,11 @@ from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
-from papaia_connections.crypto import Envelope
-from papaia_connections.model import Account, JournalEntry, Target
+from papaia_connect.crypto import Envelope
+from papaia_connect.model import Account, JournalEntry, Target
 
 if TYPE_CHECKING:
-    from papaia_connections.journal import Signer
+    from papaia_connect.journal import Signer
 
 
 class Store(Protocol):

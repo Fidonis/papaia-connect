@@ -19,4 +19,4 @@ $$;
 CREATE TRIGGER targets_four_eyes BEFORE INSERT OR UPDATE ON targets
     FOR EACH ROW EXECUTE FUNCTION targets_four_eyes();
 
-GRANT SELECT ON settings TO connections_app;
+GRANT SELECT ON settings TO connect_app;

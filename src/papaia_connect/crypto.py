@@ -48,9 +48,9 @@ TIMEOUT_S = 3.0
 
 
 def _error(detail: str) -> Exception:
-    from papaia_connections.model import RegistryError  # noqa: PLC0415 - avoid a cycle
+    from papaia_connect.model import RegistryError  # noqa: PLC0415 - avoid a cycle
 
-    return RegistryError("CONNECTIONS-KEYS", detail)
+    return RegistryError("CONNECT-KEYS", detail)
 
 
 @dataclass(frozen=True)

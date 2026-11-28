@@ -1,5 +1,5 @@
 [project]
-name = "papaia-connections"
+name = "papaia-connect"
 version = "0.1.0"
 description = "Connection registry of the papaia platform"
 license = "MIT"
@@ -42,7 +42,7 @@ build-backend = "hatchling.build"
 papaia-kit = { path = "vendor/papaia-kit/0.1.0/papaia_kit-0.1.0-py3-none-any.whl" }
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/papaia_connections"]
+packages = ["src/papaia_connect"]
 
 [tool.ruff]
 target-version = "py312"

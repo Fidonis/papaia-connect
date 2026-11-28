@@ -10,12 +10,12 @@ from typing import Any
 from catalogs import four_eyes
 from memory_store import MemoryStore
 
-from papaia_connections.crypto import MasterKeys
-from papaia_connections.journal import FileSigner, verify_journal
-from papaia_connections.model import Person
-from papaia_connections.registry import Registry
+from papaia_connect.crypto import MasterKeys
+from papaia_connect.journal import FileSigner, verify_journal
+from papaia_connect.model import Person
+from papaia_connect.registry import Registry
 
-ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
+ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
 IMAP = {
     "protocol": "imap",
     "host": "mail.example.test",
@@ -51,7 +51,7 @@ def test_a_rewritten_chain_without_the_key_is_detected(tmp_path: Path) -> None:
     run(reg.propose_target(ADMIN, IMAP))
     entries = run(reg.journal())
     # an attacker with database access recomputes the digests but has no key
-    from papaia_connections.model import chained  # noqa: PLC0415
+    from papaia_connect.model import chained  # noqa: PLC0415
 
     forged = []
     last = None

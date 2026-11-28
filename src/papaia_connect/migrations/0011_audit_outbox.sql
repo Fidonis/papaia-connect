@@ -17,5 +17,5 @@ END;
 $$;
 CREATE TRIGGER audit_outbox_forward BEFORE UPDATE OR DELETE ON audit_outbox_state
     FOR EACH ROW EXECUTE FUNCTION audit_outbox_forward();
-GRANT SELECT, INSERT, DELETE ON audit_outbox TO connections_app;
-GRANT SELECT, UPDATE ON audit_outbox_state TO connections_app;
+GRANT SELECT, INSERT, DELETE ON audit_outbox TO connect_app;
+GRANT SELECT, UPDATE ON audit_outbox_state TO connect_app;

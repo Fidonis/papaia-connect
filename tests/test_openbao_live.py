@@ -1,6 +1,6 @@
 """Key provider and journal marks against a live OpenBao (`make test-live`).
 
-`CONNECTIONS_TEST_BAO_URL` and `CONNECTIONS_TEST_BAO_TOKEN` name the server of
+`CONNECT_TEST_BAO_URL` and `CONNECT_TEST_BAO_TOKEN` name the server of
 the run; without them the development server of deploy/dev/compose.yaml.
 """
 
@@ -13,15 +13,15 @@ import uuid
 import httpx
 import pytest
 
-from papaia_connections.crypto import OpenBaoTransit, open_values, rewrap, seal_values
-from papaia_connections.journal import OpenBaoSigner
-from papaia_connections.model import RegistryError
+from papaia_connect.crypto import OpenBaoTransit, open_values, rewrap, seal_values
+from papaia_connect.journal import OpenBaoSigner
+from papaia_connect.model import RegistryError
 
 pytestmark = pytest.mark.live
 
-BAO = os.environ.get("CONNECTIONS_TEST_BAO_URL", "http://127.0.0.1:56782")
+BAO = os.environ.get("CONNECT_TEST_BAO_URL", "http://127.0.0.1:56782")
 # fixed development value of deploy/dev/compose.yaml unless the run made one
-TOKEN = os.environ.get("CONNECTIONS_TEST_BAO_TOKEN", "dev-only-bao")
+TOKEN = os.environ.get("CONNECT_TEST_BAO_TOKEN", "dev-only-bao")
 HEADERS = {"X-Vault-Token": TOKEN}
 # A fresh key per run: the in-memory server keeps rotations between runs.
 RUN = uuid.uuid4().hex[:8]

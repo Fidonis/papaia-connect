@@ -6,7 +6,7 @@
 # entry and get none: an entry that matches one fails the run. They are read
 # in the monthly review, see SECURITY.md#monthly-review.
 #
-# The own image (ghcr.io/fidonis/papaia-connections) gets no entry: a finding
+# The own image (ghcr.io/fidonis/papaia-connect) gets no entry: a finding
 # with a fix is fixed by a rebuild or a new base digest. The gate refuses an
 # entry for it.
 #

@@ -17,24 +17,24 @@ from urllib.parse import urlsplit, urlunsplit
 import asyncpg
 import pytest
 
-from papaia_connections.db import DbStore, migrate
-from papaia_connections.journal import FileSigner
-from papaia_connections.main import export_command, verify_export_command
-from papaia_connections.model import RegistryError
+from papaia_connect.db import DbStore, migrate
+from papaia_connect.journal import FileSigner
+from papaia_connect.main import export_command, verify_export_command
+from papaia_connect.model import RegistryError
 
 pytestmark = pytest.mark.live
 
 # The database of the run (as in test_db_live); each test makes its own next to it.
 TEST_DB = os.environ.get(
-    "CONNECTIONS_TEST_DB_URL",
-    "postgresql://connections:dev-only-db@127.0.0.1:56732/connections_test",
+    "CONNECT_TEST_DB_URL",
+    "postgresql://connect:dev-only-db@127.0.0.1:56732/connect_test",
 )
 SERVER = urlunsplit(urlsplit(TEST_DB)._replace(path=""))
 
 
 @pytest.fixture
 def dsn() -> Iterator[str]:
-    name = f"connections_worm_{uuid.uuid4().hex[:8]}"
+    name = f"connect_worm_{uuid.uuid4().hex[:8]}"
 
     async def admin(sql: str) -> None:
         con = await asyncpg.connect(TEST_DB)
@@ -55,9 +55,9 @@ def test_export_and_verify_through_the_commands(
 ) -> None:
     worm = tmp_path / "worm"
     env = {
-        "CONNECTIONS_DB_URL": dsn,
-        "CONNECTIONS_KEY_DIR": str(tmp_path / "keys"),
-        "CONNECTIONS_WORM_DIR": str(worm),
+        "CONNECT_DB_URL": dsn,
+        "CONNECT_KEY_DIR": str(tmp_path / "keys"),
+        "CONNECT_WORM_DIR": str(worm),
     }
     (tmp_path / "keys").mkdir(mode=0o700)
 
@@ -116,7 +116,7 @@ def test_the_database_keeps_the_cursor_moving_forward_only(dsn: str) -> None:
             granted = await store.pool.fetchval(
                 "SELECT string_agg(privilege_type, ',' ORDER BY privilege_type)"
                 " FROM information_schema.role_table_grants"
-                " WHERE table_name = 'journal_exports' AND grantee = 'connections_app'"
+                " WHERE table_name = 'journal_exports' AND grantee = 'connect_app'"
             )
             assert granted == "INSERT,SELECT,UPDATE"
         finally:
@@ -129,9 +129,9 @@ def _setup(dsn: str, tmp_path: Path) -> dict[str, str]:
     (tmp_path / "keys").mkdir(mode=0o700, exist_ok=True)
     asyncio.run(migrate(dsn))
     return {
-        "CONNECTIONS_DB_URL": dsn,
-        "CONNECTIONS_KEY_DIR": str(tmp_path / "keys"),
-        "CONNECTIONS_WORM_DIR": str(tmp_path / "worm"),
+        "CONNECT_DB_URL": dsn,
+        "CONNECT_KEY_DIR": str(tmp_path / "keys"),
+        "CONNECT_WORM_DIR": str(tmp_path / "worm"),
     }
 
 
@@ -146,7 +146,7 @@ async def _append(dsn: str, keys: Path, n: int) -> None:
 def test_only_one_instance_exports_at_a_time(
     dsn: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from papaia_connections.db import EXPORT_LOCK  # noqa: PLC0415
+    from papaia_connect.db import EXPORT_LOCK  # noqa: PLC0415
 
     env = _setup(dsn, tmp_path)
     asyncio.run(_append(dsn, tmp_path / "keys", 2))
@@ -214,7 +214,7 @@ def test_the_export_service_stops_cleanly_on_sigterm(dsn: str, tmp_path: Path) -
     env = _setup(dsn, tmp_path)
     asyncio.run(_append(dsn, tmp_path / "keys", 2))
     proc = subprocess.Popen(  # noqa: S603 - the same interpreter and module
-        [sys.executable, "-m", "papaia_connections.main", "export-journal", "--every", "1"],
+        [sys.executable, "-m", "papaia_connect.main", "export-journal", "--every", "1"],
         env={**os.environ, **env},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

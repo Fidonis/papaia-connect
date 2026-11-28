@@ -19,14 +19,14 @@ from typing import Any
 
 from papaia_kit.audit.transport import INGEST_URL, HttpsIngestTransport
 
-from papaia_connections.model import RegistryError
+from papaia_connect.model import RegistryError
 
 FORMAT = "papaia.audit/1"
-SOURCE = "papaia-connections"
-CATALOG_ID = "connections"
+SOURCE = "papaia-connect"
+CATALOG_ID = "connect"
 EFFECTS = ("read", "write", "send", "delete", "check")
 # Failures of the registry itself; every other refusal is the caller's.
-ERRORS = frozenset({"CONNECTIONS-KEYS", "CONNECTIONS-TLS"})
+ERRORS = frozenset({"CONNECT-KEYS", "CONNECT-TLS"})
 # Ids the registry issued itself; anything else a caller typed is left out of the row.
 OWN_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -134,20 +134,20 @@ def transport_from_env(env: Mapping[str, str]) -> HttpsIngestTransport | None:
     Without it the rows stay in the outbox and are sent once it is set. The
     profile for critical infrastructure does not start without it.
     """
-    names = ("CONNECTIONS_AUDIT_CERT", "CONNECTIONS_AUDIT_KEY", "CONNECTIONS_AUDIT_CA")
+    names = ("CONNECT_AUDIT_CERT", "CONNECT_AUDIT_KEY", "CONNECT_AUDIT_CA")
     files = [env.get(name, "") for name in names]
     if not any(files):
-        if env.get("CONNECTIONS_PROFILE") == "kritis":
-            raise RegistryError("CONNECTIONS-TLS", "critical infrastructure delivers its audit")
+        if env.get("CONNECT_PROFILE") == "kritis":
+            raise RegistryError("CONNECT-TLS", "critical infrastructure delivers its audit")
         return None
     if not all(files):
-        raise RegistryError("CONNECTIONS-TLS", f"{', '.join(names)} belong together")
+        raise RegistryError("CONNECT-TLS", f"{', '.join(names)} belong together")
     try:
         return HttpsIngestTransport(
             cert_file=files[0],
             key_file=files[1],
             ca_file=files[2],
-            url=env.get("CONNECTIONS_AUDIT_URL", "") or INGEST_URL,
+            url=env.get("CONNECT_AUDIT_URL", "") or INGEST_URL,
         )
     except ValueError as exc:
-        raise RegistryError("CONNECTIONS-TLS", f"audit delivery: {exc}") from None
+        raise RegistryError("CONNECT-TLS", f"audit delivery: {exc}") from None

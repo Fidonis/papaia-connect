@@ -15,7 +15,7 @@ import sysconfig
 from importlib import metadata
 from pathlib import Path
 
-OWN = "papaia-connections"
+OWN = "papaia-connect"
 _NAMES = ("LICEN", "COPYING", "NOTICE", "AUTHORS")
 
 

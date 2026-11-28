@@ -8,7 +8,7 @@ from pathlib import Path
 
 from papaia_kit.catalog import ServicesReader
 
-from papaia_connections.approvals import FourEyes
+from papaia_connect.approvals import FourEyes
 
 
 def write_catalog(path: Path, four_eyes: str | None, *, profile: str = "standard") -> Path:
@@ -44,7 +44,7 @@ def four_eyes(
 ) -> FourEyes:
     """The rule of an installation whose core published `value` in its catalog."""
     path = write_catalog(tmp_path / "platform" / "services.json", value)
-    env = {"CONNECTIONS_PLATFORM_CATALOG": str(path), "CONNECTIONS_PROFILE": profile}
+    env = {"CONNECT_PLATFORM_CATALOG": str(path), "CONNECT_PROFILE": profile}
     if clock is None:
         return FourEyes.from_env(env)
     return FourEyes(ServicesReader(path, clock=clock).get, profile=profile)

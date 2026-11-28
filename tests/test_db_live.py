@@ -1,6 +1,6 @@
 """The registry against a live database (`make test-live`).
 
-`CONNECTIONS_TEST_DB_URL` names the database of the run; without it the
+`CONNECT_TEST_DB_URL` names the database of the run; without it the
 development database of deploy/dev/compose.yaml.
 """
 
@@ -20,20 +20,20 @@ import pytest
 from catalogs import four_eyes as rule
 from memory_store import ephemeral_signer
 
-from papaia_connections.crypto import MasterKeys
-from papaia_connections.db import DbStore, migrate
-from papaia_connections.model import Person, RegistryError
-from papaia_connections.registry import Registry, verify_chain
-from papaia_connections.sealing import open_sealed, recipient_key
+from papaia_connect.crypto import MasterKeys
+from papaia_connect.db import DbStore, migrate
+from papaia_connect.model import Person, RegistryError
+from papaia_connect.registry import Registry, verify_chain
+from papaia_connect.sealing import open_sealed, recipient_key
 
 pytestmark = pytest.mark.live
 
 DSN = os.environ.get(
-    "CONNECTIONS_TEST_DB_URL",
-    "postgresql://connections:dev-only-db@127.0.0.1:56732/connections_test",
+    "CONNECT_TEST_DB_URL",
+    "postgresql://connect:dev-only-db@127.0.0.1:56732/connect_test",
 )
-ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
-ADMIN2 = Person("erik", frozenset({"staff"}), frozenset({"connections-admin"}))
+ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
+ADMIN2 = Person("erik", frozenset({"staff"}), frozenset({"connect-admin"}))
 # Registered service account of Flow (naming register of the kit).
 FLOW = "flow-control"
 ANNA = Person("anna", frozenset({"staff"}))
@@ -169,13 +169,13 @@ def test_the_database_refuses_to_change_or_empty_the_journal() -> None:
             ):
                 with pytest.raises(asyncpg.RaiseError):
                     await con.execute(sql)
-            role = await con.fetchval("SELECT 1 FROM pg_roles WHERE rolname = 'connections_app'")
+            role = await con.fetchval("SELECT 1 FROM pg_roles WHERE rolname = 'connect_app'")
             assert role == 1
             grants = {
                 r["privilege_type"]
                 for r in await con.fetch(
                     "SELECT privilege_type FROM information_schema.role_table_grants"
-                    " WHERE grantee = 'connections_app' AND table_name = 'journal'"
+                    " WHERE grantee = 'connect_app' AND table_name = 'journal'"
                 )
             }
             assert grants == {"SELECT", "INSERT"}
@@ -186,11 +186,11 @@ def test_the_database_refuses_to_change_or_empty_the_journal() -> None:
 
 
 def test_verify_journal_checks_the_database(tmp_path: Path) -> None:
-    from papaia_connections.main import verify_command  # noqa: PLC0415
+    from papaia_connect.main import verify_command  # noqa: PLC0415
 
     key_dir = tmp_path / "keys"
     key_dir.mkdir()
-    env = {"CONNECTIONS_DB_URL": DSN, "CONNECTIONS_KEY_DIR": str(key_dir)}
+    env = {"CONNECT_DB_URL": DSN, "CONNECT_KEY_DIR": str(key_dir)}
     # a key the existing marks were not made with: entries of version 2 fail
     (key_dir / "journal.hmac").write_bytes(b"x" * 32)
     (key_dir / "journal.hmac").chmod(0o600)
@@ -212,27 +212,25 @@ _SERVICE_PASSWORD = secrets.token_hex(16)
 _PARTS = urlsplit(DSN)
 SERVICE_DSN = urlunsplit(
     _PARTS._replace(
-        netloc=f"connections_service:{_SERVICE_PASSWORD}@{_PARTS.netloc.rpartition('@')[2]}"
+        netloc=f"connect_service:{_SERVICE_PASSWORD}@{_PARTS.netloc.rpartition('@')[2]}"
     )
 )
 
 
 async def _service_login() -> str:
     """The service's own login, migrated and granted as the init container does it."""
-    from papaia_connections.db import grant_service  # noqa: PLC0415
+    from papaia_connect.db import grant_service  # noqa: PLC0415
 
     owner = await asyncpg.connect(DSN)
     try:
-        exists = await owner.fetchval(
-            "SELECT 1 FROM pg_roles WHERE rolname = 'connections_service'"
-        )
+        exists = await owner.fetchval("SELECT 1 FROM pg_roles WHERE rolname = 'connect_service'")
         verb = "ALTER" if exists else "CREATE"
-        await owner.execute(f"{verb} ROLE connections_service LOGIN PASSWORD '{_SERVICE_PASSWORD}'")
+        await owner.execute(f"{verb} ROLE connect_service LOGIN PASSWORD '{_SERVICE_PASSWORD}'")
     finally:
         await owner.close()
     await migrate(DSN)
-    await grant_service(DSN, "connections_service")
-    await grant_service(DSN, "connections_service")  # idempotent
+    await grant_service(DSN, "connect_service")
+    await grant_service(DSN, "connect_service")  # idempotent
     return SERVICE_DSN
 
 
@@ -261,8 +259,8 @@ def test_the_service_login_gets_data_rights_only() -> None:
 
 def test_the_serving_login_follows_four_eyes_through_the_function_only(tmp_path: Path) -> None:
     """No owner login in the service: the follower sets the database setting all the same."""
-    from papaia_connections.approvals import SettingsFollower  # noqa: PLC0415
-    from papaia_connections.main import check_service_login  # noqa: PLC0415
+    from papaia_connect.approvals import SettingsFollower  # noqa: PLC0415
+    from papaia_connect.main import check_service_login  # noqa: PLC0415
 
     async def run() -> None:
         store = await DbStore.connect(await _service_login())
@@ -271,9 +269,9 @@ def test_the_serving_login_follows_four_eyes_through_the_function_only(tmp_path:
             assert await store.can_change_schema() is False
             assert await owner.can_change_schema() is True
             assert await store.pending_migrations() == []
-            assert await check_service_login({"CONNECTIONS_DB_URL": SERVICE_DSN}, store) is False
+            assert await check_service_login({"CONNECT_DB_URL": SERVICE_DSN}, store) is False
             with pytest.raises(RegistryError):
-                await check_service_login({"CONNECTIONS_DB_URL": DSN}, owner)
+                await check_service_login({"CONNECT_DB_URL": DSN}, owner)
             for wanted in (True, False):
                 follower = SettingsFollower(
                     rule(tmp_path / str(wanted), "on" if wanted else "off"),
@@ -293,12 +291,12 @@ def test_the_serving_login_follows_four_eyes_through_the_function_only(tmp_path:
 
 
 def test_the_owner_is_never_granted_as_service() -> None:
-    from papaia_connections.db import MigrationError, grant_service  # noqa: PLC0415
+    from papaia_connect.db import MigrationError, grant_service  # noqa: PLC0415
 
     async def run() -> None:
         await migrate(DSN)
         with pytest.raises(MigrationError):
-            await grant_service(DSN, "connections")
+            await grant_service(DSN, "connect")
         with pytest.raises(MigrationError):
             await grant_service(DSN, "no_such_login")
 
@@ -370,11 +368,11 @@ def test_holds_and_uses_in_the_database() -> None:
 
 
 def test_mandates_in_the_database(tmp_path: Path) -> None:
-    from papaia_connections.crypto import MasterKeys  # noqa: PLC0415
-    from papaia_connections.model import Person  # noqa: PLC0415
-    from papaia_connections.registry import Registry  # noqa: PLC0415
+    from papaia_connect.crypto import MasterKeys  # noqa: PLC0415
+    from papaia_connect.model import Person  # noqa: PLC0415
+    from papaia_connect.registry import Registry  # noqa: PLC0415
 
-    admin = Person("dora", frozenset({"staff"}), frozenset({"connections-admin"}))
+    admin = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
     anna = Person(f"anna-{uuid.uuid4().hex[:6]}", frozenset({"staff"}))
 
     async def run() -> None:
@@ -492,7 +490,7 @@ def test_audit_rows_commit_with_the_change_and_leave_once_acknowledged(tmp_path:
 
 def test_the_database_setting_follows_the_catalog(tmp_path: Path) -> None:
     """Catalog on: the trigger refuses the proposer, also for the registry's own write."""
-    from papaia_connections.approvals import SettingsFollower  # noqa: PLC0415
+    from papaia_connect.approvals import SettingsFollower  # noqa: PLC0415
 
     async def run() -> None:
         await migrate(DSN)
@@ -524,7 +522,7 @@ def test_the_database_setting_follows_the_catalog(tmp_path: Path) -> None:
             reg.approvals = rule(tmp_path / "off", "off")
             with pytest.raises(RegistryError) as refused:
                 await reg.approve_target(ADMIN, target.id)
-            assert refused.value.code == "CONNECTIONS-FOUR-EYES"
+            assert refused.value.code == "CONNECT-FOUR-EYES"
             assert (await store.target(target.id)).state == "proposed"  # type: ignore[union-attr]
             # off again: the follower switches the database off
             follower = SettingsFollower(rule(tmp_path, "off"), store.set_four_eyes, store)
@@ -570,11 +568,11 @@ def test_an_ended_mandate_stays_ended_in_the_database(tmp_path: Path) -> None:
             await reg.seen(anna)  # the person's next request
             with pytest.raises(RegistryError) as seen:
                 await reg.use("flow", anna.subject, account.id, public, "n-1", actor=FLOW)
-            assert seen.value.code == "CONNECTIONS-CONSENT-MISSING"
+            assert seen.value.code == "CONNECT-CONSENT-MISSING"
             await reg.use("flow", anna.subject, account.id, public, "n-2", by_person=True)
             with pytest.raises(RegistryError) as used:
                 await reg.use("flow", anna.subject, account.id, public, "n-3", actor=FLOW)
-            assert used.value.code == "CONNECTIONS-CONSENT-MISSING"
+            assert used.value.code == "CONNECT-CONSENT-MISSING"
             assert await reg.use(
                 "studio", anna.subject, account.id, public, "n-4", actor="svc-studio-notify"
             )
@@ -624,7 +622,7 @@ async def _populated_before_ended_mandates(dsn: str) -> None:
         for f in sorted(
             (
                 f
-                for f in resources.files("papaia_connections.migrations").iterdir()
+                for f in resources.files("papaia_connect.migrations").iterdir()
                 if f.name.endswith(".sql") and int(f.name.split("_", 1)[0]) < 12  # noqa: PLR2004
             ),
             key=lambda f: f.name,
@@ -707,7 +705,7 @@ def test_the_migration_keeps_ended_mandates_ended() -> None:
 
 def test_remove_person_in_the_database(tmp_path: Path) -> None:
     """`remove-person` against PostgreSQL: rows, cascades, journal and audit in one go."""
-    from papaia_connections.removal import plan_removal, remove  # noqa: PLC0415
+    from papaia_connect.removal import plan_removal, remove  # noqa: PLC0415
 
     run_id = uuid.uuid4().hex[:8]
     team, solo = f"team-{run_id}", f"solo-{run_id}"
@@ -747,7 +745,7 @@ def test_remove_person_in_the_database(tmp_path: Path) -> None:
             _, public = recipient_key()
             with pytest.raises(RegistryError) as refused:
                 await reg.use("flow", anna.subject, shared.id, public, "n", actor="flow-control")
-            assert refused.value.code == "CONNECTIONS-FORBIDDEN"
+            assert refused.value.code == "CONNECT-FORBIDDEN"
             assert (
                 await reg.use("flow", cem.subject, shared.id, public, "n", actor="flow-control")
             ).reference

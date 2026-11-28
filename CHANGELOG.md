@@ -81,6 +81,16 @@ based on merged pull requests; this file mirrors the published releases.
   the artifact storage of the organisation. The `scan-report` artifact keeps
   its 90 days.
 
+### Fixed
+
+- **Reproducible image.** Two builds of one commit give the same index
+  digest again, as the release job requires (it compares its build with the
+  digest recorded in the tag). The build stage writes no bytecode, removes
+  the install records of uv (`uv_cache.json` with the install time, and its
+  RECORD line) and takes the time and serial number of the SBOM in the image
+  from the commit (`deploy/reproducible_build.py`); the step that upgrades
+  Debian packages removes the apt and dpkg logs and the ldconfig cache.
+
 ### Known limitations
 
 - The automatic truncation of the journal after the 180-day term follows in a

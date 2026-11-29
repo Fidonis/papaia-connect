@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/Fidonis/papaia-connect/discussions
+    about: Ask questions and discuss ideas in GitHub Discussions.
+  - name: Security vulnerability
+    url: mailto:security@fidonis.de
+    about: Report vulnerabilities privately by e-mail. Never in a public issue.

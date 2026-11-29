@@ -1,0 +1,60 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": "/dist/image.amd64.tar",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": {
+      "Family": "debian",
+      "Name": "13.8"
+    },
+    "ImageID": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "RepoTags": null,
+    "ImageConfig": {
+      "architecture": "amd64",
+      "os": "linux"
+    }
+  },
+  "Results": [
+    {
+      "Target": "image (debian 13.8)",
+      "Class": "os-pkgs",
+      "Type": "debian",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2099-20001",
+          "PkgName": "libseeded2",
+          "InstalledVersion": "1.0-1",
+          "Severity": "CRITICAL",
+          "Status": "affected",
+          "Title": "SEEDED-TITLE-NOT-PRINTED",
+          "Description": "SEEDED-DESCRIPTION-NOT-PRINTED"
+        },
+        {
+          "VulnerabilityID": "CVE-2099-20003",
+          "PkgName": "libseeded-low1",
+          "InstalledVersion": "3.0-1",
+          "Severity": "LOW",
+          "Status": "affected",
+          "Title": "SEEDED-TITLE-NOT-PRINTED",
+          "Description": "SEEDED-DESCRIPTION-NOT-PRINTED"
+        }
+      ]
+    },
+    {
+      "Target": "Python",
+      "Class": "lang-pkgs",
+      "Type": "python-pkg",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2099-20002",
+          "PkgName": "seededpkg2",
+          "InstalledVersion": "2.0.0",
+          "Severity": "HIGH",
+          "Status": "affected",
+          "Title": "SEEDED-TITLE-NOT-PRINTED",
+          "Description": "SEEDED-DESCRIPTION-NOT-PRINTED"
+        }
+      ]
+    }
+  ]
+}

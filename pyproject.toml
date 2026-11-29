@@ -1,0 +1,80 @@
+[project]
+name = "papaia-connect"
+version = "0.1.0"
+description = "Connection registry of the papaia platform"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "asyncpg>=0.30",
+    "cryptography>=45",
+    "fastapi>=0.116",
+    "httpx>=0.28",
+    "jinja2>=3.1.6",
+    # Audit rows (format, outbox, delivery) and the correlation id of the platform, see kit.lock.
+    "papaia-kit==0.1.0",
+    "pyjwt>=2.10",
+    "uvicorn>=0.35",
+]
+
+[project.optional-dependencies]
+hsm = [
+    "python-pkcs11>=0.10.1",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.17",
+    "pytest>=8.4",
+    # The key provider `pkcs11` is type-checked and unit-tested in every run.
+    "python-pkcs11>=0.10.1",
+    "ruff>=0.12",
+    "types-pyyaml==6.0.12.20261030",
+    "yamllint==1.38.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.uv.sources]
+# No package index carries the kit: the wheel is vendored, uv.lock and kit.lock
+# hold its SHA-256.
+papaia-kit = { path = "vendor/papaia-kit/0.1.0/papaia_kit-0.1.0-py3-none-any.whl" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/papaia_connect"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "N", "RET", "SIM", "ASYNC", "S", "PL"]
+ignore = ["PLR0913", "PLR0911", "PLR0912"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "S105", "S106", "S107", "S603", "S607", "PLR2004"]
+
+[tool.ruff.format]
+line-ending = "lf"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+files = ["src", "tests", "ci"]
+mypy_path = ["src", "tests", "ci"]
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["asyncpg", "asyncpg.*", "jsonschema", "jsonschema.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests", "ci"]
+markers = [
+    "live: needs PostgreSQL and OpenBao, started by `make test-live`",
+    "hsm: needs SoftHSM2, runs in the container of `make test-hsm`",
+    "s3: needs the S3 server with object lock started by `make test-s3`",
+]
+addopts = "-m 'not live and not hsm and not s3'"

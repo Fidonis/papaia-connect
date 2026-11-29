@@ -1,0 +1,14 @@
+[
+  {"name": "python (base image)", "version": "3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50", "license": "PSF-2.0", "scope": "runtime", "ecosystem": "image"},
+  {"name": "ghcr.io/astral-sh/uv", "version": "0.11.28@sha256:0f36cb9361a3346885ca3677e3767016687b5a170c1a6b88465ec14aefec90aa", "license": "Apache-2.0 OR MIT", "scope": "build", "ecosystem": "image"},
+  {"name": "hadolint/hadolint", "version": "v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d", "license": "GPL-3.0-only", "scope": "build", "ecosystem": "image"},
+  {"name": "koalaman/shellcheck", "version": "v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d", "license": "GPL-3.0-or-later", "scope": "build", "ecosystem": "image"},
+  {"name": "zricethezav/gitleaks", "version": "v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f", "license": "MIT", "scope": "build", "ecosystem": "image"},
+  {"name": "anchore/syft", "version": "v1.42.3@sha256:5999d209a342e55e9edf70bf8930fb5b86d8f2a783fa401178372c50e21b1d36", "license": "Apache-2.0", "scope": "build", "ecosystem": "image"},
+  {"name": "aquasec/trivy", "version": "0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c", "license": "Apache-2.0", "scope": "build", "ecosystem": "image"},
+  {"name": "ghcr.io/sigstore/cosign/cosign", "version": "v3.0.5@sha256:be924970ba7438c22e18067dec5637946d6566eac711f5bedd1584e7137008fb", "license": "Apache-2.0", "scope": "build", "ecosystem": "image"},
+  {"name": "postgres", "version": "18.3@sha256:7e32e9833a6fb1c92c32552794cb6ed569d51b445a54907d35fc112ef39684db", "license": "PostgreSQL", "scope": "test", "ecosystem": "image"},
+  {"name": "openbao/openbao", "version": "2.4.4@sha256:595c83b42614a4d2b044608e4593c05b019c5db25bc9c185d8fff3ac96c03ddd", "license": "MPL-2.0", "scope": "test", "ecosystem": "image"},
+  {"name": "chrislusf/seaweedfs", "version": "4.50@sha256:c2658820e763294a9e9de7b36c81e59b879e3459148351aee4e31a126ca64860", "license": "Apache-2.0", "scope": "test", "ecosystem": "image"},
+  {"name": "softhsm2 (Debian package of the test image)", "version": "2.6.1-3", "license": "BSD-2-Clause", "scope": "test", "ecosystem": "debian"}
+]

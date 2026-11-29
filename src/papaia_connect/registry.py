@@ -1,0 +1,649 @@
+"""Rules of the registry.
+
+- A target is set up by an administrator. The platform setting
+  `approvals.four_eyes` decides whether a second person approves it: another
+  administrator or a holder of `papaia-confirm`, never the proposer. With
+  four eyes off the proposer's approval is marked `selbstfreigabe` in its
+  audit row. The profile `kritis` always needs four eyes.
+- A person adds an own account on an approved target of one of its groups,
+  with no further approval. A team account belongs to a group the person is
+  a member of; every member may let it be used.
+- The owner decides which services of the platform may use an account; by
+  default all of them.
+- A service gets credentials only for a person it acts for, sealed for one
+  call, and only while the target is approved. Every hand-over is journalled
+  without its value.
+- Without the person's token a service needs a running mandate of the person.
+  Where only that is missing the refusal says so (`CONNECT-CONSENT-MISSING`);
+  an account of someone else and one that does not exist look alike.
+- A change, its journal entry and its audit row (`papaia.audit/1`) commit
+  together: what cannot be recorded does not happen.
+- The operator removes a person who left (`papaia_connect.removal`);
+  afterwards a service asking for her is refused (`CONNECT-FORBIDDEN`)
+  until she signs in again.
+- A key change re-encrypts every stored credential under a new data key and
+  removes the keys nothing needs any more.
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from typing import Any, Concatenate
+
+from papaia_kit.catalog import SELF_APPROVAL_FLAG
+from papaia_kit.correlation import new_correlation_id
+
+from papaia_connect.approvals import FourEyes
+from papaia_connect.audit import PENDING, config_event, finished, flag, refer
+from papaia_connect.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
+from papaia_connect.journal import Signer, verify_structure
+from papaia_connect.model import (
+    CONSENT_MISSING,
+    DATA_CLASSES,
+    GROUP,
+    HOST,
+    LABEL_MAX,
+    PATH,
+    PATH_MAX,
+    PROTOCOLS,
+    Account,
+    JournalEntry,
+    Person,
+    RegistryError,
+    Target,
+)
+from papaia_connect.sealing import SealingError, claims_for, new_reference, seal
+from papaia_connect.service_accounts import belongs_to
+from papaia_connect.store import Store
+
+log = logging.getLogger("papaia_connect.journal")
+NONCE_MAX = 128
+HOUR_S = 3600.0
+DAY_S = 86400.0
+PROFILES = ("standard", "kritis")
+SECRET_FIELDS = ("password", "token", "client_secret", "api_key")
+
+
+@dataclass(frozen=True)
+class Handed:
+    """Credentials of one account for one call, sealed to the caller's key."""
+
+    reference: str
+    target: Target
+    account: Account
+    sealed: dict[str, str] = field(repr=False)
+
+
+def verify_chain(entries: Sequence[JournalEntry]) -> bool:
+    """True when every entry follows the one before it and its digest holds."""
+    return verify_structure(entries) is None
+
+
+def _atomic[**P, R](
+    fn: Callable[Concatenate[Registry, P], Awaitable[R]],
+) -> Callable[Concatenate[Registry, P], Coroutine[Any, Any, R]]:
+    """The change, its journal entry and the audit row of the running request
+    commit together (one transaction)."""
+
+    async def wrapper(registry: Registry, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        async with registry.store.atomic():
+            out = await fn(registry, *args, **kwargs)
+            pending = PENDING.get()
+            if pending is not None and pending.on_success and not pending.written:
+                await registry.store.audit(finished(pending.event))
+                pending.written = True
+            return out
+
+    functools.update_wrapper(wrapper, fn)
+
+    return wrapper
+
+
+def _valid_target(spec: dict[str, Any]) -> dict[str, Any]:
+    try:
+        protocol, host = str(spec["protocol"]), str(spec["host"]).lower()
+        port, max_class = int(spec["port"]), str(spec["max_class"])
+        groups = tuple(sorted({str(g) for g in spec["groups"]}))
+    except (KeyError, TypeError, ValueError):
+        raise RegistryError("CONNECT-INVALID", "target fields") from None
+    if (
+        protocol not in PROTOCOLS
+        or not HOST.fullmatch(host)
+        or not 0 < port < 65536  # noqa: PLR2004
+        or max_class not in DATA_CLASSES
+        or not groups
+        or not all(GROUP.fullmatch(g) for g in groups)
+    ):
+        raise RegistryError("CONNECT-INVALID", "target fields")
+    return {
+        "protocol": protocol,
+        "host": host,
+        "port": port,
+        "max_class": max_class,
+        "groups": groups,
+        "tls": bool(spec.get("tls", True)),
+    }
+
+
+class Registry:
+    def __init__(
+        self,
+        store: Store,
+        keys: KeyProvider,
+        *,
+        services: Iterable[str],
+        signer: Signer,
+        four_eyes: FourEyes | None = None,
+        profile: str = "standard",
+        persons_per_hour: int = 0,
+        clock: Callable[[], float] = time.monotonic,
+        mandate_days: int = 0,
+        person_token_services: frozenset[str] = frozenset(),
+        wall: Callable[[], float] = time.time,
+    ) -> None:
+        if profile not in PROFILES:
+            raise RegistryError("CONNECT-INVALID", f"profile {profile}")
+        self.store, self.keys, self.profile = store, keys, profile
+        # The journal marks need the installation's key; there is no fallback
+        # key, so a registry without one cannot mark its journal at random.
+        self.signer: Signer = signer
+        # Brake against mass retrieval: a service asking for more distinct
+        # persons within an hour is held (0: off). Counted per process.
+        self.persons_per_hour, self.clock = persons_per_hour, clock
+        self._recent: dict[str, dict[str, float]] = {}
+        # Whether a second person approves a target: the platform setting,
+        # read from the catalog; without one, four eyes are on. Critical
+        # infrastructure always needs them and never sends credentials
+        # without TLS.
+        self.approvals = four_eyes or FourEyes(lambda: None, profile=profile)
+        # The services of this installation that may ask for credentials.
+        self.services = tuple(services)
+        # Use without the person's token needs a running mandate; 0 days: no
+        # end. Services named here never use an account without the person.
+        self.mandate_days, self.wall = mandate_days, wall
+        self.person_token_services = frozenset(person_token_services)
+
+    @property
+    def four_eyes(self) -> bool:
+        return self.profile == "kritis" or self.approvals.required()
+
+    # --- journal -----------------------------------------------------------
+
+    async def _log(self, kind: str, actor: str, facts: dict[str, Any]) -> None:
+        entry = await self.store.append(kind, actor, facts, self.signer)
+        log.info(
+            "journal seq=%d kind=%s digest=%s mac=%s", entry.seq, kind, entry.digest, entry.mac
+        )
+
+    async def journal(self) -> list[JournalEntry]:
+        return await self.store.journal()
+
+    # --- targets -----------------------------------------------------------
+
+    @_atomic
+    async def propose_target(self, by: Person, spec: dict[str, Any]) -> Target:
+        if not by.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        fields = _valid_target(spec)
+        if self.profile == "kritis" and not fields["tls"]:
+            raise RegistryError("CONNECT-INVALID", "a target without TLS")
+        target = Target(uuid.uuid4().hex, **fields, state="proposed", proposed_by=by.subject)
+        refer("target", target.id)
+        await self.store.put_target(target)
+        await self._log(
+            "target.proposed",
+            by.subject,
+            {"target": target.id, "protocol": target.protocol, "host": target.host},
+        )
+        if self.four_eyes:
+            return target
+        flag(SELF_APPROVAL_FLAG)
+        return await self._approve(by, target)
+
+    async def _target(self, target_id: str) -> Target:
+        target = await self.store.target(target_id)
+        if target is None:
+            raise RegistryError("CONNECT-NOT-FOUND")
+        return target
+
+    @_atomic
+    async def approve_target(self, by: Person, target_id: str) -> Target:
+        four_eyes = self.four_eyes  # one reading for the whole decision
+        if not (by.admin or (four_eyes and by.confirms)):
+            raise RegistryError("CONNECT-FORBIDDEN")
+        target = await self._target(target_id)
+        if target.state != "proposed":
+            raise RegistryError("CONNECT-STATE")
+        if target.proposed_by == by.subject:
+            if four_eyes:
+                raise RegistryError("CONNECT-FOUR-EYES")
+            flag(SELF_APPROVAL_FLAG)
+        return await self._approve(by, target)
+
+    async def _approve(self, by: Person, target: Target) -> Target:
+        target = replace(target, state="approved", approved_by=by.subject)
+        await self.store.put_target(target)
+        await self._log("target.approved", by.subject, {"target": target.id})
+        return target
+
+    @_atomic
+    async def withdraw_target(self, by: Person, target_id: str) -> Target:
+        """Withdrawing needs one administrator: it only takes rights away."""
+        if not by.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        target = replace(await self._target(target_id), state="withdrawn")
+        await self.store.put_target(target)
+        await self._log("target.withdrawn", by.subject, {"target": target.id})
+        return target
+
+    async def targets_for(self, person: Person) -> list[Target]:
+        """Approved targets a person may add an account on; all for an administrator.
+
+        While four eyes are on, a holder of `papaia-confirm` also sees the
+        targets waiting for a second person.
+        """
+        out = await self.store.targets()
+        if person.admin:
+            return out
+        # The second person sees the targets waiting for an approval.
+        waiting = person.confirms and self.four_eyes
+        return [
+            t
+            for t in out
+            if (t.state == "approved" and set(t.groups) & person.groups)
+            or (waiting and t.state == "proposed")
+        ]
+
+    # --- accounts ----------------------------------------------------------
+
+    @_atomic
+    async def add_account(
+        self,
+        by: Person,
+        target_id: str,
+        *,
+        label: str,
+        username: str,
+        secret: dict[str, str],
+        team: str | None = None,
+        services: Sequence[str] | None = None,
+        path: str = "",
+    ) -> Account:
+        target = await self._target(target_id)
+        if target.state != "approved" or not set(target.groups) & by.groups:
+            raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
+        if team is not None and team not in by.groups:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        label = " ".join(label.split())
+        if not label or len(label) > LABEL_MAX or not username or len(username) > 254:  # noqa: PLR2004
+            raise RegistryError("CONNECT-INVALID", "label or user name")
+        if path and (len(path) > PATH_MAX or not PATH.fullmatch(path) or ".." in path.split("/")):
+            raise RegistryError("CONNECT-INVALID", "path")
+        if not secret or not set(secret) <= set(SECRET_FIELDS):
+            raise RegistryError("CONNECT-INVALID", "credential fields")
+        chosen = self._services(services)
+        owner = f"group:{team}" if team else f"person:{by.subject}"
+        account = Account(
+            uuid.uuid4().hex, target.id, owner, label, username, chosen, by.subject, path
+        )
+        refer("account", account.id)
+        values = {**{k: str(v) for k, v in secret.items()}, "username": username}
+        await self.store.put_account(
+            account, await seal_values(self.keys, account.id, target.id, values)
+        )
+        await self._mandate(account, chosen)
+        await self._log(
+            "account.added",
+            by.subject,
+            {"account": account.id, "target": target.id, "owner": owner},
+        )
+        return account
+
+    def _services(self, services: Sequence[str] | None) -> tuple[str, ...]:
+        if services is None:
+            return self.services
+        chosen = tuple(sorted(set(services)))
+        if not set(chosen) <= set(self.services):
+            raise RegistryError("CONNECT-INVALID", "unknown service")
+        return chosen
+
+    def _owns(self, person: Person, account: Account) -> bool:
+        kind, _, who = account.owner.partition(":")
+        return (kind == "person" and who == person.subject) or (
+            kind == "group" and who in person.groups
+        )
+
+    async def _own_account(self, by: Person, account_id: str) -> Account:
+        account = await self.store.account(account_id)
+        if account is None or not self._owns(by, account):
+            raise RegistryError("CONNECT-NOT-FOUND")
+        return account
+
+    @staticmethod
+    def _owners(person: Person) -> list[str]:
+        return [f"person:{person.subject}", *(f"group:{g}" for g in sorted(person.groups))]
+
+    async def accounts_of(self, person: Person) -> list[Account]:
+        return await self.store.accounts_owned(self._owners(person))
+
+    @_atomic
+    async def set_services(self, by: Person, account_id: str, services: Sequence[str]) -> Account:
+        account = replace(
+            await self._own_account(by, account_id), services=self._services(services)
+        )
+        await self.store.put_account(account, None)
+        await self.store.drop_mandates(account.id, account.services)
+        known = {service for _, service, _ in await self.store.mandates([account.id])}
+        await self._mandate(account, [x for x in account.services if x not in known])
+        await self._log(
+            "account.services",
+            by.subject,
+            {"account": account.id, "services": ",".join(account.services)},
+        )
+        return account
+
+    def _until(self) -> float | None:
+        return self.wall() + self.mandate_days * DAY_S if self.mandate_days else None
+
+    async def _mandate(self, account: Account, services: Iterable[str]) -> None:
+        for service in services:
+            await self.store.put_mandate(account.id, service, self._until())
+
+    async def mandates_of(self, person: Person) -> list[dict[str, str]]:
+        """The mandates on the person's accounts; `expires_at` empty: no end."""
+        ids = [a.id for a in await self.accounts_of(person)]
+        return [
+            {
+                "account": account,
+                "service": service,
+                "expires_at": "" if expires is None else _iso(expires),
+            }
+            for account, service, expires in await self.store.mandates(ids)
+        ]
+
+    @_atomic
+    async def end_mandate(self, by: Person, account_id: str, service: str) -> None:
+        """Without a mandate the service uses the account only with the person's token.
+
+        The mandate stays ended: neither the person's activity nor the same
+        choice of services renews it. Only removing the service and choosing
+        it again gives a new one.
+        """
+        account = await self._own_account(by, account_id)
+        await self.store.end_mandate(account.id, service, self.wall())
+        await self._log("mandate.ended", by.subject, {"account": account.id, "service": service})
+
+    @_atomic
+    async def delete_account(self, by: Person, account_id: str) -> None:
+        account = await self._own_account(by, account_id)
+        await self.store.delete_account(account.id)
+        await self._log("account.deleted", by.subject, {"account": account.id})
+
+    # --- use by services ---------------------------------------------------
+
+    async def seen(self, person: Person) -> None:
+        """Remember the memberships of a person from its last verified token.
+
+        A service never names the groups of a person; team accounts are
+        matched against what the person's own token said.
+        """
+        if await self.store.person_groups(person.subject) != person.groups:
+            await self.store.put_person(person.subject, person.groups)
+        until = self._until()
+        if until is not None:
+            # An active person keeps the running mandates on their accounts
+            # running; one the person ended stays ended.
+            ids = [a.id for a in await self.accounts_of(person)]
+            await self.store.renew_mandates(ids, until)
+
+    async def _refusal(
+        self, service: str, person: str, account: Account | None, *, by_person: bool = False
+    ) -> str | None:
+        """Why the service does not get the account for this person, if so.
+
+        The consent is named only once the person owns the account and chose
+        the service; before that nothing tells whose account it is.
+        """
+        if account is None or service not in self.services or service not in account.services:
+            return "CONNECT-NOT-ALLOWED"
+        groups = await self.store.person_groups(person) or frozenset()
+        if not self._owns(Person(person, groups), account):
+            return "CONNECT-NOT-ALLOWED"
+        if by_person or await self._mandated(service, account):
+            return None
+        return CONSENT_MISSING
+
+    async def _removed(self, person: str) -> bool:
+        """The operator removed the person (`remove-person`) and she has not signed in since."""
+        return await self.store.person_groups(person) is None and await self.store.removed_person(
+            person
+        )
+
+    async def _mandated(self, service: str, account: Account) -> bool:
+        if service in self.person_token_services:
+            return False
+        exists, expires = await self.store.mandate(account.id, service)
+        return exists and (expires is None or expires > self.wall())
+
+    async def usable(
+        self,
+        service: str,
+        person: str,
+        *,
+        protocol: str | None = None,
+        by_person: bool = False,
+    ) -> list[Account]:
+        """The accounts a person lets this service use, on approved targets."""
+        if service not in self.services:
+            return []
+        groups = await self.store.person_groups(person) or frozenset()
+        out = []
+        for account in await self.store.accounts_owned(self._owners(Person(person, groups))):
+            if service not in account.services:
+                continue
+            if not by_person and not await self._mandated(service, account):
+                continue
+            target = await self.store.target(account.target_id)
+            if target is None or target.state != "approved":
+                continue
+            if protocol is None or target.protocol == protocol:
+                out.append(account)
+        return out
+
+    async def _brake(self, service: str, person: str, actor: str) -> None:
+        if service in await self.store.holds():
+            raise RegistryError("CONNECT-SERVICE-HELD")
+        if not self.persons_per_hour:
+            return
+        now = self.clock()
+        seen = self._recent.setdefault(service, {})
+        for who in [w for w, at in seen.items() if at <= now - HOUR_S]:
+            del seen[who]
+        seen[person] = now
+        if len(seen) > self.persons_per_hour:
+            reason = f"more than {self.persons_per_hour} persons within an hour"
+            await self.store.put_hold(service, reason)
+            await self._log("service.held", actor, {"service": service, "reason": reason})
+            log.warning("service %s held: %s", service, reason)
+            raise RegistryError("CONNECT-SERVICE-HELD")
+
+    @_atomic
+    async def release_service(self, by: Person, service: str) -> None:
+        """An administrator lets a held service fetch credentials again."""
+        if not by.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        await self.store.drop_hold(service)
+        self._recent.pop(service, None)
+        await self._log("service.released", by.subject, {"service": service})
+
+    async def uses_of(self, person: Person, limit: int = 100) -> list[dict[str, str]]:
+        """When which service used which of the person's accounts, newest first."""
+        return [
+            {
+                "service": str(e.facts.get("service", "")),
+                "account": str(e.facts.get("account", "")),
+                "at": e.at,
+            }
+            for e in await self.store.uses_of(person.subject, limit)
+        ]
+
+    async def use(
+        self,
+        service: str,
+        person: str,
+        account_id: str,
+        recipient: str,
+        client_nonce: str,
+        *,
+        by_person: bool = False,
+        actor: str | None = None,
+    ) -> Handed:
+        """Credentials sealed for one call, unless the service is held.
+
+        The journal names who acted: the person for a use with the person's
+        token, else `actor`, the service account of the calling service,
+        which the kit's naming register must list for the service's module.
+        The brake runs outside the transaction of the hand-over, so a hold it
+        sets stays when the call is refused.
+        """
+        if by_person:
+            actor = person
+        elif actor is None or not belongs_to(actor, service):
+            raise RegistryError("CONNECT-FORBIDDEN")
+        await self._brake(service, person, actor)
+        return await self._use(
+            service, person, account_id, recipient, client_nonce, actor=actor, by_person=by_person
+        )
+
+    @_atomic
+    async def _use(
+        self,
+        service: str,
+        person: str,
+        account_id: str,
+        recipient: str,
+        client_nonce: str,
+        *,
+        actor: str,
+        by_person: bool = False,
+    ) -> Handed:
+        """Credentials sealed for one call; a missing and a foreign account look alike."""
+        if not client_nonce or len(client_nonce) > NONCE_MAX:
+            raise RegistryError("CONNECT-INVALID", "client nonce")
+        if await self._removed(person):
+            raise RegistryError("CONNECT-FORBIDDEN")
+        account = await self.store.account(account_id)
+        refusal = await self._refusal(service, person, account, by_person=by_person)
+        if account is None or refusal is not None:
+            raise RegistryError(refusal or "CONNECT-NOT-ALLOWED")
+        target = await self._target(account.target_id)
+        if target.state != "approved":
+            raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
+        envelope = await self.store.envelope(account.id)
+        if envelope is None:
+            raise RegistryError("CONNECT-NOT-ALLOWED")
+        reference = new_reference()
+        claims = claims_for(
+            account=account.id,
+            person=person,
+            service=service,
+            client_nonce=client_nonce,
+            target={
+                "protocol": target.protocol,
+                "host": target.host,
+                "port": target.port,
+                "tls": target.tls,
+                "path": account.path,
+            },
+            values=await open_values(self.keys, envelope, target.id),
+        )
+        try:
+            sealed = seal(claims, recipient, reference, service)
+        except SealingError:
+            raise RegistryError("CONNECT-INVALID", "recipient key") from None
+        if by_person and self.mandate_days:
+            # Working with the person renews the mandate for work without them.
+            await self.store.renew_mandates([account.id], self._until() or 0.0)
+        await self._log(
+            "account.used",
+            actor,
+            {
+                "account": account.id,
+                "service": service,
+                "person": person,
+                "by": "person-token" if by_person else "service",
+            },
+        )
+        return Handed(reference, target, account, sealed)
+
+    @_atomic
+    async def rotate_master(self) -> int:
+        """Wrap every data key with the active master key; returns how many changed."""
+        changed = 0
+        for env in await self.store.envelopes():
+            if env.kid != self.keys.active:
+                await self.store.put_envelope(await rewrap(self.keys, env))
+                changed += 1
+        if changed:
+            await self._log("keys.rotated", "registry", {"kid": self.keys.active, "count": changed})
+        return changed
+
+    async def rotate_keys(self) -> tuple[int, list[str]]:
+        """The key change of this store in one step: (credentials re-encrypted, keys retired).
+
+        With key files a new master key is made and becomes the active one.
+        Every stored credential is then sealed again: new data key, new nonce,
+        wrapped by the active master key. Key files nothing needs any more are
+        removed, so a kept copy of an old key opens nothing that is stored.
+        With a key service or a hardware module the new key version is made
+        there before this step and the old one is switched off there after it.
+        """
+        if isinstance(self.keys, MasterKeys):
+            taken, n = set(self.keys.kids()), len(self.keys.kids()) + 1
+            while f"k{n}" in taken:
+                n += 1
+            self.keys.add(f"k{n}", activate=True)
+        count = await self._reseal()
+        retired = []
+        if isinstance(self.keys, MasterKeys):
+            # An account added while the change ran may still sit on an old key.
+            needed = await self.store.kids_in_use() | {self.keys.active}
+            for kid in sorted(set(self.keys.kids()) - needed):
+                await self.retire_master(kid)
+                retired.append(kid)
+        return count, retired
+
+    @_atomic
+    async def _reseal(self) -> int:
+        count = 0
+        for env in await self.store.envelopes():
+            account = await self.store.account(env.account_id)
+            if account is None:
+                continue
+            values = await open_values(self.keys, env, account.target_id)
+            await self.store.put_envelope(
+                await seal_values(self.keys, account.id, account.target_id, values)
+            )
+            count += 1
+        await self._log("keys.rotated", "registry", {"kid": self.keys.active, "count": count})
+        await self.store.audit(config_event("rotate-keys", new_correlation_id(), count))
+        return count
+
+    async def retire_master(self, kid: str) -> None:
+        """Remove a master key file only when no stored credential still needs it."""
+        if not isinstance(self.keys, MasterKeys):
+            raise RegistryError("CONNECT-KEYS", "keys of this provider are retired there")
+        if kid in await self.store.kids_in_use():
+            raise RegistryError("CONNECT-KEYS", f"master key {kid} is still in use")
+        self.keys.retire(kid)
+        await self._log("keys.retired", "registry", {"kid": kid})
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, UTC).isoformat(timespec="seconds")

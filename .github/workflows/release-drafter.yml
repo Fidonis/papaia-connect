@@ -14,7 +14,7 @@ jobs:
   autolabel:
     name: Label pull request
     if: github.event_name == 'pull_request_target'
-    runs-on: [self-hosted, org-ci]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -26,7 +26,7 @@ jobs:
   update-release-draft:
     name: Update release draft
     if: github.event_name != 'pull_request_target'
-    runs-on: [self-hosted, org-ci]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write # create/update the draft release

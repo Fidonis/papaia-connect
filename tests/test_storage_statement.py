@@ -25,6 +25,14 @@ CHANGELOG = ROOT / "CHANGELOG.md"
 EXAMPLE = ROOT / ".env.example"
 
 
+def release_section() -> str:
+    """The CHANGELOG section of the version in pyproject.toml (the release of this tree)."""
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    version = pyproject["project"]["version"]
+    text = CHANGELOG.read_text(encoding="utf-8")
+    return text.split(f"## [{version}]", 1)[1].split("\n## [", 1)[0]
+
+
 def storage() -> dict[str, Any]:
     [found] = yaml.safe_load(ENTRY.read_text(encoding="utf-8"))["exposes"]
     result = found["storage"]
@@ -112,9 +120,7 @@ def test_the_docs_keep_an_ended_mandate_until_the_account_or_the_service_goes() 
 
 
 def test_the_removal_of_persons_who_left_is_documented() -> None:
-    text = CHANGELOG.read_text(encoding="utf-8")
-    unreleased = text.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
-    added, limits = unreleased.split("### Known limitations", 1)
+    added, limits = release_section().split("### Known limitations", 1)
     assert "remove-person" in added and "ausgeschiedene-personen.md" in added
     assert "persons who left follows" not in limits
     page = ROOT / "docs" / "betrieb" / "ausgeschiedene-personen.md"
@@ -274,10 +280,10 @@ def test_the_readme_describes_the_term_and_warns_before_the_first_export() -> No
 
 
 def test_the_changelog_names_the_truncation_as_a_known_limitation() -> None:
-    text = CHANGELOG.read_text(encoding="utf-8")
-    unreleased = text.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
-    assert "### Known limitations" in unreleased
-    assert "truncation" in unreleased and "180-day" in unreleased
+    section = release_section()
+    assert "### Known limitations" in section
+    limits = section.split("### Known limitations", 1)[1]
+    assert "truncation" in limits and "180-day" in limits
 
 
 LINK = re.compile(r"\]\(([^)\s]+)\)")

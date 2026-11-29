@@ -8,7 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release notes are generated automatically by [release-drafter](https://github.com/release-drafter/release-drafter)
 based on merged pull requests; this file mirrors the published releases.
 
-## [Unreleased]
+## [0.1.0] - 2026-11-29
+
+First release of the connection registry of the papaia platform.
 
 ### Security
 
@@ -30,6 +32,39 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Added
 
+- **Targets and accounts.** An administrator sets up an approved target
+  (protocol, host, port, highest data class, groups that may use it); a
+  person adds an own account on it, team and company accounts belong to a
+  group. Whether a second person approves a target follows the platform's
+  four-eyes setting; the profile `kritis` always asks for one.
+- **Write-only credentials.** Every account has its own AES-256-GCM data key,
+  wrapped by key files, the Transit engine of OpenBao or a hardware security
+  module over PKCS#11. No route returns a credential.
+- **Use without viewing.** A service gets a credential only sealed to a key
+  valid for one call (hybrid post-quantum HPKE, ML-KEM-1024 with P-384) and
+  opens it with the client of this package; the value never reaches a log, a
+  queue or the state of a run.
+- **Consent of the person.** A service works with the person's own token
+  (through its gate) or with a mandate the person gave by choosing the
+  service. The person can end a mandate; it stays ended until she chooses the
+  service again. Every person can list which service used her accounts.
+- **Brake on mass retrieval.** A service asking for credentials of too many
+  persons within an hour is held until an administrator releases it.
+- **Journal.** Hash chain with an HMAC-SHA384 mark under a key outside the
+  database, append-only in the database, checked by `verify-journal`. A
+  write-once copy to S3 with object lock or a directory (`export-journal`,
+  once or at an interval) is checked by `verify-export`.
+- **Audit.** Every use, write, delete and refusal leaves one `papaia.audit/1`
+  row with the correlation id, delivered to the audit service over mutual TLS.
+- **Error answers** in the error envelope of the platform (`error.v1`), in
+  German or English.
+- **Operations.** Two database logins (the schema owner only in the init
+  container `connect-migrate`), TLS 1.3 with client certificates, key
+  change in one step (`rotate-keys`), key ceremony for the token
+  (`init-pkcs11-keys`), exit export without credentials (`export-exit`),
+  metrics under `/metrics`.
+- **Image** for `linux/amd64` and `linux/arm64` with SBOM, license texts and
+  the package list of the base image, signed on release.
 - **Traceability.** [docs/traceability.md](docs/traceability.md) lists the
   platform requirements the registry answers for with the test that proves
   each, and cites the passing joint test of the release candidates of the
@@ -94,52 +129,6 @@ based on merged pull requests; this file mirrors the published releases.
   BuildKit, pinned by digest (`BUILDKIT_IMAGE`, `make release-builder`),
   since another BuildKit version writes another image history.
 
-### Known limitations
-
-- The automatic truncation of the journal after the 180-day term follows in a
-  later version, within 90 days after this release. Until then nothing is
-  removed from the journal automatically.
-
-## [0.1.0] - 2026-11-23
-
-First release of the connection registry of the papaia platform.
-
-### Added
-
-- **Targets and accounts.** An administrator sets up an approved target
-  (protocol, host, port, highest data class, groups that may use it); a
-  person adds an own account on it, team and company accounts belong to a
-  group. Whether a second person approves a target follows the platform's
-  four-eyes setting; the profile `kritis` always asks for one.
-- **Write-only credentials.** Every account has its own AES-256-GCM data key,
-  wrapped by key files, the Transit engine of OpenBao or a hardware security
-  module over PKCS#11. No route returns a credential.
-- **Use without viewing.** A service gets a credential only sealed to a key
-  valid for one call (hybrid post-quantum HPKE, ML-KEM-1024 with P-384) and
-  opens it with the client of this package; the value never reaches a log, a
-  queue or the state of a run.
-- **Consent of the person.** A service works with the person's own token
-  (through its gate) or with a mandate the person gave by choosing the
-  service. The person can end a mandate; it stays ended until she chooses the
-  service again. Every person can list which service used her accounts.
-- **Brake on mass retrieval.** A service asking for credentials of too many
-  persons within an hour is held until an administrator releases it.
-- **Journal.** Hash chain with an HMAC-SHA384 mark under a key outside the
-  database, append-only in the database, checked by `verify-journal`. A
-  write-once copy to S3 with object lock or a directory (`export-journal`,
-  once or at an interval) is checked by `verify-export`.
-- **Audit.** Every use, write, delete and refusal leaves one `papaia.audit/1`
-  row with the correlation id, delivered to the audit service over mutual TLS.
-- **Error answers** in the error envelope of the platform (`error.v1`), in
-  German or English.
-- **Operations.** Two database logins (the schema owner only in the init
-  container `connect-migrate`), TLS 1.3 with client certificates, key
-  change in one step (`rotate-keys`), key ceremony for the token
-  (`init-pkcs11-keys`), exit export without credentials (`export-exit`),
-  metrics under `/metrics`.
-- **Image** for `linux/amd64` and `linux/arm64` with SBOM, license texts and
-  the package list of the base image, signed on release.
-
 ### Dependencies
 
 - **papaia-kit 0.1.0.** The registry is built and checked with the wheel of
@@ -155,6 +144,8 @@ First release of the connection registry of the papaia platform.
   interface only (`POST /api/v1/targets/<id>/approve`,
   `POST /api/v1/services/<name>/release`); there are no pages for them yet.
 - There is no earlier version, so no upgrade path has been exercised yet.
+- The automatic truncation of the journal after the 180-day term follows in a
+  later version, within 90 days after this release. Until then nothing is
+  removed from the journal automatically.
 
-[Unreleased]: https://github.com/Fidonis/papaia-connect/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/Fidonis/papaia-connect/releases/tag/v0.1.0

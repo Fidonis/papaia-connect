@@ -89,7 +89,10 @@ based on merged pull requests; this file mirrors the published releases.
   the install records of uv (`uv_cache.json` with the install time, and its
   RECORD line) and takes the time and serial number of the SBOM in the image
   from the commit (`deploy/reproducible_build.py`); the step that upgrades
-  Debian packages removes the apt and dpkg logs and the ldconfig cache.
+  Debian packages removes the apt and dpkg logs and the ldconfig cache. The
+  image builds of the CI and the local build of the release digest use one
+  BuildKit, pinned by digest (`BUILDKIT_IMAGE`, `make release-builder`),
+  since another BuildKit version writes another image history.
 
 ### Known limitations
 

@@ -18,6 +18,12 @@ GITLEAKS_IMAGE := zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb
 SYFT_IMAGE := anchore/syft:v1.42.3@sha256:5999d209a342e55e9edf70bf8930fb5b86d8f2a783fa401178372c50e21b1d36
 TRIVY_IMAGE := aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
 COSIGN_IMAGE := ghcr.io/sigstore/cosign/cosign:v3.0.5@sha256:be924970ba7438c22e18067dec5637946d6566eac711f5bedd1584e7137008fb
+# BuildKit of the image builds. The CI jobs image and publish use the same one
+# (BUILDKIT_IMAGE in .github/workflows/ci.yml); another BuildKit version writes
+# another image history, so the release digest is built with this one
+# (`make release-builder`, then BUILDX_BUILDER=$(RELEASE_BUILDER)).
+BUILDKIT_IMAGE := moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+RELEASE_BUILDER := papaia-connect-release
 
 # Containers of the tools: no network, read-only, the caller's user.
 DOCKER_RUN := docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 -e HOME=/tmp --user "$$(id -u):$$(id -g)"
@@ -34,7 +40,7 @@ LICENSE_INPUTS := --python-project . --records licenses/images.json
 .PHONY: help lint lint-style typecheck test test-live test-hsm test-s3 check-words check-static \
 	check-error-codes check-manifest check-catalog-consumer check-traceability \
 	check-licenses notice base-image-packages check-commits check-pr-title secrets image sbom vulns scan-gate-selftest \
-	image-packages publish ci-local
+	image-packages publish ci-local release-builder
 
 help: ## List the targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -155,6 +161,12 @@ image: ## Multi-arch image (dist/image.oci.tar) and one archive per platform, la
 		$(BUILDX) --platform "linux/$$arch" \
 			--output "type=docker,oci-mediatypes=true,dest=$(DIST)/image.$$arch.tar,rewrite-timestamp=true" .; \
 	done
+
+release-builder: ## Builder with the BuildKit of the CI, for the release digest
+	@docker buildx inspect $(RELEASE_BUILDER) >/dev/null 2>&1 \
+		|| docker buildx create --name $(RELEASE_BUILDER) --driver docker-container \
+			--driver-opt image=$(BUILDKIT_IMAGE) >/dev/null
+	docker buildx inspect --bootstrap $(RELEASE_BUILDER) | grep -E '^(Driver|BuildKit version):'
 
 sbom: ## CycloneDX SBOM per platform of the built image
 	$(STRICT) for arch in $(ARCHES); do \

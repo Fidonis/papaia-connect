@@ -199,6 +199,20 @@ def test_the_kit_is_listed_under_its_license_without_a_notice_duty() -> None:
     assert "NOTICE" not in cells[-1]
 
 
+def test_the_image_builds_use_the_buildkit_of_the_makefile() -> None:
+    """The release digest is built locally (make release-builder) with the BuildKit of the CI."""
+    makefile = MAKEFILE.read_text(encoding="utf-8")
+    [pinned] = re.findall(r"^BUILDKIT_IMAGE := (\S+)$", makefile, re.MULTILINE)
+    assert re.fullmatch(r"moby/buildkit:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", pinned)
+    data = workflow()
+    assert data["env"]["BUILDKIT_IMAGE"] == pinned
+    for name in ("image", "publish"):
+        steps = data["jobs"][name]["steps"]
+        [step] = [s for s in steps if "setup-buildx-action" in s.get("uses", "")]
+        assert step["with"]["driver-opts"] == "image=${{ env.BUILDKIT_IMAGE }}", name
+    assert "release-builder" in make_targets()
+
+
 def test_the_image_carries_the_kit_version_label() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert f'org.opencontainers.image.papaia-kit="{kit_lock()["version"]}"' in dockerfile

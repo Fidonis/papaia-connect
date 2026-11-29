@@ -334,11 +334,14 @@ The steps for whoever cuts a release; the tag itself is pushed by hand.
    every decision record and exception is accepted and countersigned.
    `uv run --locked python ci/release.py check --tag vX.Y.Z` checks all of
    this.
-2. Build the release commit on a clean tree, `make image VERSION=X.Y.Z`, and
-   read the index digest: `jq -r '."containerimage.digest"'
-   dist/image-metadata.json`. Builds are reproducible (base images by digest,
-   locked packages, timestamps of the commit), so a second build, on another
-   machine as well, gives the same digest.
+2. Build the release commit in a fresh clone with the BuildKit of the CI:
+   `make release-builder`, then `BUILDX_BUILDER=papaia-connect-release make
+   image VERSION=X.Y.Z`, and read the index digest: `jq -r
+   '."containerimage.digest"' dist/image-metadata.json`. Builds are
+   reproducible (base images and BuildKit by digest, locked packages,
+   timestamps of the commit), so a second build, on another machine as well,
+   gives the same digest. A fresh clone matters: the build sets file times
+   newer than the commit to the commit time but keeps older ones.
 3. Record it in the annotated tag and push the tag:
    `git tag -a vX.Y.Z -m "papaia-connect X.Y.Z" -m "Image-Digest: sha256:<hex>"`.
 4. The job publish runs after every other job passed: it repeats the check of

@@ -38,6 +38,14 @@ bill of materials of the candidates is signed with a test key (scope `test`,
 the candidates are pre-releases). The upgrade cases start from an earlier
 pre-release of the core (1.10.0-rc.0) and upgrade to the candidate.
 
+The cited run tested commit `120b4e7` of this repository, before the module
+was renamed from papaia-connections to papaia-connect (package, image,
+audience, role, error codes, variables, services, sealing context and key
+labels; the cases keep the names of that run). The release with the new
+names is covered by the tests of this repository; the joint run of the next
+core release candidate installs the image of this release with the renamed
+core profile.
+
 Struck in this run, each with its reason in the report: `connections-mandate-ends`
 (a mandate started and ended by the person, and the ended mandate staying ended,
 needs Flow as a real, declared caller of the registry) and `deletion-replay`

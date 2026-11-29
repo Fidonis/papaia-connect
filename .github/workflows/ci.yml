@@ -147,6 +147,8 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
+      # image-packages starts the arm64 image too.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
       - run: make vulns
       - run: make image-packages
       # Complete reports per platform and no-fix.txt, also when the gate failed.

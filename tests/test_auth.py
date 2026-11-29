@@ -144,11 +144,13 @@ def test_the_key_set_is_fetched_off_the_request_path_and_kept() -> None:
         assert len(calls) == 1  # cached
         assert await keys.key("unknown") is None  # no refetch within the interval
         assert len(calls) == 1
-        keys.last_fetch = 0.0  # the interval has passed
+        # The interval has passed. Age the last fetch rather than setting it to 0: the
+        # monotonic clock of a freshly started machine can be below the interval.
+        keys.last_fetch -= keys.min_refresh_s + 1
         assert await keys.key("unknown") is None
         assert len(calls) == 2  # one refetch for an unknown key id
         up["ok"] = False
-        keys.last_fetch = 0.0
+        keys.last_fetch -= keys.min_refresh_s + 1
         assert await keys.key("rotated") is None  # identity provider down
         assert await keys.key("k") is not None  # the last good set is kept
         await http.aclose()

@@ -5,7 +5,7 @@ certificate of that CA (mutual TLS); bearer tokens are checked on top. The
 profile `kritis` refuses plain HTTP and one-sided TLS.
 
 Hybrid post-quantum key exchange needs OpenSSL 3.5 or later (the image ships
-3.5). Python 3.13 cannot set the groups, so the image sets them through
+3.5). Python before 3.15 cannot set the groups, so the image sets them through
 OPENSSL_CONF: SecP384r1MLKEM1024 and X25519MLKEM768 first, classical groups
 after them; in the profile kritis the registry restarts itself with a
 configuration that offers only the hybrid groups.

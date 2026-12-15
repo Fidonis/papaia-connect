@@ -28,7 +28,7 @@ dev = [
     # The key provider `pkcs11` is type-checked and unit-tested in every run.
     "python-pkcs11>=0.10.1",
     "ruff>=0.12",
-    "types-pyyaml==6.0.12.20261030",
+    "types-pyyaml==6.0.12.20261122",
     "yamllint==1.38.0",
 ]
 

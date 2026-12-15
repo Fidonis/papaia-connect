@@ -23,7 +23,7 @@ def helper() -> ModuleType:
 
 
 def dist_info(venv: Path, name: str, with_cache: bool) -> Path:
-    folder = venv / "lib" / "python3.13" / "site-packages" / f"{name}.dist-info"
+    folder = venv / "lib" / "python3.15" / "site-packages" / f"{name}.dist-info"
     folder.mkdir(parents=True)
     lines = [f"{name}.dist-info/METADATA,sha256=abc,10\n"]
     if with_cache:

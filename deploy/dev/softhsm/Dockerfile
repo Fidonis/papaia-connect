@@ -1,7 +1,7 @@
 # Test image of `make test-hsm`: SoftHSM2 (BSD-2-Clause) as a PKCS#11 token
 # and the locked test environment. Development only, never shipped. Base
-# images by digest as in the service image (python 3.13-slim, uv 0.11.28).
-FROM python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50
+# images by digest as in the service image (python 3.15-slim, uv 0.11.28).
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 COPY --from=ghcr.io/astral-sh/uv:0.11.28@sha256:0f36cb9361a3346885ca3677e3767016687b5a170c1a6b88465ec14aefec90aa /uv /bin/uv
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends softhsm2=2.6.1-3 \

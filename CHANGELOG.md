@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release notes are generated automatically by [release-drafter](https://github.com/release-drafter/release-drafter)
 based on merged pull requests; this file mirrors the published releases.
 
+## [Unreleased]
+
+### Security
+
+- **Debian fixes in the image.** The final stage also takes glibc
+  2.41-12+deb13u6 (CVE-2026-136270) and openssl 3.5.10 (CVE-2026-107494,
+  CVE-2026-124709) from the Debian security archive.
+
 ## [0.1.0] - 2026-11-29
 
 First release of the connection registry of the papaia platform.

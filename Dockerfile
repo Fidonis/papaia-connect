@@ -36,13 +36,21 @@ LABEL org.opencontainers.image.title="papaia-connect" \
       org.opencontainers.image.papaia-kit="0.1.0"
 # Security fixes from the Debian security archive that the base digest does
 # not carry yet (deploy/fixed-packages.json, checked by `make image-packages`):
-# libzstd1 1.5.7+dfsg-1+deb13u1 (CVE-2026-124851). Only this package is
-# upgraded, in its exact version, with the archive signatures checked by apt.
+# libzstd1 1.5.7+dfsg-1+deb13u1 (CVE-2026-124851), libc6 and libc-bin
+# 2.41-12+deb13u6 (CVE-2026-136270), libssl3t64, openssl and
+# openssl-provider-legacy 3.5.10-1~deb13u1 (CVE-2026-107494, CVE-2026-124709).
+# Only these packages are upgraded, each in its exact version, with the archive
+# signatures checked by apt.
 # The step goes once the digest of the base tag carries the fix. The logs of
 # apt and dpkg and the ldconfig cache hold the time of the build and are removed.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends --only-upgrade \
        libzstd1=1.5.7+dfsg-1+deb13u1 \
+       libc6=2.41-12+deb13u6 \
+       libc-bin=2.41-12+deb13u6 \
+       libssl3t64=3.5.10-1~deb13u1 \
+       openssl=3.5.10-1~deb13u1 \
+       openssl-provider-legacy=3.5.10-1~deb13u1 \
     && rm -rf /var/lib/apt/lists/* /var/log/apt/*.log /var/log/dpkg.log \
        /var/cache/ldconfig/aux-cache
 # The runtime needs neither pip nor setuptools.

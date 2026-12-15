@@ -17,7 +17,7 @@ file with a fresh rendering.
 | cffi | 2.1.1 | MIT-0 | permissive | runtime | Python | License-Expression; files: LICENSE |
 | click | 8.5.1 | BSD-3-Clause | permissive | runtime | Python | License-Expression; files: LICENSE.txt |
 | cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause | permissive | runtime | Python | License-Expression; files: LICENSE, LICENSE.APACHE, LICENSE.BSD |
-| fastapi | 0.165.0 | MIT | permissive | runtime | Python | License-Expression; files: LICENSE |
+| fastapi | 0.168.0 | MIT | permissive | runtime | Python | License-Expression; files: LICENSE |
 | h11 | 0.16.0 | MIT | permissive | runtime | Python | License; files: LICENSE.txt |
 | httpcore | 1.0.9 | BSD-3-Clause | permissive | runtime | Python | License-Expression; files: LICENSE.md |
 | httpx | 0.29.0 | BSD-3-Clause | permissive | runtime | Python | License-Expression; files: LICENSE.md |
@@ -39,7 +39,7 @@ file with a fresh rendering.
 | starlette | 1.10.0 | BSD-3-Clause | permissive | runtime | Python | License-Expression; files: LICENSE.md |
 | typing-extensions | 4.16.0 | PSF-2.0 | permissive | runtime | Python | License-Expression; files: LICENSE |
 | typing-inspection | 0.4.5 | MIT | permissive | runtime | Python | License-Expression; files: LICENSE |
-| uvicorn | 0.54.0 | BSD-3-Clause | permissive | runtime | Python | License-Expression; files: LICENSE.md |
+| uvicorn | 0.56.0 | BSD-3-Clause | permissive | runtime | Python | License-Expression; files: LICENSE.md |
 
 ## Runtime: JavaScript
 
@@ -81,8 +81,8 @@ None.
 | pluggy | 1.7.0 | MIT | permissive | build | Python | License; files: LICENSE |
 | pygments | 2.21.0 | BSD-2-Clause | permissive | build | Python | License-Expression; files: AUTHORS, LICENSE |
 | pytest | 9.2.0 | MIT | permissive | build | Python | License-Expression; files: LICENSE |
-| ruff | 0.17.6 | MIT | permissive | build | Python | License-Expression; files: LICENSE |
-| types-pyyaml | 6.0.12.20261122 | Apache-2.0 | permissive | build | Python | License-Expression; files: LICENSE |
+| ruff | 0.17.7 | MIT | permissive | build | Python | License-Expression; files: LICENSE |
+| types-pyyaml | 6.0.12.20261206 | Apache-2.0 | permissive | build | Python | License-Expression; files: LICENSE |
 | yamllint | 1.38.0 | GPL-3.0-or-later | strong | build | Python | License-Expression; files: LICENSE |
 
 ## Exceptions

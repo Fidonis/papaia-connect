@@ -6,6 +6,8 @@
     {"name": "libc-bin", "minimum": "2.41-12+deb13u6", "fixes": ["CVE-2026-136270"]},
     {"name": "libssl3t64", "minimum": "3.5.10-1~deb13u1", "fixes": ["CVE-2026-107494", "CVE-2026-124709"]},
     {"name": "openssl", "minimum": "3.5.10-1~deb13u1", "fixes": ["CVE-2026-107494", "CVE-2026-124709"]},
-    {"name": "openssl-provider-legacy", "minimum": "3.5.10-1~deb13u1", "fixes": ["CVE-2026-107494", "CVE-2026-124709"]}
+    {"name": "openssl-provider-legacy", "minimum": "3.5.10-1~deb13u1", "fixes": ["CVE-2026-107494", "CVE-2026-124709"]},
+    {"name": "passwd", "minimum": "1:4.17.5-0+deb13u1", "fixes": ["CVE-2026-150246"]},
+    {"name": "login.defs", "minimum": "1:4.17.5-0+deb13u1", "fixes": ["CVE-2026-150246"]}
   ]
 }

@@ -22,6 +22,10 @@ unchanged; no configuration change is needed.
   `make image-packages` checks these versions on every platform of the built
   image.
 
+### Known limitations
+
+- The known limitations of 0.1.0 still apply.
+
 ## [0.1.0] - 2026-11-29
 
 First release of the connection registry of the papaia platform.

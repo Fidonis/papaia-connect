@@ -26,11 +26,9 @@ EXAMPLE = ROOT / ".env.example"
 
 
 def release_section() -> str:
-    """The CHANGELOG section of the version in pyproject.toml (the release of this tree)."""
-    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    version = pyproject["project"]["version"]
+    """The CHANGELOG section of 0.1.0, the release that brought storage and removal."""
     text = CHANGELOG.read_text(encoding="utf-8")
-    return text.split(f"## [{version}]", 1)[1].split("\n## [", 1)[0]
+    return text.split("## [0.1.0]", 1)[1].split("\n## [", 1)[0]
 
 
 def storage() -> dict[str, Any]:

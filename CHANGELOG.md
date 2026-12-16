@@ -13,8 +13,9 @@ based on merged pull requests; this file mirrors the published releases.
 ### Security
 
 - **Debian fixes in the image.** The final stage also takes glibc
-  2.41-12+deb13u6 (CVE-2026-136270) and openssl 3.5.10 (CVE-2026-107494,
-  CVE-2026-124709) from the Debian security archive.
+  2.41-12+deb13u6 (CVE-2026-136270), openssl 3.5.10 (CVE-2026-107494,
+  CVE-2026-124709) and the shadow packages `passwd` and `login.defs`
+  1:4.17.5-0+deb13u1 (CVE-2026-150246) from the Debian security archive.
 
 ## [0.1.0] - 2026-11-29
 

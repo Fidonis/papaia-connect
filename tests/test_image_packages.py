@@ -20,6 +20,7 @@ ZSTD_FIXED = "1.5.7+dfsg-1+deb13u1"
 ZLIB_FIXED = "1:1.3.dfsg+really1.3.1-1+deb13u1"
 GLIBC_FIXED = "2.41-12+deb13u6"
 OPENSSL_FIXED = "3.5.10-1~deb13u1"
+SHADOW_FIXED = "1:4.17.5-0+deb13u1"
 
 
 def record_text(packages: list[dict[str, object]]) -> str:
@@ -72,6 +73,9 @@ def test_the_record_names_the_fixed_versions() -> None:
     for name in ("libssl3t64", "openssl", "openssl-provider-legacy"):
         assert fixed[name].minimum == OPENSSL_FIXED
         assert fixed[name].fixes == ("CVE-2026-107494", "CVE-2026-124709")
+    for name in ("passwd", "login.defs"):
+        assert fixed[name].minimum == SHADOW_FIXED
+        assert fixed[name].fixes == ("CVE-2026-150246",)
 
 
 @pytest.mark.parametrize(
@@ -98,26 +102,31 @@ def test_a_malformed_record_is_refused(text: str) -> None:
 # The check over the package list of an image
 
 
-def package_list(zstd: str, zlib: str, glibc: str, openssl: str) -> str:
+def package_list(zstd: str, zlib: str, glibc: str, openssl: str, shadow: str) -> str:
     return (
         f"libzstd1 {zstd}\nzlib1g {zlib}\nlibc6 {glibc}\nlibc-bin {glibc}\n"
         f"libssl3t64 {openssl}\nopenssl {openssl}\nopenssl-provider-legacy {openssl}\n"
+        f"passwd {shadow}\nlogin.defs {shadow}\n"
         "bash 5.2.37-2+b10\n"
     )
 
 
 OLD_IMAGE = package_list(
-    "1.5.7+dfsg-1", "1:1.3.dfsg+really1.3.1-1+b1", "2.41-12+deb13u5", "3.5.9-1~deb13u1"
+    "1.5.7+dfsg-1",
+    "1:1.3.dfsg+really1.3.1-1+b1",
+    "2.41-12+deb13u5",
+    "3.5.9-1~deb13u1",
+    "1:4.17.4-2",
 )
-FIXED_IMAGE = package_list(ZSTD_FIXED, ZLIB_FIXED, GLIBC_FIXED, OPENSSL_FIXED)
+FIXED_IMAGE = package_list(ZSTD_FIXED, ZLIB_FIXED, GLIBC_FIXED, OPENSSL_FIXED, SHADOW_FIXED)
 
 
 def test_the_old_packages_of_the_base_image_are_reported() -> None:
     fixed = load_record(RECORD.read_text(encoding="utf-8"))
     problems = check(fixed, parse_installed(io.StringIO(OLD_IMAGE)))
-    assert len(problems) == 7
+    assert len(problems) == 9
     assert any(p.startswith("libzstd1: 1.5.7+dfsg-1 is older") for p in problems)
-    for cve in ("CVE-2026-85091", "CVE-2026-136270", "CVE-2026-107494"):
+    for cve in ("CVE-2026-85091", "CVE-2026-136270", "CVE-2026-107494", "CVE-2026-150246"):
         assert any(cve in p for p in problems), cve
 
 

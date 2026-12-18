@@ -16,7 +16,8 @@
         "required": ["id", "protocol", "host", "port", "tls", "max_class", "groups", "state", "proposed_by", "approved_by"],
         "properties": {
           "id": {"type": "string"},
-          "protocol": {"enum": ["imap", "caldav", "carddav", "smtp", "sql", "rest", "mcp"]},
+          "protocol": {"enum": ["imap", "caldav", "carddav", "smtp", "sql", "rest", "mcp", "webdav", "smb", "s3", "sftp"]},
+          "kind": {"enum": ["", "nextcloud", "owncloud", "sharepoint"]},
           "host": {"type": "string"},
           "port": {"type": "integer", "minimum": 1, "maximum": 65535},
           "tls": {"type": "boolean"},
@@ -37,7 +38,7 @@
         "properties": {
           "id": {"type": "string"},
           "target": {"type": "string"},
-          "owner": {"type": "string", "pattern": "^(person|group):"},
+          "owner": {"type": "string", "pattern": "^(person|group|service):"},
           "label": {"type": "string"},
           "username": {"type": "string"},
           "path": {"type": "string"},

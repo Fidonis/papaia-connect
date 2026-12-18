@@ -145,6 +145,7 @@ def _target(r: Any) -> Target:
         r["proposed_by"],
         r["approved_by"],
         r["tls"],
+        r["kind"],
     )
 
 
@@ -357,7 +358,7 @@ class DbStore:
     async def _put_target(self, t: Target) -> None:
         await self._db().execute(
             "INSERT INTO targets (id, protocol, host, port, max_class, groups, tls, state,"
-            " proposed_by, approved_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
+            " proposed_by, approved_by, kind) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"
             " ON CONFLICT (id) DO UPDATE SET state = excluded.state,"
             " approved_by = excluded.approved_by",
             t.id,
@@ -370,6 +371,7 @@ class DbStore:
             t.state,
             t.proposed_by,
             t.approved_by,
+            t.kind,
         )
 
     async def target(self, target_id: str) -> Target | None:

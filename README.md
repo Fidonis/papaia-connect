@@ -570,6 +570,12 @@ maps to its service and that the naming register of papaia-kit lists for that
 service's module (`svc-<module>-<purpose>`). The account's owner is
 `service:<service account>`.
 
+**Required setting.** A service that only reads its own accounts, such as an
+ingester, also goes into `CONNECT_PERSON_TOKEN_SERVICES`. Being a service
+client, its service is one persons may choose for their accounts (by default
+all services are chosen); listed there and without a gate it never gets a
+person's account, as it has neither her token nor a mandate that counts.
+
 **Administrators** (role `connect-admin`) manage them; no route returns a
 credential:
 

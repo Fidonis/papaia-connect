@@ -66,7 +66,17 @@ lets an administrator pick such an account for a source.
    the rules of the person's way (consent, mandate, `CONNECT-CONSENT-MISSING`)
    stay unambiguous, and the catalog and the audit name the own reads apart.
 
+8. **Profile `kritis`.** Accounts of a service are allowed there as well. Adding
+   one needs one administrator, like any account; the four eyes of `kritis`
+   apply to the target it sits on, which must be approved.
+
 ## Consequences
+
+- A service that only reads its own accounts is named in
+  `CONNECT_PERSON_TOKEN_SERVICES`. Its client is a service client, so its
+  service is one persons may choose for their accounts (by default all of
+  them); listed there and without a gate it never uses a person's account,
+  because it has neither the person's token nor a mandate that counts.
 
 - A service account must be registered in the kit for its module before it
   can own accounts; the registry refuses to start with an unregistered client

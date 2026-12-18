@@ -14,6 +14,11 @@ Verwaltung nicht.
   Dienstes eingetragen (`svc-<Modul>-<Zweck>`) und in
   `CONNECT_SERVICE_CLIENTS` dem Dienst zugeordnet. Sonst startet das Register
   nicht bzw. nimmt das Dienstkonto nicht als Eigentümer an.
+- Der Dienst steht zusätzlich in `CONNECT_PERSON_TOKEN_SERVICES`. Als
+  Dienst der Plattform kann er sonst an Konten von Personen ausgewählt werden
+  (neue Konten wählen standardmäßig alle Dienste) und sie über eine Vollmacht
+  nutzen. Mit dieser Einstellung und ohne Gate erhält er nie das Konto einer
+  Person, nur seine eigenen.
 - Das Ziel ist eingerichtet und freigegeben (Protokoll `webdav` mit Art
   `nextcloud`, `owncloud` oder `sharepoint`, `smb`, `s3` oder `sftp`).
 

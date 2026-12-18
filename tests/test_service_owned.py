@@ -412,3 +412,37 @@ def test_the_client_fetches_an_own_account(tmp_path: Path) -> None:
         await http.aclose()
 
     asyncio.run(run())
+
+
+def test_a_service_listed_as_person_token_only_never_reaches_persons_accounts(
+    tmp_path: Path,
+) -> None:
+    """The setting an installation gives a service that only reads its own accounts."""
+    store = MemoryStore()
+    registry = Registry(
+        store,
+        MasterKeys.create(tmp_path / "k", kid="k1"),
+        signer=ephemeral_signer(),
+        services=["assist", "flow"],
+        four_eyes=four_eyes(tmp_path),
+        service_accounts={INGEST: "flow"},
+        person_token_services=frozenset({"flow"}),
+    )
+    c = Client(tmp_path / "c")
+    c.store, c.registry = store, registry
+    c.app = create_app(registry, CALLERS.get)
+    target = c.target()
+    own = c.source(target)
+    # A person's account with the default choice of services, the owning one included.
+    body = {"target": target, "label": "Mine", "username": "anna", "secret": {"password": "p"}}
+    r = c.call("POST", "/api/v1/me/accounts", "anna", json=body)
+    assert r.status_code == 201 and "flow" in r.json()["services"]
+    mine = r.json()["id"]
+
+    r = c.call("POST", "/api/v1/use/accounts", "ingest", json={"person": "anna"})
+    assert r.json()["accounts"] == []
+    _, public = recipient_key()
+    body = {"person": "anna", "account": mine, "public_key": public, "client_nonce": "n"}
+    r = c.call("POST", "/api/v1/use", "ingest", json=body)
+    assert r.status_code == 403 and r.json()["code"] == "CONNECT-CONSENT-MISSING"
+    assert c.use_own("ingest", own)[0].status_code == 200

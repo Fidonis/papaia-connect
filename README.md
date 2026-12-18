@@ -10,7 +10,13 @@ rights.
   approves it is the platform's four-eyes setting (see
   [Four-eyes rule](#four-eyes-rule)).
 - **Accounts.** A person adds an own account on an approved target without
-  further approval. Team and company accounts belong to a group.
+  further approval. Team and company accounts belong to a group. A company
+  account can also belong to a service account of the platform, for example
+  the sources of a document ingester (see
+  [Accounts of a service](#accounts-of-a-service)).
+- **Protocols.** `imap`, `caldav`, `carddav`, `smtp`, `sql`, `rest`, `mcp`
+  and, for document sources, `webdav` (with the server kind `nextcloud`,
+  `owncloud` or `sharepoint`), `smb`, `s3` and `sftp`.
 - **Credentials** are write-only. At rest every account has its own AES-256-GCM
   data key, bound to account and target and wrapped by a key provider: key
   files (RFC 5649 key wrap), the Transit engine of OpenBao, or a hardware
@@ -550,6 +556,89 @@ except ConnectError as refused:
 
 What a person sees and does when a service is refused (German):
 [`docs/betrieb/nutzung-durch-dienste.md`](docs/betrieb/nutzung-durch-dienste.md).
+
+## Accounts of a service
+
+A company account can belong to a service account of the platform instead of
+a person or a team, for example a source a document ingester reads on its own
+schedule. Only that service account gets its credentials, with its own token;
+no person, no gate acting as a person and no other service does. Decision
+record: [ADR 0003](docs/adr/0003-accounts-owned-by-a-service.md).
+
+**Who may own accounts.** A service account that `CONNECT_SERVICE_CLIENTS`
+maps to its service and that the naming register of papaia-kit lists for that
+service's module (`svc-<module>-<purpose>`). The account's owner is
+`service:<service account>`.
+
+**Administrators** (role `connect-admin`) manage them; no route returns a
+credential:
+
+| Route | Operation | Body / answer |
+|---|---|---|
+| `GET /api/v1/service-owned/accounts` | `list_service_owned_accounts` | `{"accounts": [...], "service_accounts": [...]}`: the accounts with owner and target, and the service accounts that may own accounts |
+| `POST /api/v1/service-owned/accounts` | `add_service_owned_account` | `service_account`, `target` (approved), `label`, `username`, `secret`, optional `path`; 201 with the account |
+| `DELETE /api/v1/service-owned/accounts/{id}` | `delete_service_owned_account` | 204 |
+
+**The owning service** reads them with the token of its service account:
+
+| Route | Operation | Body / answer |
+|---|---|---|
+| `POST /api/v1/use/own/accounts` | `list_own_accounts` | `{}` or `{"protocol": "webdav"}`; `{"accounts": [...]}` on approved targets |
+| `POST /api/v1/use/own` | `use_own_account` | `account`, `public_key`, `client_nonce`; the sealed hand-over as for `use_account` |
+
+An account as listed:
+
+```json
+{
+  "id": "4f0c…",
+  "label": "Documents",
+  "username": "ingest",
+  "path": "/remote.php/dav/files/ingest/Documents",
+  "owner": "service:svc-rag-ingest",
+  "services": ["rag"],
+  "target": {"id": "9a1e…", "protocol": "webdav", "kind": "nextcloud",
+             "host": "cloud.example.test", "port": 443, "tls": true,
+             "max_class": "confidential", "state": "approved"}
+}
+```
+
+The client of this package opens the hand-over; the sealed claims name
+`service:<service account>` in place of a person, so the client opens them
+only when it is made for that service account:
+
+```python
+client = ConnectClient(http, token, service="rag", service_account="svc-rag-ingest")
+async with client.use_own(account_id, correlation_id=run_id) as credentials:
+    await sync(
+        credentials.account.host,
+        credentials.account.path,
+        credentials.username,
+        credentials.secret("password"),
+    )
+```
+
+- **Refusals.** An account of another service account, of the same service
+  or another one, looks like a missing one (`CONNECT-NOT-ALLOWED`); a
+  person's token or a gate is refused (`CONNECT-FORBIDDEN`); a withdrawn
+  target gives `CONNECT-TARGET-NOT-APPROVED`, a held service
+  `CONNECT-SERVICE-HELD`.
+- **Recorded.** Every hand-over writes the journal entry `account.used`
+  (actor: the service account, `owner`, `by: owner`) and the audit row
+  `use_own_account` with the correlation id; every refusal its audit row.
+  Adding and deleting are journalled and audited like any account.
+- **No mandate and no brake per person**: no person is involved. A held
+  service gets nothing all the same, and the rate per service applies.
+- **Credential fields.** `password`, `token`, `client_secret`, `api_key`,
+  `private_key` and `passphrase` (SFTP with a key), `secret_access_key` (S3;
+  the access key id is the user name). `path` names the collection, share,
+  bucket or directory. `tls` means the encrypted channel of the protocol:
+  HTTPS for WebDAV and S3, SMB 3 encryption, SSH for SFTP.
+- **Rotation.** `rotate-keys` re-encrypts these accounts like every other. A
+  new credential is a new account: add it, point the service at its id,
+  delete the old one.
+
+The steps for operators (German):
+[`docs/betrieb/konten-fuer-dienste.md`](docs/betrieb/konten-fuer-dienste.md).
 
 ## Minimum standard of the credential store
 

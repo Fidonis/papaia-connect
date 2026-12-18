@@ -554,6 +554,7 @@ async def export_exit(store: Store) -> dict[str, Any]:
                 "host": t.host,
                 "port": t.port,
                 "tls": t.tls,
+                "kind": t.kind,
                 "max_class": t.max_class,
                 "groups": list(t.groups),
                 "state": t.state,
@@ -818,6 +819,8 @@ def main() -> None:
             persons_per_hour=int(env.get("CONNECT_USE_PERSONS_PER_HOUR", "500")),
             mandate_days=mandate_days,
             person_token_services=person_token_services,
+            # A service client is the service account it is named after.
+            service_accounts=services,
         )
         config = uvicorn.Config(
             create_app(registry, verifier, audience=audience),

@@ -64,7 +64,7 @@ def test_no_operation_returns_a_credential_and_only_one_takes_it() -> None:
         assert o["input_schema"]["additionalProperties"] is False, o["name"]
         if _property_names(o["input_schema"]) & secret_names:
             takes.append(o["name"])
-    assert takes == ["add_account"]
+    assert takes == ["add_account", "add_service_owned_account"]
 
 
 def test_the_secret_stores_and_their_volumes_are_declared() -> None:

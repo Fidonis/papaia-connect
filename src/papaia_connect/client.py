@@ -9,6 +9,13 @@ The values are for the connection to the destination and nothing else:
     async with client.use(person, account, correlation_id=run) as credentials:
         await connect(credentials.account.host, credentials.secret("password"))
 
+A service that owns company accounts itself (a document ingester reading its
+sources) fetches them with its own token and no person:
+
+    client = ConnectClient(http, token, service="rag", service_account="svc-rag-ingest")
+    async with client.use_own(account, correlation_id=run) as credentials:
+        await sync(credentials.account.host, credentials.username, credentials.secret("password"))
+
 Inside the block `secret()` gives a value; when the block ends the object
 holds none. It shows no value when printed, is not copied and not serialised,
 so it reaches no log, no queue and no state of a run by accident. The
@@ -26,7 +33,7 @@ from typing import Any, NoReturn
 import httpx
 from papaia_kit.correlation import correlation_headers
 
-from papaia_connect.model import CONSENT_MISSING
+from papaia_connect.model import CONSENT_MISSING, SERVICE_OWNER
 from papaia_connect.sealing import SealingError, new_nonce, open_sealed, recipient_key
 
 Token = Callable[[], Awaitable[str]]
@@ -60,6 +67,7 @@ class AccountInfo:
     tls: bool
     max_class: str
     path: str = ""
+    kind: str = ""
 
     @classmethod
     def of(cls, body: dict[str, Any]) -> AccountInfo:
@@ -75,6 +83,7 @@ class AccountInfo:
             bool(t["tls"]),
             t["max_class"],
             str(body.get("path", "")),
+            str(t.get("kind", "")),
         )
 
 
@@ -110,8 +119,17 @@ class Credentials:
 
 
 class ConnectClient:
-    def __init__(self, http: httpx.AsyncClient, token: Token, *, service: str) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        token: Token,
+        *,
+        service: str,
+        service_account: str | None = None,
+    ) -> None:
         self.http, self.token, self.service = http, token, service
+        # The service account the token is issued to; needed for own accounts only.
+        self.service_account = service_account
 
     async def _call(
         self, method: str, url: str, correlation_id: str | None, **kw: Any
@@ -158,18 +176,58 @@ class ConnectClient:
         self, person: str, account: str, *, correlation_id: str | None = None
     ) -> Credentials:
         """The credentials of one call; the caller closes them. Prefer `use`."""
+        return await self._hand_over(
+            "/api/v1/use", person, account, {"person": person}, correlation_id
+        )
+
+    async def own_accounts(
+        self, *, protocol: str | None = None, correlation_id: str | None = None
+    ) -> list[AccountInfo]:
+        """The accounts the service account of this client owns."""
+        body: dict[str, str] = {"protocol": protocol} if protocol else {}
+        found = await self._call("POST", "/api/v1/use/own/accounts", correlation_id, json=body)
+        return [AccountInfo.of(a) for a in found["accounts"]]
+
+    @asynccontextmanager
+    async def use_own(
+        self, account: str, *, correlation_id: str | None = None
+    ) -> AsyncIterator[Credentials]:
+        """The credentials of an own account for the time of one connection."""
+        credentials = await self.own_credentials(account, correlation_id=correlation_id)
+        try:
+            yield credentials
+        finally:
+            credentials.close()
+
+    async def own_credentials(
+        self, account: str, *, correlation_id: str | None = None
+    ) -> Credentials:
+        """The credentials of an own account for one call; the caller closes them."""
+        if not self.service_account:
+            raise ValueError("own accounts need the service account of the client")
+        owner = f"{SERVICE_OWNER}{self.service_account}"
+        return await self._hand_over("/api/v1/use/own", owner, account, {}, correlation_id)
+
+    async def _hand_over(
+        self,
+        url: str,
+        person: str,
+        account: str,
+        fields: dict[str, str],
+        correlation_id: str | None,
+    ) -> Credentials:
+        """Ask for the credentials sealed to a key of this call and open them.
+
+        `person` is the one the sealed claims must name: the person the
+        service acts for, or `service:<service account>` for an own account.
+        """
         private, public = recipient_key()
         nonce = new_nonce()
         body = await self._call(
             "POST",
-            "/api/v1/use",
+            url,
             correlation_id,
-            json={
-                "person": person,
-                "account": account,
-                "public_key": public,
-                "client_nonce": nonce,
-            },
+            json={**fields, "account": account, "public_key": public, "client_nonce": nonce},
         )
         try:
             claims = open_sealed(

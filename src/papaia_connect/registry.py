@@ -18,6 +18,11 @@
   an account of someone else and one that does not exist look alike.
 - A change, its journal entry and its audit row (`papaia.audit/1`) commit
   together: what cannot be recorded does not happen.
+- An administrator adds a company account that belongs to a service account
+  of the platform (`service:<service account>`), for example the source of
+  a document ingester. Only that service account gets its credentials, with
+  its own token, and every hand-over is journalled and audited; no person,
+  gate or other service gets them, and no mandate is involved.
 - The operator removes a person who left (`papaia_connect.removal`);
   afterwards a service asking for her is refused (`CONNECT-FORBIDDEN`)
   until she signs in again.
@@ -31,7 +36,7 @@ import functools
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Concatenate
@@ -52,6 +57,8 @@ from papaia_connect.model import (
     PATH,
     PATH_MAX,
     PROTOCOLS,
+    SERVER_KINDS,
+    SERVICE_OWNER,
     Account,
     JournalEntry,
     Person,
@@ -67,7 +74,18 @@ NONCE_MAX = 128
 HOUR_S = 3600.0
 DAY_S = 86400.0
 PROFILES = ("standard", "kritis")
-SECRET_FIELDS = ("password", "token", "client_secret", "api_key")
+# Fields of a credential: SFTP takes a private key (with its passphrase), S3
+# the secret access key (the access key id is the user name).
+SECRET_FIELDS = (
+    "password",
+    "token",
+    "client_secret",
+    "api_key",
+    "private_key",
+    "passphrase",
+    "secret_access_key",
+)
+USERNAME_MAX = 254
 
 
 @dataclass(frozen=True)
@@ -110,6 +128,7 @@ def _valid_target(spec: dict[str, Any]) -> dict[str, Any]:
         protocol, host = str(spec["protocol"]), str(spec["host"]).lower()
         port, max_class = int(spec["port"]), str(spec["max_class"])
         groups = tuple(sorted({str(g) for g in spec["groups"]}))
+        kind = str(spec.get("kind") or "")
     except (KeyError, TypeError, ValueError):
         raise RegistryError("CONNECT-INVALID", "target fields") from None
     if (
@@ -119,6 +138,7 @@ def _valid_target(spec: dict[str, Any]) -> dict[str, Any]:
         or max_class not in DATA_CLASSES
         or not groups
         or not all(GROUP.fullmatch(g) for g in groups)
+        or kind not in SERVER_KINDS.get(protocol, ("",))
     ):
         raise RegistryError("CONNECT-INVALID", "target fields")
     return {
@@ -128,7 +148,20 @@ def _valid_target(spec: dict[str, Any]) -> dict[str, Any]:
         "max_class": max_class,
         "groups": groups,
         "tls": bool(spec.get("tls", True)),
+        "kind": kind,
     }
+
+
+def _account_fields(label: str, username: str, path: str, secret: dict[str, str]) -> str:
+    """The label as stored; refuses fields outside their limits."""
+    label = " ".join(label.split())
+    if not label or len(label) > LABEL_MAX or not username or len(username) > USERNAME_MAX:
+        raise RegistryError("CONNECT-INVALID", "label or user name")
+    if path and (len(path) > PATH_MAX or not PATH.fullmatch(path) or ".." in path.split("/")):
+        raise RegistryError("CONNECT-INVALID", "path")
+    if not secret or not set(secret) <= set(SECRET_FIELDS):
+        raise RegistryError("CONNECT-INVALID", "credential fields")
+    return label
 
 
 class Registry:
@@ -146,6 +179,7 @@ class Registry:
         mandate_days: int = 0,
         person_token_services: frozenset[str] = frozenset(),
         wall: Callable[[], float] = time.time,
+        service_accounts: Mapping[str, str] | None = None,
     ) -> None:
         if profile not in PROFILES:
             raise RegistryError("CONNECT-INVALID", f"profile {profile}")
@@ -168,6 +202,13 @@ class Registry:
         # end. Services named here never use an account without the person.
         self.mandate_days, self.wall = mandate_days, wall
         self.person_token_services = frozenset(person_token_services)
+        # Service accounts of the callers and their service: only these may
+        # own accounts (`service:<service account>`) and fetch them.
+        self.service_accounts = {
+            account: service
+            for account, service in (service_accounts or {}).items()
+            if service in self.services and belongs_to(account, service)
+        }
 
     @property
     def four_eyes(self) -> bool:
@@ -280,13 +321,7 @@ class Registry:
             raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
         if team is not None and team not in by.groups:
             raise RegistryError("CONNECT-FORBIDDEN")
-        label = " ".join(label.split())
-        if not label or len(label) > LABEL_MAX or not username or len(username) > 254:  # noqa: PLR2004
-            raise RegistryError("CONNECT-INVALID", "label or user name")
-        if path and (len(path) > PATH_MAX or not PATH.fullmatch(path) or ".." in path.split("/")):
-            raise RegistryError("CONNECT-INVALID", "path")
-        if not secret or not set(secret) <= set(SECRET_FIELDS):
-            raise RegistryError("CONNECT-INVALID", "credential fields")
+        label = _account_fields(label, username, path, secret)
         chosen = self._services(services)
         owner = f"group:{team}" if team else f"person:{by.subject}"
         account = Account(
@@ -545,6 +580,35 @@ class Registry:
         target = await self._target(account.target_id)
         if target.state != "approved":
             raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
+        handed = await self._sealed(
+            service, person, account, target, recipient=recipient, client_nonce=client_nonce
+        )
+        if by_person and self.mandate_days:
+            # Working with the person renews the mandate for work without them.
+            await self.store.renew_mandates([account.id], self._until() or 0.0)
+        await self._log(
+            "account.used",
+            actor,
+            {
+                "account": account.id,
+                "service": service,
+                "person": person,
+                "by": "person-token" if by_person else "service",
+            },
+        )
+        return handed
+
+    async def _sealed(
+        self,
+        service: str,
+        person: str,
+        account: Account,
+        target: Target,
+        *,
+        recipient: str,
+        client_nonce: str,
+    ) -> Handed:
+        """The credentials of the account sealed to the caller's key of this call."""
         envelope = await self.store.envelope(account.id)
         if envelope is None:
             raise RegistryError("CONNECT-NOT-ALLOWED")
@@ -560,6 +624,7 @@ class Registry:
                 "port": target.port,
                 "tls": target.tls,
                 "path": account.path,
+                "kind": target.kind,
             },
             values=await open_values(self.keys, envelope, target.id),
         )
@@ -567,20 +632,139 @@ class Registry:
             sealed = seal(claims, recipient, reference, service)
         except SealingError:
             raise RegistryError("CONNECT-INVALID", "recipient key") from None
-        if by_person and self.mandate_days:
-            # Working with the person renews the mandate for work without them.
-            await self.store.renew_mandates([account.id], self._until() or 0.0)
+        return Handed(reference, target, account, sealed)
+
+    # --- accounts of services ----------------------------------------------
+
+    def _service_of(self, service_account: str) -> str:
+        """The service of a service account that may own accounts."""
+        service = self.service_accounts.get(service_account)
+        if service is None:
+            raise RegistryError("CONNECT-INVALID", "service account")
+        return service
+
+    @_atomic
+    async def add_service_account(
+        self,
+        by: Person,
+        target_id: str,
+        *,
+        service_account: str,
+        label: str,
+        username: str,
+        secret: dict[str, str],
+        path: str = "",
+    ) -> Account:
+        """A company account owned by a service account; only that one fetches it."""
+        if not by.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        service = self._service_of(service_account)
+        target = await self._target(target_id)
+        if target.state != "approved":
+            raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
+        label = _account_fields(label, username, path, secret)
+        owner = f"{SERVICE_OWNER}{service_account}"
+        account = Account(
+            uuid.uuid4().hex, target.id, owner, label, username, (service,), by.subject, path
+        )
+        refer("account", account.id)
+        values = {**{k: str(v) for k, v in secret.items()}, "username": username}
+        await self.store.put_account(
+            account, await seal_values(self.keys, account.id, target.id, values)
+        )
+        await self._log(
+            "account.added",
+            by.subject,
+            {"account": account.id, "target": target.id, "owner": owner},
+        )
+        return account
+
+    async def service_owned(self, by: Person, service_account: str | None = None) -> list[Account]:
+        """The accounts owned by service accounts, for administrators; never a credential."""
+        if not by.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        return [
+            a
+            for a in await self.store.accounts()
+            if a.service_owner is not None
+            and (service_account is None or a.service_owner == service_account)
+        ]
+
+    @_atomic
+    async def delete_service_account(self, by: Person, account_id: str) -> None:
+        if not by.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        account = await self.store.account(account_id)
+        if account is None or account.service_owner is None:
+            raise RegistryError("CONNECT-NOT-FOUND")
+        await self.store.delete_account(account.id)
+        await self._log("account.deleted", by.subject, {"account": account.id})
+
+    def _owned_by(self, service: str, service_account: str, account: Account | None) -> bool:
+        return (
+            account is not None
+            and account.service_owner == service_account
+            and self.service_accounts.get(service_account) == service
+        )
+
+    async def own_accounts(
+        self, service: str, service_account: str, *, protocol: str | None = None
+    ) -> list[Account]:
+        """The accounts the calling service account owns, on approved targets."""
+        if self.service_accounts.get(service_account) != service:
+            return []
+        out = []
+        for account in await self.store.accounts_owned([f"{SERVICE_OWNER}{service_account}"]):
+            target = await self.store.target(account.target_id)
+            if target is None or target.state != "approved":
+                continue
+            if protocol is None or target.protocol == protocol:
+                out.append(account)
+        return out
+
+    async def use_own(
+        self,
+        service: str,
+        service_account: str,
+        account_id: str,
+        recipient: str,
+        client_nonce: str,
+    ) -> Handed:
+        """Credentials of an account the calling service account owns, sealed for one call.
+
+        No person is involved, so neither a mandate nor the brake per person
+        applies; a held service gets nothing all the same.
+        """
+        if service in await self.store.holds():
+            raise RegistryError("CONNECT-SERVICE-HELD")
+        return await self._use_own(service, service_account, account_id, recipient, client_nonce)
+
+    @_atomic
+    async def _use_own(
+        self,
+        service: str,
+        service_account: str,
+        account_id: str,
+        recipient: str,
+        client_nonce: str,
+    ) -> Handed:
+        if not client_nonce or len(client_nonce) > NONCE_MAX:
+            raise RegistryError("CONNECT-INVALID", "client nonce")
+        account = await self.store.account(account_id)
+        if account is None or not self._owned_by(service, service_account, account):
+            raise RegistryError("CONNECT-NOT-ALLOWED")
+        target = await self._target(account.target_id)
+        if target.state != "approved":
+            raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
+        handed = await self._sealed(
+            service, account.owner, account, target, recipient=recipient, client_nonce=client_nonce
+        )
         await self._log(
             "account.used",
-            actor,
-            {
-                "account": account.id,
-                "service": service,
-                "person": person,
-                "by": "person-token" if by_person else "service",
-            },
+            service_account,
+            {"account": account.id, "service": service, "owner": account.owner, "by": "owner"},
         )
-        return Handed(reference, target, account, sealed)
+        return handed
 
     @_atomic
     async def rotate_master(self) -> int:

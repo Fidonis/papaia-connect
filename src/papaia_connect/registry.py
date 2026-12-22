@@ -35,11 +35,13 @@ from __future__ import annotations
 import functools
 import logging
 import time
+import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Concatenate
+from urllib.parse import unquote
 
 from papaia_kit.catalog import SELF_APPROVAL_FLAG
 from papaia_kit.correlation import new_correlation_id
@@ -152,12 +154,26 @@ def _valid_target(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _valid_path(path: str) -> bool:
+    """An absolute path without `..` segments, also behind percent escapes.
+
+    A client may decode the escapes, so neither a `..` segment, a backslash
+    nor a control character may hide behind them.
+    """
+    if len(path) > PATH_MAX or not PATH.fullmatch(path):
+        return False
+    decoded = unquote(path)
+    if "\\" in decoded or any(unicodedata.category(c) == "Cc" for c in decoded):
+        return False
+    return ".." not in decoded.split("/")
+
+
 def _account_fields(label: str, username: str, path: str, secret: dict[str, str]) -> str:
     """The label as stored; refuses fields outside their limits."""
     label = " ".join(label.split())
     if not label or len(label) > LABEL_MAX or not username or len(username) > USERNAME_MAX:
         raise RegistryError("CONNECT-INVALID", "label or user name")
-    if path and (len(path) > PATH_MAX or not PATH.fullmatch(path) or ".." in path.split("/")):
+    if path and not _valid_path(path):
         raise RegistryError("CONNECT-INVALID", "path")
     if not secret or not set(secret) <= set(SECRET_FIELDS):
         raise RegistryError("CONNECT-INVALID", "credential fields")

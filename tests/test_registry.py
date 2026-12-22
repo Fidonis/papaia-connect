@@ -346,7 +346,15 @@ def test_a_calendar_account_names_the_path_of_its_collection(tmp_path: Path) -> 
         )
     )
     assert account.path == "/dav/calendars/anna/default/"
-    for bad in ("dav/no-slash", "/a/../b", "/a?x=1", "/" + "x" * 600):
+    escaped = "/dav/anna%40example.org/Vertr%C3%A4ge%20alt/..hidden/"
+    account = run(
+        reg.add_account(
+            ANNA, target, label="K2", username="anna", secret={"password": "p"}, path=escaped
+        )
+    )
+    assert account.path == escaped
+    encoded = ("/a/%2e%2e/b", "/a%2F..%2Fb", "/a/..%5Cb", "/a%00b", "/a%0Ab")
+    for bad in ("dav/no-slash", "/a/../b", "/a?x=1", "/" + "x" * 600, *encoded):
         with pytest.raises(RegistryError) as exc:
             run(
                 reg.add_account(

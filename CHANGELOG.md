@@ -10,6 +10,25 @@ based on merged pull requests; this file mirrors the published releases.
 
 ## [Unreleased]
 
+### Added
+
+- **Protocols for document sources** (#26): targets take `webdav` (with the
+  server kind `nextcloud`, `owncloud` or `sharepoint`), `smb`, `s3` and `sftp`;
+  accounts take the fields `private_key`, `passphrase` and
+  `secret_access_key`.
+- **Accounts owned by a service account** (ADR 0003): a person with the role
+  `connect-admin` adds, lists and deletes them
+  (`/api/v1/service-owned/accounts`); only the owning service account reads
+  them, with its own token (`/api/v1/use/own`). A service that only reads its
+  own accounts goes into `CONNECT_PERSON_TOKEN_SERVICES`.
+- Migration `0015` adds the server kind of a target and the owner kind
+  `service:`.
+
+### Changed
+
+- The path of an account is refused when a percent escape hides a `..` segment,
+  a backslash or a control character.
+
 ### Security
 
 - **Debian fixes in the image.** The final stage also takes glibc

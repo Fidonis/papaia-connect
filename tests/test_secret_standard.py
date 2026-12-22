@@ -45,6 +45,10 @@ def test_no_route_returns_the_clear_value_to_any_role(
     c = Client(tmp_path)
     target = c.target()
     account = c.account(target, MARK)
+    body: dict[str, Any] = {"service_account": "flow-control", "target": target}
+    body |= {"label": "Source"}
+    body |= {"username": "ingest", "secret": {"password": MARK}}
+    assert c.call("POST", "/api/v1/service-owned/accounts", "dora", json=body).status_code == 201
     _, public = recipient_key()
     path = {"account": account, "account_id": account, "target_id": target, "service": "assist"}
     bodies: dict[str, dict[str, Any]] = {
@@ -55,13 +59,15 @@ def test_no_route_returns_the_clear_value_to_any_role(
             "client_nonce": "n-1",
         },
         "list_usable_accounts": {"person": "anna"},
+        "list_own_accounts": {"protocol": "imap"},
+        "use_own_account": {"account": account, "public_key": public, "client_nonce": "n-2"},
         "set_account_services": {"services": ["assist", "flow"]},
     }
     operations = sorted(c.app.state.operations, key=lambda op: op.effect == "delete")
     assert {"use_account", "list_accounts", "delete_account"} <= {op.name for op in operations}
     seen = 0
     for op in operations:
-        if op.name in ("add_account", "propose_target"):
+        if op.name in ("add_account", "add_service_owned_account", "propose_target"):
             continue  # they take values, covered by the set-up above
         for who in ROLES:
             body = dict(bodies.get(op.name, {}))

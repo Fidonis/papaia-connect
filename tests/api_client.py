@@ -41,6 +41,7 @@ class Client:
             signer=ephemeral_signer(),
             services=["assist", "flow"],
             four_eyes=four_eyes(tmp_path),
+            service_accounts={"flow-control": "flow"},
         )
         self.app = create_app(self.registry, CALLERS.get)
 

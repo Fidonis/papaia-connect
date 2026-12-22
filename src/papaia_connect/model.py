@@ -8,7 +8,22 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-PROTOCOLS = ("imap", "caldav", "carddav", "smtp", "sql", "rest", "mcp")
+PROTOCOLS = (
+    "imap",
+    "caldav",
+    "carddav",
+    "smtp",
+    "sql",
+    "rest",
+    "mcp",
+    "webdav",
+    "smb",
+    "s3",
+    "sftp",
+)
+# Document sources: a WebDAV target names the kind of server behind it, so a
+# service knows the dialect (paths, versions, sharing) without guessing.
+SERVER_KINDS = {"webdav": ("nextcloud", "owncloud", "sharepoint")}
 # The data classes of the platform, lowest first (same names as papaia Flow).
 DATA_CLASSES = (
     "public",
@@ -34,6 +49,10 @@ PATH_MAX = 512
 SUBJECT_MAX = 255
 # Subject of a person as an operator types it: no space, no separator of a list.
 SUBJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:-]{0,254}$")
+# Owner of an account that belongs to a service of the platform, not to a
+# person or a team: `service:<service account>`. Only that service account
+# gets its credentials.
+SERVICE_OWNER = "service:"
 # The person lets the service use the account, but only while it is there: no
 # running mandate and no token of the person. The only refusal of a use that
 # says more than "not allowed", so a service can tell the person what to do.
@@ -82,6 +101,7 @@ class Target:
     proposed_by: str
     approved_by: str = ""
     tls: bool = True
+    kind: str = ""  # server kind of a WebDAV target (SERVER_KINDS), else empty
 
 
 @dataclass(frozen=True)
@@ -90,12 +110,18 @@ class Account:
 
     id: str
     target_id: str
-    owner: str  # person:<subject> | group:<group>
+    owner: str  # person:<subject> | group:<group> | service:<service account>
     label: str
     username: str
     services: tuple[str, ...]
     created_by: str
     path: str = ""
+
+    @property
+    def service_owner(self) -> str | None:
+        """The service account owning the account, or None for a person's or team's."""
+        kind, _, who = self.owner.partition(":")
+        return who if kind == "service" else None
 
 
 @dataclass(frozen=True)

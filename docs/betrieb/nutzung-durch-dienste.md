@@ -46,3 +46,6 @@ Kennung, unter der der Betrieb den Vorgang im Audit findet.
 - Die Audit-Zeile trägt die Korrelationskennung des Ablaufs oder Auftrags, der
   den Zugang gebraucht hat. So lässt sich von einem Lauf auf die Nutzung
   schließen und umgekehrt.
+
+Konten, die keiner Person, sondern dem Dienstkonto eines Dienstes gehören
+(Dokumentquellen), beschreibt [Konten für Dienste](konten-fuer-dienste.md).

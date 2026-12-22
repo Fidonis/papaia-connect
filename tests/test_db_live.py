@@ -793,3 +793,69 @@ async def _accounts_of_anna_and_cem(
         await reg.add_account(anna, t.id, label="t", username="t", secret=secret, team=team),
         await reg.add_account(cem, t.id, label="c", username="c", secret=secret),
     )
+
+
+def test_accounts_of_services_and_server_kinds_in_the_database(tmp_path: Path) -> None:
+    async def run() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        try:
+            reg = Registry(
+                store,
+                MasterKeys.create(tmp_path / "k", kid="k1"),
+                signer=ephemeral_signer(),
+                services=["flow"],
+                four_eyes=rule(tmp_path, "on"),
+                service_accounts={"svc-flow-events": "flow"},
+            )
+            t = await reg.propose_target(
+                ADMIN,
+                {
+                    "protocol": "webdav",
+                    "kind": "sharepoint",
+                    "host": "sp.example.test",
+                    "port": 443,
+                    "max_class": "confidential",
+                    "groups": ["staff"],
+                },
+            )
+            t = await reg.approve_target(ADMIN2, t.id)
+            assert (await store.target(t.id)) == t and t.kind == "sharepoint"
+            a = await reg.add_service_account(
+                ADMIN,
+                t.id,
+                service_account="svc-flow-events",
+                label="Library",
+                username="ingest",
+                secret={"password": "pw-src"},
+                path="/sites/docs",
+            )
+            assert (await store.account(a.id)) == a and a.owner == "service:svc-flow-events"
+            private, public = recipient_key()
+            handed = await reg.use_own("flow", "svc-flow-events", a.id, public, "n-src")
+            claims = open_sealed(
+                handed.sealed,
+                private,
+                reference=handed.reference,
+                service="flow",
+                account=a.id,
+                person=a.owner,
+                client_nonce="n-src",
+            )
+            assert claims["values"]["password"] == "pw-src"
+            assert claims["target"]["kind"] == "sharepoint"
+            # The database itself refuses a server kind outside WebDAV and an unknown owner.
+            with pytest.raises(asyncpg.CheckViolationError):
+                await store.pool.execute(
+                    "UPDATE targets SET kind = 'nextcloud', protocol = 'sftp' WHERE id = $1", t.id
+                )
+            with pytest.raises(asyncpg.CheckViolationError):
+                await store.pool.execute(
+                    "UPDATE accounts SET owner = 'robot:x' WHERE id = $1", a.id
+                )
+            await reg.delete_service_account(ADMIN, a.id)
+            assert await store.account(a.id) is None
+        finally:
+            await store.pool.close()
+
+    asyncio.run(run())

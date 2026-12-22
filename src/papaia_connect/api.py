@@ -6,7 +6,9 @@ Two kinds of callers, both with a token of the platform's identity provider:
   never get a credential back.
 - **Services** of the platform list the accounts a person lets them use and
   fetch credentials sealed for one call. A service token never manages
-  accounts.
+  accounts. With its own token a service also lists and fetches the company
+  accounts its service account owns (`/api/v1/use/own`), which an
+  administrator adds for it (`/api/v1/service-owned/accounts`).
 
 Every route is one operation of the catalog entry `connect`
 (`deploy/catalog/exposes.yaml`). A request body is an object with the fields
@@ -182,6 +184,7 @@ def _account(a: Account, target: Target | None) -> dict[str, Any]:
             "host": target.host,
             "port": target.port,
             "tls": target.tls,
+            "kind": target.kind,
             "max_class": target.max_class,
             "state": target.state,
         },
@@ -337,6 +340,19 @@ def create_app(  # noqa: C901, PLR0915
                 raise RegistryError("CONNECT-FORBIDDEN")
             return caller.on_behalf
         return _text(body, "person", SUBJECT_MAX)
+
+    def owning(caller: Caller) -> tuple[str, str]:
+        """Service and service account of a service calling with its own token."""
+        service = limited(caller)
+        if caller.kind != "service" or not caller.account:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        return service, caller.account
+
+    def protocol_of(body: dict[str, Any]) -> str | None:
+        protocol = body.get("protocol")
+        if protocol is not None and not isinstance(protocol, str):
+            raise RegistryError("CONNECT-INVALID", "protocol")
+        return protocol
 
     metrics = Metrics()
     app = FastAPI(title="papaia-connect", openapi_url=None, docs_url=None, redoc_url=None)
@@ -509,7 +525,7 @@ def create_app(  # noqa: C901, PLR0915
 
     @route("POST", "/api/v1/targets", 201, op="propose_target", effect="write")
     async def propose(request: Request, caller: Caller) -> Response:
-        fields = ("protocol", "host", "port", "max_class", "groups", "tls")
+        fields = ("protocol", "kind", "host", "port", "max_class", "groups", "tls")
         t = await registry.propose_target(caller.as_person(), await _json(request, *fields))
         return JSONResponse(_target(t), 201)
 
@@ -576,9 +592,7 @@ def create_app(  # noqa: C901, PLR0915
     async def usable(request: Request, caller: Caller) -> Response:
         service = limited(caller)
         body = await _json(request, "person", "protocol")
-        person, protocol = for_person(caller, body), body.get("protocol")
-        if protocol is not None and not isinstance(protocol, str):
-            raise RegistryError("CONNECT-INVALID", "protocol")
+        person, protocol = for_person(caller, body), protocol_of(body)
         accounts = await registry.usable(
             service, person, protocol=protocol, by_person=caller.kind == "delegated"
         )
@@ -601,6 +615,80 @@ def create_app(  # noqa: C901, PLR0915
         )
         # Only the sealed claims count for the destination; the clear part is
         # for display and logs.
+        return JSONResponse(
+            {
+                "reference": handed.reference,
+                "sealed": handed.sealed,
+                **_account(handed.account, handed.target),
+            }
+        )
+
+    @route("GET", "/api/v1/service-owned/accounts", op="list_service_owned_accounts", effect="read")
+    async def service_owned(request: Request, caller: Caller) -> Response:
+        accounts = await registry.service_owned(caller.as_person())
+        return JSONResponse(
+            {
+                "accounts": await described(accounts),
+                "service_accounts": sorted(registry.service_accounts),
+            }
+        )
+
+    @route(
+        "POST",
+        "/api/v1/service-owned/accounts",
+        201,
+        op="add_service_owned_account",
+        effect="write",
+    )
+    async def add_service_owned(request: Request, caller: Caller) -> Response:
+        person = caller.as_person()
+        body = await _json(
+            request, "service_account", "target", "label", "username", "secret", "path"
+        )
+        account = await registry.add_service_account(
+            person,
+            _text(body, "target", ACCOUNT_ID_MAX),
+            service_account=_text(body, "service_account", SUBJECT_MAX),
+            label=str(body.get("label", "")),
+            username=str(body.get("username", "")),
+            secret=_secret(body.get("secret")),
+            path=str(body.get("path", "")),
+        )
+        [out] = await described([account])
+        return JSONResponse(out, 201)
+
+    @route(
+        "DELETE",
+        "/api/v1/service-owned/accounts/{account_id}",
+        204,
+        op="delete_service_owned_account",
+        effect="delete",
+    )
+    async def delete_service_owned(request: Request, caller: Caller) -> Response:
+        refer("account", request.path_params["account_id"])
+        await registry.delete_service_account(caller.as_person(), request.path_params["account_id"])
+        return Response(status_code=204)
+
+    @route("POST", "/api/v1/use/own/accounts", op="list_own_accounts", effect="read")
+    async def own_accounts(request: Request, caller: Caller) -> Response:
+        service, service_account = owning(caller)
+        body = await _json(request, "protocol")
+        accounts = await registry.own_accounts(service, service_account, protocol=protocol_of(body))
+        return JSONResponse({"accounts": await described(accounts)})
+
+    @route("POST", "/api/v1/use/own", op="use_own_account", effect="read", always=True)
+    async def use_own(request: Request, caller: Caller) -> Response:
+        service, service_account = owning(caller)
+        body = await _json(request, "account", "public_key", "client_nonce")
+        account = _text(body, "account", ACCOUNT_ID_MAX)
+        refer("account", account)
+        handed = await registry.use_own(
+            service,
+            service_account,
+            account,
+            _text(body, "public_key", PUBLIC_KEY_MAX),
+            _text(body, "client_nonce", NONCE_MAX),
+        )
         return JSONResponse(
             {
                 "reference": handed.reference,

@@ -523,6 +523,28 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     `CONNECT-INVALID`, 429 `CONNECT-RATE` (with `Retry-After`), 429
     `CONNECT-SERVICE-HELD`, 503 `CONNECT-KEYS`, 503 `PK-HALT-001`.
 
+22. **Tenant and client id may be corrected before a key was ever active.** The
+    customer learns the client id only after the application exists in their
+    tenant, and it is created there with the certificate the ceremony makes, so
+    the registry cannot ask for the client id first without a loop. Two ways
+    were open: an "incomplete" state without a client id, or a correction of
+    both ids. The correction was chosen: it needs no second state, no
+    exception in the hand-over (an application is always complete, an unused one
+    simply has no active key and signs nothing, `CONNECT-KEYS`, not counted) and
+    no new route. `PATCH /api/v1/m365/applications/{id}` takes `client_id` and
+    `tenant_id` with the `assertion_format`, for the same role as the creation
+    (`connect-admin`; the registry has no other rule for creation). It is allowed
+    only while no key version of the application is or was `active`, `previous`,
+    `retired` or `lost`; a `successor` is no use. The test is made in the same
+    SQL statement as the change. After that the change is refused with
+    `CONNECT-STATE`: an assertion may have been signed, and another client id is
+    another application with its own key. The certificate does not depend on the
+    ids: its subject is the application of the registry (`common_name`), and the
+    ceremony test shows the certificate unchanged by a correction. The journal
+    entry `m365.application.changed` names the fields (`fields`), not the
+    identifiers. The pair stays unique. Migration 0020 gives the service role the
+    two columns.
+
 ## Open questions
 
 1. **Does Entra redeem the assertions as built?** PS256 with `x5t#S256`,

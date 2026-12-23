@@ -175,6 +175,15 @@ class Store(Protocol):
 
     async def set_application_format(self, application_id: str, assertion_format: str) -> None: ...
 
+    async def set_application_ids(
+        self, application_id: str, tenant_id: str, client_id: str
+    ) -> None:
+        """Correct tenant and client id while no key version of the application was ever active.
+
+        `CONNECT-STATE` when one was (or is lost), or when another application has the pair.
+        """
+        ...
+
     async def record_attempt(
         self,
         service: str,

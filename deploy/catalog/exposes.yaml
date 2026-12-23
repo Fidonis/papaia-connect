@@ -191,10 +191,12 @@ exposes:
         input_schema:
           type: object
           additionalProperties: false
-          required: [application_id, assertion_format]
+          required: [application_id]
           properties:
             application_id: {type: string, maxLength: 64}
             assertion_format: {enum: [PS256, RS256]}
+            tenant_id: {type: string, maxLength: 64}
+            client_id: {type: string, maxLength: 64}
         output_schema: {type: object}
         data_class_max: internal
         resource: {type: application, id_field: application_id}

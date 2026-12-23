@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, TextIO
 from urllib.parse import urlparse
 
 import asyncpg
@@ -1016,20 +1016,31 @@ def key_args(args: list[str]) -> tuple[str, list[str], dict[str, str]] | None:
     return sub, positional, options
 
 
-def _print_step(step: Step, *, done: bool) -> None:
+def _print_step(step: Step, *, done: bool, file: TextIO | None = None) -> None:
     for line in step.lines:
-        print(line.replace("would ", "") if done else line)  # noqa: T201
+        print(line.replace("would ", "") if done else line, file=file)  # noqa: T201
     if not done:
-        print("to carry it out: add --confirm --operator NAME --reason TEXT")  # noqa: T201
+        print("to carry it out: add --confirm --operator NAME --reason TEXT", file=file)  # noqa: T201
 
 
 def _print_certificate(key: Any, cert: Any) -> None:
-    print(f"application {key.application}, version {key.version}, state {key.state}")  # noqa: T201
-    print(f"valid until {cert.not_after:%Y-%m-%d}")  # noqa: T201
-    print(f"thumbprint SHA-1 (hex, as the portal shows it): {cert.sha1_hex}")  # noqa: T201
-    print(f"x5t: {cert.sha1}")  # noqa: T201
-    print(f"x5t#S256: {cert.sha256}")  # noqa: T201
+    """The certificate for the portal: only the PEM block on the standard output, so that it
+    can be redirected into a file as it is; everything else is on the error output."""
+    _print_thumbprints(
+        cert, f"application {key.application}, version {key.version}, state {key.state}"
+    )
     print(cert.pem, end="")  # noqa: T201
+
+
+def _print_thumbprints(cert: Any, head: str) -> None:
+    """The public fingerprints an operator compares in the portal and in the setup."""
+    note = sys.stderr
+    print(head, file=note)  # noqa: T201
+    print(f"valid until {cert.not_after:%Y-%m-%d}", file=note)  # noqa: T201
+    print(f"thumbprint SHA-1 (hex, as the portal shows it): {cert.sha1_hex}", file=note)  # noqa: T201
+    print(f"thumbprint SHA-256 (hex): {cert.sha256_hex}", file=note)  # noqa: T201
+    print(f"x5t: {cert.sha1}", file=note)  # noqa: T201
+    print(f"x5t#S256: {cert.sha256}", file=note)  # noqa: T201
 
 
 async def m365_key(
@@ -1060,10 +1071,10 @@ async def m365_key(
     done = who["confirm"]
     if sub == "create":
         step, cert = await ceremony.create_version(positional[0], **who)
-        _print_step(step, done=bool(done))
+        _print_step(step, done=bool(done), file=sys.stderr)  # the PEM alone is on stdout
         if cert is not None:
-            print(f"thumbprint SHA-1 (hex): {cert.sha1_hex}\nx5t#S256: {cert.sha256}")  # noqa: T201
-            print(f"valid until {cert.not_after:%Y-%m-%d}\n{cert.pem}", end="")  # noqa: T201
+            _print_thumbprints(cert, f"application {positional[0]}, new version {step.version}")
+            print(cert.pem, end="")  # noqa: T201
         return 0
     if sub == "lost":
         step, _ = await ceremony.lost(positional[0], **who)
@@ -1077,7 +1088,7 @@ async def m365_key(
     version = int(positional[1])
     if sub == "csr":
         step, pem = await ceremony.request(positional[0], version, **who)
-        _print_step(step, done=bool(done))
+        _print_step(step, done=bool(done), file=sys.stderr)
         if pem is not None:
             print(pem, end="")  # noqa: T201
         return 0

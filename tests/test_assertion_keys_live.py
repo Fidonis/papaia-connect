@@ -578,13 +578,14 @@ def test_the_command_runs_from_the_environment_with_both_tokens(
     }
     asyncio.run(migrate(DSN))
     assert command(["m365-key", "create", application], env) == 0
-    assert "to carry it out" in capsys.readouterr().out
+    dry = capsys.readouterr()
+    assert "to carry it out" in dry.err and dry.out == ""
     assert command(["m365-key", "list", application], env) == 0
     assert capsys.readouterr().out == ""  # the dry run made nothing
     confirm = ["--confirm", "--operator", "ops-anna", "--reason", "end to end"]
     assert command(["m365-key", "create", application, *confirm], env) == 0
-    out = capsys.readouterr().out
-    assert "x5t#S256:" in out and "BEGIN CERTIFICATE" in out
+    made = capsys.readouterr()
+    assert "x5t#S256:" in made.err and made.out.startswith("-----BEGIN CERTIFICATE-----")
     assert command(["m365-key", "activate", application, "1", *confirm], env) == 0
     assert command(["m365-key", "list", application], env) == 0
     assert f"{application} v1 active openbao {label}" in capsys.readouterr().out

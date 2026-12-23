@@ -100,7 +100,7 @@ def test_the_format_is_changed_on_the_application_and_the_keys_stay(w: World) ->
     )
     assert r.status_code == 200 and r.json()["assertion_format"] == "RS256"
     assert [k["state"] for k in r.json()["keys"]] == ["active"]
-    for bad in ({"assertion_format": "none"}, {"tenant_id": TENANT}, {}):
+    for bad in ({"assertion_format": "none"}, {"tenant_id": "x"}, {"aud": "x"}, {}):
         assert (
             w.call("PATCH", f"/api/v1/m365/applications/{app}", "dora", json=bad).status_code == 422
         )
@@ -322,3 +322,62 @@ def test_an_administrator_holds_a_service_by_hand_and_a_release_ends_it(w: World
     assert w.call("POST", "/api/v1/services/m365/release", "dora").status_code == 204
     assert asyncio.run(w.store.holds()) == set()
     assert target
+
+
+NEW_CLIENT = "99999999-8888-4777-8666-555555555555"
+
+
+def _patch(w: World, app: str, body: dict[str, str], who: str = "dora") -> Any:
+    return w.call("PATCH", f"/api/v1/m365/applications/{app}", who, json=body)
+
+
+def test_the_client_id_is_corrected_until_a_key_was_active_and_never_after(w: World) -> None:
+    target = w.target()
+    app = w.application(target)
+    # before any key: allowed, and the first certificate does not depend on it
+    r = _patch(w, app, {"client_id": NEW_CLIENT})
+    assert r.status_code == 200 and r.json()["client_id"] == NEW_CLIENT
+    version = w.key(app, activate=False)  # a successor: the certificate is made, nothing signs
+    cert_before = asyncio.run(w.store.assertion_keys(app))[0].certificate
+    other_tenant = "00000000-0000-4000-8000-0000000000aa"
+    assert _patch(w, app, {"client_id": CLIENT, "tenant_id": other_tenant}).status_code == 200
+    assert asyncio.run(w.store.assertion_keys(app))[0].certificate == cert_before
+    # a successor is not use: still allowed; after the activation never again
+    asyncio.run(w.ceremony.activate(app, version, operator="ops-anna", reason="test", confirm=True))
+    for body in ({"client_id": NEW_CLIENT}, {"tenant_id": TENANT}):
+        r = _patch(w, app, body)
+        assert r.status_code == 409 or r.json()["code"] == "CONNECT-STATE", r.text
+    assert asyncio.run(w.store.application(app)).client_id == CLIENT  # type: ignore[union-attr]
+    # the format is still changeable, and the same values are no change of ids
+    assert _patch(w, app, {"assertion_format": "RS256"}).status_code == 200
+
+
+def test_ids_cannot_be_changed_by_a_person_without_the_role_or_to_a_pair_in_use(w: World) -> None:
+    target = w.target()
+    app = w.application(target)
+    second = w.application(target, client=NEW_CLIENT)
+    assert _patch(w, app, {"client_id": NEW_CLIENT}, "anna").status_code == 403
+    r = _patch(w, app, {"client_id": NEW_CLIENT})
+    assert r.json()["code"] == "CONNECT-STATE"
+    assert _patch(w, second, {"client_id": "not-a-guid"}).status_code == 422
+
+
+def test_the_journal_of_a_change_of_ids_names_the_fields_and_no_identifier(w: World) -> None:
+    app = w.application(w.target())
+    _patch(w, app, {"client_id": NEW_CLIENT})
+    [entry] = w.journal("m365.application.changed")
+    assert entry.facts == {"application": app, "fields": ["client_id"]}
+    assert NEW_CLIENT not in json.dumps(entry.facts)
+
+
+def test_a_hand_over_for_an_application_without_an_active_key_is_refused_and_not_counted(
+    w: World,
+) -> None:
+    target = w.target()
+    app = w.application(target)
+    account = w.account(target, app)
+    _patch(w, app, {"client_id": NEW_CLIENT})
+    w.key(app, activate=False)
+    r, _ = w.use_own(account)
+    assert r.status_code == 503 and r.json()["code"] == "CONNECT-KEYS"
+    assert w.store.attempts == [] and w.assertions() == []

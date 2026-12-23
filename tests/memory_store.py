@@ -148,6 +148,26 @@ class MemoryStore:
     async def applications(self) -> list[Application]:
         return list(self._applications.values())
 
+    async def set_application_ids(
+        self, application_id: str, tenant_id: str, client_id: str
+    ) -> None:
+        found = self._applications.get(application_id)
+        if found is None:
+            raise RegistryError("CONNECT-NOT-FOUND", "application")
+        if any(
+            k.application == application_id and k.state in ("active", "previous", "retired", "lost")
+            for k in self._keys.values()
+        ):
+            raise RegistryError("CONNECT-STATE", "a key of the application was in use")
+        if any(
+            a.id != application_id and (a.tenant_id, a.client_id) == (tenant_id, client_id)
+            for a in self._applications.values()
+        ):
+            raise RegistryError("CONNECT-STATE", "application exists")
+        self._applications[application_id] = replace(
+            found, tenant_id=tenant_id, client_id=client_id
+        )
+
     async def set_application_format(self, application_id: str, assertion_format: str) -> None:
         found = self._applications.get(application_id)
         if found is None:

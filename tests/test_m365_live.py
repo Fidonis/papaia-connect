@@ -174,7 +174,7 @@ def test_a_key_the_key_service_lost_is_marked_and_a_new_generation_takes_over() 
     asyncio.run(go())
 
 
-def test_the_service_role_changes_one_column_of_an_application() -> None:
+def test_the_service_role_changes_the_format_and_the_ids_of_an_application_and_no_more() -> None:
     from test_db_live import _service_login  # noqa: PLC0415 - the helper of the database suite
 
     async def go() -> None:
@@ -186,7 +186,12 @@ def test_the_service_role_changes_one_column_of_an_application() -> None:
             await svc.execute(
                 "UPDATE m365_applications SET assertion_format = 'RS256' WHERE id = $1", app.id
             )
-            for column in ("tenant_id", "client_id", "target_id", "cloud", "created_by"):
+            await svc.execute(  # the ids may be corrected (the registry guards it), no more
+                "UPDATE m365_applications SET tenant_id = tenant_id, client_id = client_id"
+                " WHERE id = $1",
+                app.id,
+            )
+            for column in ("target_id", "cloud", "created_by"):
                 with pytest.raises(asyncpg.InsufficientPrivilegeError):
                     await svc.execute(
                         f"UPDATE m365_applications SET {column} = {column} WHERE id = $1",  # noqa: S608
@@ -268,5 +273,31 @@ def test_sixty_calls_at_once_from_three_stores_do_not_hold_the_service(
             await first.release_service(admin, "m365")
             for s in stores:
                 await s.pool.close()
+
+    asyncio.run(go())
+
+
+def test_the_ids_of_an_application_are_changed_only_before_a_key_was_active() -> None:
+    async def go() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        try:
+            app = await _application(store, "d")
+            fresh = str(uuid.uuid4())
+            await store.set_application_ids(app.id, app.tenant_id, fresh)
+            assert (await store.application(app.id) or app).client_id == fresh
+            other = await _application(store, "e")
+            with pytest.raises(RegistryError, match="CONNECT-STATE"):
+                await store.set_application_ids(app.id, other.tenant_id, other.client_id)
+            ceremony = Ceremony(store, MemoryRsa(), "openbao", ephemeral_signer())
+            await ceremony.create_version(app.id, **WHO)
+            await store.set_application_ids(app.id, app.tenant_id, app.client_id)  # a successor
+            await ceremony.activate(app.id, 1, **WHO)
+            with pytest.raises(RegistryError, match="CONNECT-STATE"):
+                await store.set_application_ids(app.id, app.tenant_id, fresh)
+            with pytest.raises(RegistryError, match="CONNECT-NOT-FOUND"):
+                await store.set_application_ids("nope", app.tenant_id, fresh)
+        finally:
+            await store.pool.close()
 
     asyncio.run(go())

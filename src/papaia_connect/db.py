@@ -383,6 +383,25 @@ class DbStore:
         rows = await self._db().fetch("SELECT * FROM m365_applications ORDER BY created_at, id")
         return [self._application(r) for r in rows]
 
+    async def set_application_ids(
+        self, application_id: str, tenant_id: str, client_id: str
+    ) -> None:
+        try:
+            done = await self._db().execute(
+                "UPDATE m365_applications SET tenant_id = $2, client_id = $3 WHERE id = $1"
+                " AND NOT EXISTS (SELECT 1 FROM assertion_keys k WHERE k.application = $1"
+                "  AND k.state IN ('active', 'previous', 'retired', 'lost'))",
+                application_id,
+                tenant_id,
+                client_id,
+            )
+        except asyncpg.UniqueViolationError:
+            raise RegistryError("CONNECT-STATE", "application exists") from None
+        if done != "UPDATE 1":
+            if await self.application(application_id) is None:
+                raise RegistryError("CONNECT-NOT-FOUND", "application")
+            raise RegistryError("CONNECT-STATE", "a key of the application was in use")
+
     async def set_application_format(self, application_id: str, assertion_format: str) -> None:
         done = await self._db().execute(
             "UPDATE m365_applications SET assertion_format = $2 WHERE id = $1",

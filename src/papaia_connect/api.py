@@ -681,11 +681,15 @@ def create_app(  # noqa: C901, PLR0915
     async def change_m365_application(request: Request, caller: Caller) -> Response:
         person = caller.as_person()
         refer("application", request.path_params["application_id"])
-        body = await _json(request, "assertion_format")
+        body = await _json(request, "assertion_format", "tenant_id", "client_id")
+        for name in body:
+            _text(body, name, ACCOUNT_ID_MAX)
         a = await registry.change_application(
             person,
             request.path_params["application_id"],
-            _text(body, "assertion_format", ACCOUNT_ID_MAX),
+            body.get("assertion_format"),
+            tenant_id=body.get("tenant_id"),
+            client_id=body.get("client_id"),
         )
         keys = await registry.store.assertion_keys(a.id)
         return JSONResponse(_application(a, keys))

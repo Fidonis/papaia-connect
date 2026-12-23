@@ -379,19 +379,36 @@ def test_the_command_runs_the_steps_and_prints_public_data_only(
         return int(run(m365_key(w.store, w.signer, w.keys, "openbao", parsed)))
 
     assert cmd("create", APP) == 0
-    assert "to carry it out: add --confirm" in capsys.readouterr().out
+    dry = capsys.readouterr()
+    assert "to carry it out: add --confirm" in dry.err and dry.out == ""
     assert run(w.store.assertion_keys()) == []
     assert cmd("create", APP, "--confirm", "--operator", "anna", "--reason", "first") == 0
-    out = capsys.readouterr().out
-    assert "x5t#S256:" in out and "-----BEGIN CERTIFICATE-----" in out and "PRIVATE" not in out
+    made = capsys.readouterr()
+    # only the PEM block is on the standard output; the notes and the fingerprints are not
+    assert made.out.startswith("-----BEGIN CERTIFICATE-----") and made.out.rstrip().endswith(
+        "-----END CERTIFICATE-----"
+    )
+    assert "PRIVATE" not in made.out + made.err
+    cert = load_certificate(made.out)
+    for line in (
+        f"thumbprint SHA-1 (hex, as the portal shows it): {cert.sha1_hex}",
+        f"thumbprint SHA-256 (hex): {cert.sha256_hex}",
+        f"x5t: {cert.sha1}",
+        f"x5t#S256: {cert.sha256}",
+    ):
+        assert line in made.err
     assert cmd("list") == 0
     assert "acme v1 successor openbao m365-acme" in capsys.readouterr().out
     assert cmd("certificate", APP, "1") == 0
-    assert "thumbprint SHA-1" in capsys.readouterr().out
+    shown = capsys.readouterr()
+    assert shown.out == made.out  # the same PEM, nothing else, on the standard output
+    assert f"x5t#S256: {cert.sha256}" in shown.err and cert.sha256_hex in shown.err
     assert cmd("activate", APP, "1", "--confirm", "--operator", "anna", "--reason", "go") == 0
     assert w.states() == {1: "active"}
+    capsys.readouterr()
     assert cmd("csr", APP, "1", "--confirm", "--operator", "anna", "--reason", "ca") == 0
-    assert "BEGIN CERTIFICATE REQUEST" in capsys.readouterr().out
+    requested = capsys.readouterr()
+    assert requested.out.startswith("-----BEGIN CERTIFICATE REQUEST-----")
 
 
 # --- which key service the environment names ----------------------------------

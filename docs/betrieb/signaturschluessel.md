@@ -68,9 +68,11 @@ bao token create -policy=connect-m365-manage-acme -no-default-policy -ttl=1h
 
 Die Token nicht auf dem Bildschirm stehen lassen; sie gehören in Dateien mit
 Modus 0600 (`-format=json`, Feld `auth.client_token`). Das Dienst-Token ist mit
-`-period` erneuerbar. **Das Register erneuert es nicht selbst** (siehe „Noch
-nicht umgesetzt“): Wer es erneuert, tut das außerhalb des Registers, vor
-Ablauf; läuft es ab, schlägt jede Signatur mit `CONNECT-KEYS` fehl.
+`-period` erneuerbar, und **das Register erneuert es selbst** (`auth/token/renew-self`,
+siehe „Betrieb des laufenden Dienstes“). Das gilt nur, solange der Dienst läuft und
+eine Anwendung existiert. Steht der Dienst länger als die Periode (24 Stunden),
+ist das Token abgelaufen; dann schlägt jede Signatur mit `CONNECT-KEYS` fehl, bis
+ein neues Token in der Datei liegt.
 
 **Dienst-Policy.** `update` auf `transit/sign/<Schlüssel>` und `read` auf
 `transit/keys/<Schlüssel>`. Erlaubte Parameter beim Signieren: `input`,
@@ -165,7 +167,14 @@ python -m papaia_connect.main m365-key lost ANWENDUNG
 `--confirm` fehlt: Sie sagen, was sie täten, und ändern nichts. Ausgeführt wird
 mit `--confirm --operator NAME --reason TEXT`; `NAME` ist die Person, die den
 Schritt verantwortet (kein Leerzeichen, höchstens 64 Zeichen), `TEXT` die
-Begründung (höchstens 200 Zeichen). Jeder bestätigte Schritt schreibt einen
+Begründung (höchstens 200 Zeichen). **Ausgabe von `create`, `certificate` und `csr`:**
+Auf der Standardausgabe steht nur der PEM-Block, sodass sich
+`m365-key certificate ANWENDUNG VERSION > zertifikat.pem` ohne Nacharbeit
+hochladen lässt. Hinweise, Probelauf und die Fingerabdrücke stehen auf der
+Fehlerausgabe: SHA-1 und SHA-256 hexadezimal (so zeigt sie das Portal) sowie
+`x5t` und `x5t#S256` (Base64url, so stehen sie im Kopf der Zusicherung).
+Fingerabdrücke sind öffentlich; vergleichen Sie sie im Portal und in der
+Einrichtung des Kunden. Jeder bestätigte Schritt schreibt einen
 Journaleintrag mit dem Betreiber als Akteur und eine Auditzeile
 (`config_changed`, Schreiber `papaia-connect/m365-key`) in einer Transaktion mit
 der Zustandsänderung. Die Einträge nennen Anwendungs-ID, Schlüsselname, Version
@@ -331,7 +340,7 @@ Zertifikatsanfrage stellen darf, die Lücke schließt, ist eine offene Frage
   benutzt, auch wenn der Schlüsseldienst mit ihr noch signieren würde.
 - **Dienst-Token erneuern.** Das Register erneuert sein Token selbst
   (`auth/token/renew-self`, in der Policy des Dienstes erlaubt) nach der halben
-  Laufzeit, höchstens alle sechs Stunden. Das Token muss dafür **periodisch**
+  Laufzeit, spätestens alle sechs Stunden (mindestens im Abstand von 60 Sekunden). Das Token muss dafür **periodisch**
   ausgestellt sein (`-period`). Scheitert die Erneuerung, wird sie nach einer
   Minute wiederholt und gezählt (`connect_m365_token_renew_failures_total`).
 - **Ablauf des Zertifikats.** 30 Tage vorher steht eine Warnung im Log (alle

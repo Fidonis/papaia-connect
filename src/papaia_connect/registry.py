@@ -933,24 +933,54 @@ class Registry:
 
     @_atomic
     async def change_application(
-        self, by: Person, application_id: str, assertion_format: str
+        self,
+        by: Person,
+        application_id: str,
+        assertion_format: str | None = None,
+        *,
+        tenant_id: str | None = None,
+        client_id: str | None = None,
     ) -> Application:
-        """The format belongs to the application, with the certificate its header names."""
+        """The format belongs to the application, with the certificate its header names.
+
+        Tenant and client id may be corrected only until a key version of the application
+        was ever active (then an assertion may have been signed): the customer knows the
+        client id only after the application exists in the tenant with the certificate of
+        the ceremony, whose subject names the registry's application, not the client id.
+        The journal names the fields, never their values.
+        """
         if not by.admin:
             raise RegistryError("CONNECT-FORBIDDEN")
         found = await self.store.application(application_id)
         if found is None:
             raise RegistryError("CONNECT-NOT-FOUND")
-        if assertion_format not in ASSERTION_FORMATS:
+        if assertion_format is None and tenant_id is None and client_id is None:
+            raise RegistryError("CONNECT-INVALID", "nothing to change")
+        if assertion_format is not None and assertion_format not in ASSERTION_FORMATS:
             raise RegistryError("CONNECT-INVALID", "assertion format")
+        new_tenant = found.tenant_id if tenant_id is None else valid_guid(tenant_id, "tenant id")
+        new_client = found.client_id if client_id is None else valid_guid(client_id, "client id")
         refer("application", found.id)
-        await self.store.set_application_format(found.id, assertion_format)
-        await self._log(
-            "m365.application.changed",
-            by.subject,
-            {"application": found.id, "assertion_format": assertion_format},
-        )
-        return replace(found, assertion_format=assertion_format)
+        changed: list[str] = []
+        if (new_tenant, new_client) != (found.tenant_id, found.client_id):
+            await self.store.set_application_ids(found.id, new_tenant, new_client)
+            changed += [
+                n
+                for n, a, b in (
+                    ("tenant_id", new_tenant, found.tenant_id),
+                    ("client_id", new_client, found.client_id),
+                )
+                if a != b
+            ]
+        fmt = found.assertion_format if assertion_format is None else assertion_format
+        if fmt != found.assertion_format:
+            await self.store.set_application_format(found.id, fmt)
+            changed.append("assertion_format")
+        facts: dict[str, Any] = {"application": found.id, "fields": changed}
+        if "assertion_format" in changed:
+            facts["assertion_format"] = fmt
+        await self._log("m365.application.changed", by.subject, facts)
+        return replace(found, tenant_id=new_tenant, client_id=new_client, assertion_format=fmt)
 
     async def applications(self, by: Person) -> list[tuple[Application, list[KeyVersion]]]:
         """Applications with their key versions: public data only, for administrators."""

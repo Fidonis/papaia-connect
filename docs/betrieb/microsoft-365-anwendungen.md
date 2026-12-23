@@ -24,9 +24,18 @@ Registereintrag, eine echte Installation kann das nicht.
    `POST /api/v1/m365/applications` mit `tenant_id`, `client_id` und `target`
    (und optional `assertion_format`: `PS256`, Standard, oder `RS256`). Mandant und
    Client-ID sind nicht geheim. Eine andere Client-ID oder ein anderer Mandant ist
-   eine andere Anwendung mit eigenem Schlüssel und Zertifikat.
+   eine andere Anwendung mit eigenem Schlüssel und Zertifikat, **außer** Sie
+   korrigieren sie, solange noch kein Schlüssel dieser Anwendung je aktiv war.
    `GET /api/v1/m365/applications` listet sie. Das Format ändert
-   `PATCH /api/v1/m365/applications/{id}`.
+   `PATCH /api/v1/m365/applications/{id}`; dasselbe PATCH ändert `client_id`
+   und `tenant_id`, aber nur, solange für die Anwendung keine Schlüsselversion
+   je aktiv war (ein Nachfolger genügt nicht): danach lehnt Connect mit
+   `CONNECT-STATE` (409) ab. So legen Sie die Anwendung zuerst mit einer
+   vorläufigen Client-ID an, machen das Zertifikat (`m365-key create`; sein Subjekt
+   trägt die Anwendung in Connect, nicht die Client-ID), legen die App beim Kunden
+   mit diesem Zertifikat an und tragen die dort vergebene Client-ID nach, bevor
+   Sie aktivieren. Der Journal-Eintrag `m365.application.changed` nennt die
+   geänderten Felder, nie die Werte.
 3. **Schlüssel und Zertifikat** mit `m365-key create`, `certificate`,
    `activate` (siehe `signaturschluessel.md`); das Zertifikat lädt der Kunde in
    seiner Entra-Anwendung hoch.
@@ -217,7 +226,7 @@ die ganze Verbindung zu Microsoft 365 des Kunden. Der Dienst bekommt dann keinen
 neuen Zugriffstoken; Lesen und Entwürfe enden, sobald seine zwischengespeicherten
 Tokens ablaufen. Nur eine Person mit `connect-admin` hebt sie auf
 (`POST /api/v1/services/m365/release`); die Freigabe beginnt ein neues Zählfenster
-(Journal: `quota_reset`). Legen Sie fest, wer das ist, und überwachen Sie die
+(Journal: Feld `quota_reset` des Eintrags `service.released`). Legen Sie fest, wer das ist, und überwachen Sie die
 Ablehnungen durch die Rate, bevor die Obergrenze greift.
 
 Die Zählung steht in der Datenbank und gilt für alle Instanzen und über
@@ -241,6 +250,23 @@ Instanz. Sie ruft eine schon ausgegebene Zusicherung nicht zurück und ist kein
 Widerruf bei Microsoft: Dazu muss der Kunde das Zertifikat entfernen. Wer den
 Befehl `papaia-ctl m365 lock` an diese Route bindet, ist offen (ADR 0004,
 Offene Frage 3).
+
+## Dienst anhalten im Notfall
+
+Bei Verdacht sperrt eine Person mit der Rolle `connect-admin` den Dienst:
+`POST /api/v1/services/m365/hold` mit `Authorization: Bearer <Token der Person>`
+(Antwort 204; der Eintrag `service.held` nennt sie als Akteur). Aufheben:
+`POST /api/v1/services/m365/release`, ebenfalls nur durch eine Person.
+
+Das Token der Person stellt der Identitätsdienst für einen Client aus
+`CONNECT_PERSON_CLIENTS` aus. Damit es nicht in der Prozessliste landet, geben Sie
+es nicht als Argument an: `curl` liest Kopfzeilen aus einer Datei
+(`curl -X POST -H @kopfzeile.txt https://…/api/v1/services/m365/hold`, die Datei
+mit Modus 0600 und der Zeile `Authorization: Bearer …`, danach löschen).
+**Offener Punkt:** Das Register bringt keinen Befehl mit, der ein Token einer
+Person holt, und `papaia-ctl m365 lock` gehört nicht in dieses Repository; wie ein
+Werkzeug auf dem Host an die Route kommt, ist die offene Frage 3 des ADR 0004.
+Bis dahin gilt der Weg über die Route mit einem selbst beschafften Token.
 
 ## Plattform-Halt
 

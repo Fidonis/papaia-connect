@@ -67,9 +67,10 @@ bao token create -policy=connect-m365-manage-acme -no-default-policy -ttl=1h
 ```
 
 Die Token nicht auf dem Bildschirm stehen lassen; sie gehören in Dateien mit
-Modus 0600 (`-format=json`, Feld `auth.client_token`). Das Dienst-Token ist
-erneuerbar (`-period`) und muss vor Ablauf erneuert werden; läuft es ab, schlägt
-jede Signatur mit `CONNECT-KEYS` fehl.
+Modus 0600 (`-format=json`, Feld `auth.client_token`). Das Dienst-Token ist mit
+`-period` erneuerbar. **Das Register erneuert es nicht selbst** (siehe „Noch
+nicht umgesetzt“): Wer es erneuert, tut das außerhalb des Registers, vor
+Ablauf; läuft es ab, schlägt jede Signatur mit `CONNECT-KEYS` fehl.
 
 **Dienst-Policy.** `update` auf `transit/sign/<Schlüssel>` und `read` auf
 `transit/keys/<Schlüssel>`. Erlaubte Parameter beim Signieren: `input`,
@@ -83,13 +84,25 @@ größten Salt, den Entra nicht annimmt).
 
 **Verwalter-Policy.** Anlegen und Lesen des Schlüssels (nur Typ `rsa-2048`),
 `config` (nur `min_decryption_version` und `min_encryption_version`), `rotate`,
-`trim` und Signieren mit denselben Grenzen wie oben (das selbstsignierte
-Zertifikat wird vom Schlüssel selbst signiert). Auf dem Schlüssel und auf
+`trim` und Signieren, aber **nur PKCS#1 v1.5 über SHA-256**: Das selbstsignierte
+Zertifikat signiert der Schlüssel selbst, mehr braucht der Verwalter nicht.
+`signature_algorithm` ist ein Pflichtparameter (`required_parameters`) und darf
+nur `pkcs1v15` sein; ohne Angabe signierte Transit mit `pss`, deshalb genügt
+das Weglassen nicht. `salt_length`, `prehashed`, `context`, `marshaling_algorithm`
+und `batch_input` sind nicht erlaubt. Eine PS256-Zusicherung (das Standardformat)
+kann das Verwalter-Token damit nicht signieren; ein Test gegen einen echten
+OpenBao zeigt das. **Verbleibende Lücke:** Eine RS256-Zusicherung (der Rückfall)
+ist dieselbe Operation wie die Signatur des Zertifikats; mit dem Verwalter-Token
+lässt sie sich technisch nicht ausschließen. Deshalb ist das Verwalter-Token kurz
+gültig (`-ttl=1h`), liegt nur während der Zeremonie auf dem Betriebsrechner und
+ist nie im Dienst. Auf dem Schlüssel und auf
 `config` lehnt `denied_parameters` die Parameter `exportable` und
 `allow_plaintext_backup` mit **leerer Liste** ab, also in jedem Wert; eine Liste
 wie `["true"]` ließe sich mit JSON `true` oder `"1"` umgehen. Deshalb wird der
 Schlüssel ohne diese Parameter angelegt (`false` ist der Standard) und danach
-gelesen und geprüft. Nicht erlaubt: `export`, `backup`, `restore`, `import`,
+gelesen und geprüft; die Prüfung (`check`) verlangt außerdem, dass der Schlüssel
+nicht importiert ist (`imported_key` ist `false`), vom Typ `rsa-2048` ist und
+nicht von selbst rotiert (`auto_rotate_period` ist 0). Nicht erlaubt: `export`, `backup`, `restore`, `import`,
 `import_version`, `csr`, Löschen, `sudo`.
 
 Prüfung nach dem Einspielen (jeweils mit dem Token der Rolle): Export, Backup
@@ -106,13 +119,23 @@ lehnt ein Modul ohne sie ab; es gibt keinen Rückfall auf einen Schlüssel
 außerhalb. Vor jeder Nutzung müssen am privaten Schlüssel `SENSITIVE`,
 `NEVER_EXTRACTABLE`, `ALWAYS_SENSITIVE` und `LOCAL` gesetzt und `EXTRACTABLE`
 nicht gesetzt sein: Ein importierter oder zeitweise extrahierbarer Schlüssel
-wird abgelehnt. Ob ein Hardwaremodul PSS mit der Salt-Länge 32 signiert, ist
-auf diesem Modul zu zeigen; SoftHSM2 tut es.
+wird abgelehnt. Beim Anlegen setzt der Befehl außerdem `CKA_ALLOWED_MECHANISMS`
+auf die beiden gebrauchten Mechanismen (`SHA256_RSA_PKCS`,
+`SHA256_RSA_PKCS_PSS`) und `SIGN_RECOVER` auf falsch; `check` prüft beides bei
+jeder Nutzung. Kann das Modul die Einschränkung nicht, gilt: Im Profil `kritis`
+lehnt der Dienst den Schlüssel ab; in anderen Profilen nutzt er ihn und warnt
+(`papaia_connect.keys`). Ob ein Hardwaremodul PSS mit der Salt-Länge 32
+signiert, ist auf diesem Modul zu zeigen; SoftHSM2 tut es.
 
-Der Befehl kann mit einer eigenen PIN-Datei laufen
-(`CONNECT_M365_MANAGER_PKCS11_PIN_FILE`, sonst `CONNECT_PKCS11_PIN_FILE`). Ob
-sich Dienst und Verwalter im Modul durch getrennte Benutzer oder Partitionen
-trennen lassen, bestimmt das Modul.
+**Trennung von Dienst und Verwalter.** Der Befehl kann mit einer eigenen
+PIN-Datei laufen (`CONNECT_M365_MANAGER_PKCS11_PIN_FILE`, sonst
+`CONNECT_PKCS11_PIN_FILE`). Eine eigene Datei trennt aber nichts, wenn beide
+PINs denselben Benutzer des Moduls öffnen: Dann kann der Dienst dasselbe wie der
+Verwalter, darunter Schlüssel erzeugen und vernichten. Nur ein Modul mit
+getrennten Rollen (verschiedene Benutzer oder Partitionen, der Dienst darf nur
+signieren) trennt die beiden. Für das Profil `kritis` ist ein solches Modul eine
+**Betriebsvoraussetzung**; das Register kann sie nicht prüfen. Ob `kritis` das
+verlangt oder anders gelöst wird, entscheidet der Produktverantwortliche.
 
 ## Die Zeremonie
 
@@ -128,9 +151,10 @@ python -m papaia_connect.main m365-key certificate ANWENDUNG VERSION
 python -m papaia_connect.main m365-key activate ANWENDUNG VERSION
 python -m papaia_connect.main m365-key retire ANWENDUNG VERSION
 python -m papaia_connect.main m365-key csr ANWENDUNG VERSION
+python -m papaia_connect.main m365-key resume ANWENDUNG adopt|retire
 ```
 
-`create`, `activate`, `retire` und `csr` sind ein **Probelauf**, solange
+`create`, `activate`, `retire`, `csr` und `resume` sind ein **Probelauf**, solange
 `--confirm` fehlt: Sie sagen, was sie täten, und ändern nichts. Ausgeführt wird
 mit `--confirm --operator NAME --reason TEXT`; `NAME` ist die Person, die den
 Schritt verantwortet (kein Leerzeichen, höchstens 64 Zeichen), `TEXT` die
@@ -145,7 +169,8 @@ kein Token.
 |---|---|---|
 | `create` | `m365.key.created` | neue Schlüsselversion im Schlüsseldienst, selbstsigniertes Zertifikat (12 Monate), Zustand `successor`; gibt Zertifikat (PEM) und Fingerabdrücke aus |
 | `activate` | `m365.key.activated` | macht die Version zur verwendeten (`active`); die bisherige bleibt als `previous` signierfähig |
-| `retire` | `m365.key.retired` | die Version signiert nicht mehr und kommt nicht zurück (`retired`) |
+| `retire` | `m365.key.retired` | die Version signiert nicht mehr und kommt nicht zurück (`retired`); mit `--db-only` nur in der Datenbank (siehe unten) |
+| `resume` | `m365.key.adopted` oder `m365.key.retired` | nimmt eine Version auf, die der Schlüsseldienst kennt und die Datenbank nicht (siehe unten) |
 | `csr` | `m365.csr.issued` | Zertifikatsanforderung für eine Stelle des Kunden, vom Schlüssel signiert |
 | `certificate`, `list` | – | zeigen nur Gespeichertes (öffentlich) an |
 
@@ -153,6 +178,14 @@ Das Zertifikat trägt den Namen `CN=papaia-m365-<Anwendung>`. Ausgegeben werden
 der SHA-1-Fingerabdruck in Hex (so zeigt ihn das Entra-Portal), `x5t` und
 `x5t#S256` (Base64URL, wie im Kopf der Zusicherung). Das öffentliche Zertifikat
 ist keine Zugangsinformation und darf weitergegeben werden.
+
+**Ein Schritt je Anwendung zur Zeit.** Jeder bestätigte Schritt hält eine
+Sperre der Datenbank (`pg_advisory_lock`, je Anwendung) über den ganzen Schritt
+einschließlich der Aufrufe an den Schlüsseldienst und liest den Zustand unter
+der Sperre neu. Ein zweiter Schritt für dieselbe Anwendung wird sofort mit
+`CONNECT-KEYS` abgelehnt, nicht aufgereiht. Dadurch entstehen weder zwei
+Versionen aus zwei gleichzeitigen `create` noch ein Zustand ohne verwendete
+Version (die verwendete Version wird nie ausgemustert).
 
 ## Schlüsseltausch mit zwei überlappenden Schlüsseln
 
@@ -176,32 +209,48 @@ signieren. Beide signieren während der ganzen Überlappung; das Umschalten
 
 Besonderheiten beim Sperren:
 
+- **Schreibende Aufrufe an den Schlüsseldienst werden nie wiederholt.** Bleibt
+  die Antwort auf `rotate` aus, ist unbekannt, ob die Version entstand; der
+  Befehl schaut nach, er wiederholt nicht. Gelesen wird bis zu zweimal.
 - **OpenBao** sperrt nur durch eine Untergrenze (`min_decryption_version` und
   `min_encryption_version`) und kürzt danach mit `trim`. Es lässt sich daher
   nur die **niedrigste** noch signierende Version ausmustern, und nur, solange
   eine höhere bleibt. Meldet die Ausgabe `removed: false`, ist die Version
   gesperrt, aber nicht entfernt.
-- **Grenze bei OpenBao:** Eine höhere Version lässt sich nicht ausmustern.
-  Wurde nach `activate 2` auf Version 1 zurückgeschaltet, kann Version 2 nicht
-  ausgemustert werden; und eine Version 2, deren Zertifikat der Kunde nie
-  hochlädt, bleibt `successor`. Solange sie steht, legt `create` keine neue
-  Version an (höchstens eine `successor`, höchstens zwei signierend). Der
-  einzige Weg heraus ist dann, die Version doch zu verwenden, sobald ihr
-  Zertifikat beim Kunden wirkt. Vor einem Rückschalten oder einem Anlegen ohne
-  gesicherten Upload also bedenken, dass es bei OpenBao nicht zurückgenommen
-  wird; ein Schlüssel im Hardwaremodul hat diese Grenze nicht. Offen für die
-  Entscheidung (ADR 0004, Ausmustern einer Version).
+- **Grenze bei OpenBao und der Ausgang `--db-only`:** Eine höhere Version lässt
+  sich nicht ausmustern (Transit sperrt nur unterhalb einer Untergrenze). Für
+  eine solche Version gibt es `m365-key retire ANWENDUNG VERSION --db-only
+  --confirm …`, **erst nachdem das Zertifikat der Version bei Microsoft entfernt
+  ist**. Der Schritt ändert nur die Datenbank (Zustand `retired`, Journal mit
+  `db_only: true`, `removed: false`): Der Dienst nimmt die Version nie wieder,
+  aber der Schlüssel bleibt im Schlüsseldienst signierfähig. Ungültig wird eine
+  damit gebildete Zusicherung allein dadurch, dass das Zertifikat bei Microsoft
+  fehlt; der Schlüsseldienst verhindert es nicht. Der Befehl verlangt `--db-only`
+  ausdrücklich und lehnt es ab, wo der Schlüsseldienst die Version selbst
+  ausmustern kann. Ein Schlüssel im Hardwaremodul hat diese Grenze nicht.
+  (ADR 0004, Ausmustern einer Version.)
 - **PKCS#11** vernichtet das Schlüsselpaar im Token. Das ist nicht umkehrbar.
-- Ein Befehl, der den Schlüssel angelegt, aber nicht in die Datenbank
-  geschrieben hat (etwa bei einem Datenbankfehler), nennt Schlüsselname und
-  Version in der Meldung; diese Version im Schlüsseldienst von Hand sperren,
-  bevor ein neuer Versuch folgt.
+- **Unterbrochener Schritt.** Hat `create` die Version im Schlüsseldienst
+  angelegt, aber nicht in die Datenbank geschrieben (Datenbankfehler,
+  verlorene Antwort, abgebrochener Befehl), lehnt jedes weitere `create` ab, bis
+  die Version geklärt ist; es dreht den Schlüssel nie ein zweites Mal. Das
+  Zertifikat dieser Version hat noch niemand erhalten. `m365-key resume
+  ANWENDUNG adopt` nimmt sie als `successor` auf (Journal `m365.key.adopted`),
+  `resume ANWENDUNG retire` mustert sie aus (Journal `m365.key.retired`). Bei
+  einem Hardwaremodul wird das Paar dabei vernichtet; Transit kann die höchste
+  Version nicht sperren, sie bleibt im Schlüsseldienst signierfähig, ohne dass
+  irgendwo ein Zertifikat von ihr bekannt ist. Beides steht im Journal.
 
 ## Ausfall und Fehlerbild
 
 Ist der Schlüsseldienst nicht erreichbar oder verweigert er, endet der Aufruf
 mit `CONNECT-KEYS` (HTTP 503) nach einer begrenzten Zeit (3 Sekunden je
-Versuch, höchstens zwei Versuche; Hardwaremodul: 10 Sekunden). Es gibt keinen
+Versuch; Hardwaremodul: 10 Sekunden). Lesen wird höchstens einmal wiederholt.
+Eine **Signatur** wird nur wiederholt, wenn die Verbindung gar nicht zustande
+kam (dann kann nichts signiert worden sein), nie nach einem Lesefehler, einer
+Zeitüberschreitung der Antwort oder einem 5xx; ein Aufruf erzeugt so höchstens
+eine Signatur, und keine zwei Zusicherungen tragen dieselbe `jti`. Schreibende
+Aufrufe werden nie wiederholt. Es gibt keinen
 lokalen Rückfall. Der Fehlertext nennt nur den Vorgang, nie ein Token, eine
 Signatur oder einen Schlüsselwert. Zwischengespeichert wird nur Öffentliches
 (der öffentliche Schlüssel). Fehlgeschlagene Aufrufe werden gezählt und mit dem
@@ -214,3 +263,20 @@ den Austrittsexport. Die Datenbank enthält nur Zustand und öffentliche
 Zertifikate. Nach einer Wiederherstellung braucht das Register denselben
 Schlüsseldienst mit seinen Schlüsseln; sonst legt die Zeremonie eine neue
 Version an und der Kunde lädt ein neues Zertifikat hoch.
+
+## Noch nicht umgesetzt
+
+Das Register verspricht hier nur, was der Code tut. Folgendes fehlt noch:
+
+- **Erneuerung des Dienst-Tokens.** Das Register erneuert sein Token von
+  OpenBao nicht; es liest es aus der Datei. Die Erneuerung vor Ablauf liegt beim
+  Betrieb.
+- **Warnung vor dem Ablauf des Zertifikats.** `activate` lehnt ein abgelaufenes
+  Zertifikat ab, aber nichts meldet ein bald ablaufendes (12 Monate).
+- **`check` beim Start des Dienstes.** Der Dienst prüft den Schlüssel erst bei
+  der Nutzung, nicht beim Start; die Fabrik der Schlüsselanbieter ist nicht in
+  den Start verdrahtet.
+- **Alarm** bei fehlgeschlagenen Aufrufen an den Schlüsseldienst: sie werden
+  gezählt und geloggt, ein Alarm hängt nicht daran.
+- **Kontingent je Signatur**: Jeder Aufruf erzeugt höchstens
+  eine Signatur; die Zählung selbst folgt dort.

@@ -543,7 +543,14 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     ceremony test shows the certificate unchanged by a correction. The journal
     entry `m365.application.changed` names the fields (`fields`), not the
     identifiers. The pair stays unique. Migration 0020 gives the service role the
-    two columns.
+    two columns. The rule is also kept by the database (migration 0021, reversible:
+    its header lists the `DROP` statements) and the two sides run one after the
+    other: every step that puts a key version into one of those states (activate,
+    retire, lost, an adopted active version) first takes the row of its
+    application `FOR UPDATE` in a trigger, and the change of the ids is refused by
+    a trigger when such a key exists. Whichever comes second waits for the first
+    to commit and then sees its result. The hand-over reads the ids after the
+    state of the key, so it never sees old ids with an active key.
 
 ## Open questions
 

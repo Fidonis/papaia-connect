@@ -1322,6 +1322,9 @@ class Registry:
         assert signing is not None  # noqa: S101 - the steps before checked it
         # The state is read again: a step of the ceremony may have run since the check.
         key = self._key_in_use(await self.store.assertion_keys(application.id), signing)
+        # The ids are read after the key state: once a key was active the database refuses a
+        # change of them, so this pair is never old ids with an active key.
+        application = await self.store.application(application.id) or application
         call.key, call.key_version = key.label, key.inner_version
         if call.service in await self.store.holds():
             # Held since the count: nothing is signed that would be thrown away (a hold set

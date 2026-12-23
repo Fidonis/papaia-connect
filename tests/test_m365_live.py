@@ -301,3 +301,99 @@ def test_the_ids_of_an_application_are_changed_only_before_a_key_was_active() ->
             await store.pool.close()
 
     asyncio.run(go())
+
+
+def _key(application: str, version: int, state: str = "successor") -> Any:
+    from datetime import UTC, datetime, timedelta  # noqa: PLC0415
+
+    from papaia_connect.model import KeyVersion  # noqa: PLC0415
+
+    return KeyVersion(
+        application,
+        version,
+        f"m365-{application}",
+        "openbao",
+        state,
+        "-----BEGIN CERTIFICATE-----",
+        f"a{version}",
+        f"b{version}",
+        datetime.now(UTC) + timedelta(days=300),
+        1,
+        version,
+    )
+
+
+async def _blocked(task: asyncio.Task[Any]) -> bool:
+    """Whether the task is still waiting after a moment (it waits for a lock)."""
+    done, _ = await asyncio.wait({task}, timeout=0.4)
+    return not done
+
+
+# The ways that bring a key version into a state which forbids the change of the ids.
+WAYS = {
+    "activate": lambda s, app: s.set_assertion_key_state(app, 1, "active"),
+    "retire": lambda s, app: s.set_assertion_key_state(app, 1, "retired"),
+    "lost": lambda s, app: s.set_assertion_key_state(app, 1, "lost"),
+    "previous": lambda s, app: s.set_assertion_key_state(app, 1, "previous"),
+    "adopt_active": lambda s, app: s.put_assertion_key(_key(app, 2, "active")),
+}
+
+
+@pytest.mark.parametrize("way", sorted(WAYS))
+def test_a_change_of_ids_and_a_step_that_forbids_it_run_one_after_the_other_in_both_orders(
+    way: str,
+) -> None:
+    async def go() -> None:
+        await migrate(DSN)
+        one, two = await DbStore.connect(DSN), await DbStore.connect(DSN)
+        try:
+            # Order 1: the change is written but not committed; the step waits, then runs
+            app = await _application(one, "f")
+            await one.put_assertion_key(_key(app.id, 1))
+            fresh = str(uuid.uuid4())
+            async with one.atomic():
+                await one.set_application_ids(app.id, app.tenant_id, fresh)
+                step = asyncio.create_task(WAYS[way](two, app.id))
+                assert await _blocked(step), "the step must wait for the change"
+            await step
+            assert (await two.application(app.id) or app).client_id == fresh
+            assert any(k.state != "successor" for k in await two.assertion_keys(app.id))
+            # Order 2: the step is written but not committed; the change waits, then is refused
+            app = await _application(one, "g")
+            await one.put_assertion_key(_key(app.id, 1))
+            async with one.atomic():
+                await WAYS[way](one, app.id)
+                change = asyncio.create_task(two.set_application_ids(app.id, app.tenant_id, fresh))
+                assert await _blocked(change), "the change must wait for the step"
+            with pytest.raises(RegistryError, match="CONNECT-STATE"):
+                await change
+            assert (await two.application(app.id) or app).client_id == app.client_id
+        finally:
+            await one.pool.close()
+            await two.pool.close()
+
+    asyncio.run(go())
+
+
+def test_the_database_refuses_the_ids_after_a_use_whoever_writes() -> None:
+    async def go() -> None:
+        await migrate(DSN)
+        owner = await asyncpg.connect(DSN)
+        store = await DbStore.connect(DSN)
+        try:
+            app = await _application(store, "h")
+            await store.put_assertion_key(_key(app.id, 1, "active"))
+            with pytest.raises(asyncpg.CheckViolationError):
+                await owner.execute(
+                    "UPDATE m365_applications SET client_id = $2 WHERE id = $1",
+                    app.id,
+                    str(uuid.uuid4()),
+                )
+            await owner.execute(  # the format is not an id
+                "UPDATE m365_applications SET assertion_format = 'RS256' WHERE id = $1", app.id
+            )
+        finally:
+            await owner.close()
+            await store.pool.close()
+
+    asyncio.run(go())

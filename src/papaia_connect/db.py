@@ -397,6 +397,8 @@ class DbStore:
             )
         except asyncpg.UniqueViolationError:
             raise RegistryError("CONNECT-STATE", "application exists") from None
+        except asyncpg.CheckViolationError:  # the trigger: a key was made active meanwhile
+            raise RegistryError("CONNECT-STATE", "a key of the application was in use") from None
         if done != "UPDATE 1":
             if await self.application(application_id) is None:
                 raise RegistryError("CONNECT-NOT-FOUND", "application")

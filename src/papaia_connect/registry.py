@@ -65,6 +65,7 @@ from papaia_connect.m365 import (
 from papaia_connect.m365 import (
     SERVICE as M365_SERVICE,
 )
+from papaia_connect.m365_resources import handover_resources, resource_counts
 from papaia_connect.model import (
     ASSERTION_FORMATS,
     CONSENT_MISSING,
@@ -842,6 +843,7 @@ class Registry:
         )
         refer("account", account.id)
         await self.store.put_account(account, None)
+        # Counts, never the identifiers of mailboxes, sites or libraries.
         await self._log(
             "account.added",
             by.subject,
@@ -850,6 +852,7 @@ class Registry:
                 "target": target.id,
                 "owner": owner,
                 "application": found.id,
+                **resource_counts(account.resources),
             },
         )
         return account
@@ -883,9 +886,10 @@ class Registry:
             changed.append("resources")
         refer("account", account.id)
         await self.store.put_account(account, None)
-        await self._log(
-            "account.changed", by.subject, {"account": account.id, "changed": ",".join(changed)}
-        )
+        facts: dict[str, Any] = {"account": account.id, "changed": ",".join(changed)}
+        if resources is not None:
+            facts |= resource_counts(account.resources)
+        await self._log("account.changed", by.subject, facts)
         return account
 
     # --- applications of the target m365 -----------------------------------
@@ -1292,7 +1296,7 @@ class Registry:
             "client_id": application.client_id,
             "tenant_id": application.tenant_id,
             "cloud": application.cloud,
-            "resources": call.account.resources,
+            "resources": handover_resources(call.account.resources, call.account.id),
         }
         handed = await self._finish_m365(call)
         signing.handed += 1

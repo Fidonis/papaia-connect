@@ -1,14 +1,12 @@
 """Rules of the target `m365` that are neither storage nor the signing itself.
 
-The values of the quota, the limits of the text `resources` and the check of
-the ids of a Microsoft application. Nothing here talks to a key service or to
-Microsoft.
+The values of the quota and the check of the ids of a Microsoft application.
+Nothing here talks to a key service or to Microsoft.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 import time
@@ -20,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from papaia_kit.halt import HaltGuard
 
 from papaia_connect.assertion_keys import AssertionKeys, KeyRef
+from papaia_connect.m365_resources import canonical_resources
 from papaia_connect.model import SIGNABLE, KeyVersion, RegistryError
 
 log = logging.getLogger("papaia_connect.keys")
@@ -29,7 +28,6 @@ TOKEN_HOST = "login.microsoftonline.com"  # noqa: S105 - a host name, not a secr
 TOKEN_PORT = 443
 # The service of the registry that owns the accounts of this target (ADR 0004, decision 7).
 SERVICE = "m365"
-RESOURCES_MAX = 15 * 1024
 
 
 def valid_guid(value: object, what: str) -> str:
@@ -41,16 +39,8 @@ def valid_guid(value: object, what: str) -> str:
 
 
 def valid_resources(value: object) -> str:
-    """The mailboxes the customer released: JSON text, stored and handed over, never read."""
-    if not isinstance(value, str) or not 0 < len(value.encode()) <= RESOURCES_MAX:
-        raise RegistryError("CONNECT-INVALID", "resources")
-    try:
-        parsed = json.loads(value)
-    except ValueError:
-        raise RegistryError("CONNECT-INVALID", "resources") from None
-    if not isinstance(parsed, dict | list):
-        raise RegistryError("CONNECT-INVALID", "resources")
-    return value
+    """The resources the customer released, checked and in canonical form (version 1)."""
+    return canonical_resources(value)
 
 
 @dataclass(frozen=True)

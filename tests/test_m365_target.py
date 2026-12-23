@@ -12,6 +12,8 @@ from m365_world import CLIENT, M365, OTHER, RESOURCES, SVC, TENANT, World
 
 from papaia_connect.model import PROTOCOLS
 
+EMPTY = '{"areas":[],"mailboxes":[],"version":1}'
+
 
 @pytest.fixture
 def w(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
@@ -240,19 +242,24 @@ def test_resources_and_label_change_in_place_and_the_key_stays(w: World) -> None
         "PATCH",
         f"/api/v1/service-owned/accounts/{account}",
         "dora",
-        json={"resources": '{"mailboxes": []}', "label": "Renamed"},
+        json={"resources": EMPTY, "label": "Renamed"},
     )
     assert r.status_code == 200 and r.json()["id"] == account
     [stored] = asyncio.run(w.store.accounts())
     assert (stored.id, stored.label, stored.resources, stored.application) == (
         account,
         "Renamed",
-        '{"mailboxes": []}',
+        EMPTY,
         app,
     )
     assert [k.state for k in asyncio.run(w.store.assertion_keys(app))] == ["active"]
     [entry] = w.journal("account.changed")
-    assert entry.facts == {"account": account, "changed": "label,resources"}
+    assert entry.facts == {
+        "account": account,
+        "changed": "label,resources",
+        "mailboxes": 0,
+        "areas": 0,
+    }
     for bad in ({}, {"resources": "x"}, {"owner": "person:x"}, {"label": ""}):
         assert (
             w.call(

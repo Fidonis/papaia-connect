@@ -51,6 +51,7 @@ from papaia_connect.audit import (
     operation_event,
     refer,
 )
+from papaia_connect.m365_resources import handover_resources
 from papaia_connect.model import (
     CONSENT_MISSING,
     SUBJECT_MAX,
@@ -249,7 +250,12 @@ def _target(t: Target) -> dict[str, Any]:
 
 
 def _account(a: Account, target: Target | None) -> dict[str, Any]:
-    extra = {"application": a.application, "resources": a.resources} if a.application else {}
+    # What the account releases, in the form the hand-over carries (also for an older text).
+    extra = (
+        {"application": a.application, "resources": handover_resources(a.resources, a.id)}
+        if a.application
+        else {}
+    )
     return {
         "id": a.id,
         "label": a.label,

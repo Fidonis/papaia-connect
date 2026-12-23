@@ -462,7 +462,8 @@ exposes:
             # Except on a target m365: username and secret are required there, and refused here.
             username: {type: string, maxLength: 254}
             path: {type: string, maxLength: 512}
-            # Target m365 only: the Microsoft application and the mailboxes released (JSON text).
+            # Target m365 only: the Microsoft application and the resources released (JSON text, version 1,
+            # see docs/betrieb/microsoft-365-anwendungen.md).
             application: {type: string, maxLength: 64}
             resources: {type: string, maxLength: 16384}
             secret:

@@ -40,7 +40,24 @@ M365 = {
     "max_class": "confidential",
     "groups": ["staff"],
 }
-RESOURCES = '{"mailboxes": ["team@example.test"]}'
+SITE = (
+    "example.sharepoint.com,2c712604-1370-44e7-a1f5-426573fda80a,"
+    "2d2244c3-251a-49ea-93a8-39e1c3a060fe"
+)
+DRIVE = "b!-RIj2DuyvEyV1T4NlOaMHk8XkS_I8MdFlUCq1BlcjgmhRfAj3-Z8RY2VpuvV_tpd"
+FOLDER = "01NKDM7HMOJTVYMDOSXFDK2QJDXCDI3WUK"
+# The canonical text of version 1: what the registry stores and hands over, byte for byte.
+RESOURCES = (
+    '{"areas":[{"drive":"'
+    + DRIVE
+    + '","effects":["read","write"],"folder":"'
+    + FOLDER
+    + '","site":"'
+    + SITE
+    + '"}],"mailboxes":["team@example.test"],"version":1}'
+)
+# The text of accounts made before version 1.
+LEGACY_RESOURCES = '{"mailboxes": ["team@example.test"]}'
 ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
 
 

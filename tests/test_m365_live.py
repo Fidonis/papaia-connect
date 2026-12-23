@@ -1,0 +1,160 @@
+"""The target m365 against a live PostgreSQL and OpenBao (`make test-live`)."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from typing import Any
+
+import pytest
+from memory_store import ephemeral_signer
+from test_assertion_keys_live import DSN, EXAMPLE, POLICIES, ROOT, Bao
+
+from papaia_connect.db import DbStore, migrate
+from papaia_connect.keyceremony import Ceremony, label_of
+from papaia_connect.model import Application, RegistryError, Target
+
+pytestmark = pytest.mark.live
+
+WHO: dict[str, Any] = {"operator": "ops-anna", "reason": "live test", "confirm": True}
+
+
+async def _application(store: DbStore, tag: str) -> Application:
+    target = Target(
+        uuid.uuid4().hex,
+        "m365",
+        "login.microsoftonline.com",
+        443,
+        "internal",
+        ("staff",),
+        "approved",
+        "dora",
+        "erik",
+    )
+    await store.put_target(target)
+    guid = uuid.uuid4()
+    application = Application(
+        f"{tag}{uuid.uuid4().hex[:6]}", str(uuid.uuid4()), str(guid), target.id, "PS256", "dora"
+    )
+    await store.put_application(application)
+    return application
+
+
+def test_applications_are_stored_unique_per_tenant_and_client() -> None:
+    async def go() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        try:
+            app = await _application(store, "a")
+            assert await store.application(app.id) == app
+            assert app in await store.applications()
+            await store.set_application_format(app.id, "RS256")
+            assert (await store.application(app.id) or app).assertion_format == "RS256"
+            twin = Application(
+                uuid.uuid4().hex[:8], app.tenant_id, app.client_id, app.target_id, "PS256", "dora"
+            )
+            with pytest.raises(RegistryError):
+                await store.put_application(twin)
+        finally:
+            await store.pool.close()
+
+    asyncio.run(go())
+
+
+def test_the_attempts_are_counted_per_application_and_caller_and_survive_a_new_connection() -> None:
+    async def go() -> None:
+        await migrate(DSN)
+        store, other = await DbStore.connect(DSN), await DbStore.connect(DSN)
+        service = f"svc-{uuid.uuid4().hex[:6]}"
+        try:
+            kw: dict[str, Any] = {"rate_s": 60, "ceiling_s": 3600}
+            first = await store.record_attempt(service, "app-1", "svc-a", **kw)
+            assert (first.application_rate, first.caller_rate, first.held) == (1, 1, False)
+            second = await other.record_attempt(service, "app-1", "svc-a", **kw)  # a replica
+            assert (second.application_rate, second.application_ceiling) == (2, 2)
+            third = await other.record_attempt(service, "app-2", "svc-a", **kw)
+            assert (third.application_rate, third.caller_rate) == (1, 3)
+            # many at once from two connections: no attempt is lost
+            await asyncio.gather(
+                *[
+                    (store if n % 2 else other).record_attempt(service, "app-3", "svc-b", **kw)
+                    for n in range(20)
+                ]
+            )
+            last = await store.record_attempt(service, "app-3", "svc-b", **kw)
+            assert last.application_rate == 21 == last.caller_ceiling
+            await store.drop_attempts(["svc-a", "svc-b"])
+            fresh = await store.record_attempt(service, "app-1", "svc-a", **kw)
+            assert fresh.application_rate == 1
+            await store.drop_attempts(["svc-a"])
+        finally:
+            await store.pool.close()
+            await other.pool.close()
+
+    asyncio.run(go())
+
+
+def test_the_token_of_the_key_service_renews_itself_with_the_service_policy() -> None:
+    bao = Bao()
+    service = bao.keys(bao.sign_token)
+    ttl = asyncio.run(service.renew_self())
+    assert 0 < ttl <= 3600 and service.token_ttl == ttl and service.renew_failures == 0
+    assert "renew-self" in (POLICIES / "connect-m365-sign.hcl").read_text()
+    # the manager's token has no such path: it is not renewed through the service's code
+    manager = bao.keys(bao.manage_token)
+    with pytest.raises(RegistryError) as refused:
+        asyncio.run(manager.renew_self())
+    assert bao.manage_token not in str(refused.value) and manager.renew_failures == 1
+    broken = bao.keys("s.not-a-token")
+    with pytest.raises(RegistryError):
+        asyncio.run(broken.renew_self())
+
+
+def test_a_key_the_key_service_lost_is_marked_and_a_new_generation_takes_over() -> None:
+    bao = Bao()
+    application = f"t{uuid.uuid4().hex[:8]}"
+    first, second = label_of(application, 1), label_of(application, 2)
+    for policy, name in (
+        (bao.sign_policy, "connect-m365-sign.hcl"),
+        (bao.manage_policy, "connect-m365-manage.hcl"),
+    ):
+        # a new key label needs its own policy lines: here both labels in one policy
+        text = (POLICIES / name).read_text()
+        both = text.replace(EXAMPLE, first) + "\n" + text.replace(EXAMPLE, second)
+        status, _ = bao.call("PUT", f"sys/policies/acl/{policy}", {"policy": both}, ROOT)
+        assert status == 204, name
+
+    async def go() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        signer = ephemeral_signer()
+        ceremony = Ceremony(store, bao.keys(bao.manage_token), "openbao", signer)
+        try:
+            await ceremony.create_version(application, **WHO)
+            await ceremony.activate(application, 1, **WHO)
+            # the key service forgets the key (a new or reset instance)
+            config = bao.call(
+                "POST", f"transit/keys/{first}/config", {"deletion_allowed": True}, ROOT
+            )
+            assert config[0] in (200, 204)
+            assert bao.call("DELETE", f"transit/keys/{first}", None, ROOT)[0] == 204
+            with pytest.raises(RegistryError):
+                await ceremony.create_version(application, **WHO)  # not a silent new key
+            await ceremony.lost(application, **WHO)
+            states = {
+                k.version: (k.state, k.generation) for k in await store.assertion_keys(application)
+            }
+            assert states == {1: ("lost", 1)}
+            step, cert = await ceremony.create_version(application, **WHO)
+            assert step.version == 2 and cert is not None  # version numbers are never reused
+            rows = {k.version: k for k in await store.assertion_keys(application)}
+            assert (rows[2].generation, rows[2].label, rows[2].key_version) == (2, second, 1)
+            await ceremony.activate(application, 2, **WHO)
+            kinds = [
+                e.kind for e in await store.journal() if e.facts.get("application") == application
+            ]
+            assert "m365.key.lost" in kinds and kinds[-1] == "m365.key.activated"
+        finally:
+            await store.pool.close()
+
+    asyncio.run(go())

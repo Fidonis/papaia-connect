@@ -621,3 +621,42 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
   assertion is in no log, envelope, audit row or metric; `file` is refused;
   `kritis` takes `pkcs11` only; an unreachable key service fails closed; a
   change of `resources` keeps the key.
+
+## Addendum: version 1 of `resources`
+
+Decision 3 said the registry stores `resources` and hands it over without
+interpreting it. That changes for the file areas: the registry now
+reads the text, so that the hand-over holds exactly what the customer
+released and the add-on can refuse everything else. Status of this ADR
+unchanged.
+
+- **Format.** A JSON object `{"version": 1, "mailboxes": [...], "areas": [...]}`.
+  An area is `site`, `drive`, optional `folder` and `effects` (`read`,
+  `write`; no implication between them). Identifiers are those of Microsoft
+  Graph v1.0 and immutable ones, not paths or display names: the site id
+  `{hostname},{site collection GUID},{site GUID}` (resource `site`, property
+  `id`), the `id` of a `drive` (`b!...`) and the `id` of a `driveItem`.
+  The host is exact (`<tenant>.sharepoint.com`, also `.us` and `.cn`); no
+  wildcard, so a later step can derive the egress hosts from the
+  site ids. A mailbox is a lower-case SMTP address or the object id of the
+  user. Unknown keys, duplicates, wildcards, malformed or overlong values and
+  more than 100 mailboxes or 50 areas are `CONNECT-INVALID`; the 15 KiB bound of
+  the text stays.
+- **Canonical form.** Sorted lists, lower case where Microsoft does not
+  distinguish, compact JSON, sorted keys, ASCII. The registry stores this text
+  and hands it over unchanged, so "exactly the released resources" is a string
+  comparison. Canonicalising twice changes nothing and never adds an entry or
+  an effect.
+- **The older text is read, not migrated.** A migration in SQL could not
+  validate or normalise the text and cannot be undone; reading both forms
+  keeps the stored text as written, lets a deployment be rolled back, and
+  changes nothing for existing accounts. The older text (no `version`) is
+  mapped to version 1 with its valid mailboxes and no areas, so it can only
+  release less than before, never more; what cannot be read releases nothing.
+  Writes accept version 1 only.
+- **Journal and audit** keep no identifiers: `account.added` and
+  `account.changed` carry the counts of mailboxes and areas.
+- **What stays with the add-on:** the refusal of a site, library or folder that
+  is not listed, including the check that an item lies below a released
+  `folder` (the registry knows ids, not the tree).
+

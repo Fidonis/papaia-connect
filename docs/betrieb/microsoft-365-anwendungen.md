@@ -32,8 +32,9 @@ Registereintrag, eine echte Installation kann das nicht.
    seiner Entra-Anwendung hoch.
 4. **Konto anlegen** (`connect-admin`): `POST /api/v1/service-owned/accounts` mit
    `service_account` (`svc-m365-graph`), `target`, `label`, `application` und
-   `resources` (JSON-Text, die vom Kunden freigegebenen Postfächer, höchstens
-   15 KiB). Ein `secret`, `client_secret` oder `private_key` wird abgelehnt: das
+   `resources` (JSON-Text, die vom Kunden freigegebenen Postfächer und
+   Dateibereiche, Format Version 1, höchstens 15 KiB, siehe
+   „Freigegebene Ressourcen“). Ein `secret`, `client_secret` oder `private_key` wird abgelehnt: das
    Konto hat keine Zugangsdaten. Das Dienstkonto muss dem Dienst `m365`
    zugeordnet sein (`CONNECT_SERVICE_CLIENTS`, `CONNECT_PERSON_TOKEN_SERVICES`,
    siehe `konten-fuer-dienste.md`). `resources` und `label` ändert
@@ -42,6 +43,73 @@ Registereintrag, eine echte Installation kann das nicht.
    Schlüsseldienstes, `CONNECT_M365_SIGN_TOKEN_FILE`, `PAPAIA_HALT_DIR`. Dann
    neu starten; der Dienst baut den Schlüsselzugang auf, sobald eine Anwendung
    existiert.
+
+## Freigegebene Ressourcen (`resources`)
+
+`resources` nennt, was der Kunde in Microsoft freigegeben hat: Postfächer und
+Dateibereiche. Das Register prüft den Text beim Anlegen und bei jeder Änderung,
+speichert und liefert ihn in **kanonischer Form** (sortiert, klein geschrieben,
+kompakt, ASCII); die Übergabe enthält genau diesen Text, Byte für Byte. Das
+Add-on lehnt alles ab, was nicht darin steht (zum Beispiel eine nicht genannte
+Site). Fehler ergeben 422 `CONNECT-INVALID`; die Meldung nennt das Feld, nie den
+Wert.
+
+```json
+{
+  "version": 1,
+  "mailboxes": ["team@example.test"],
+  "areas": [
+    {
+      "site": "example.sharepoint.com,2c712604-1370-44e7-a1f5-426573fda80a,2d2244c3-251a-49ea-93a8-39e1c3a060fe",
+      "drive": "b!-RIj2DuyvEyV1T4NlOaMHk8XkS_I8MdFlUCq1BlcjgmhRfAj3-Z8RY2VpuvV_tpd",
+      "folder": "01NKDM7HMOJTVYMDOSXFDK2QJDXCDI3WUK",
+      "effects": ["read", "write"]
+    }
+  ]
+}
+```
+
+| Feld | Inhalt |
+|---|---|
+| `version` | immer `1` |
+| `mailboxes` | SMTP-Adresse (klein geschrieben) oder Objekt-ID des Benutzers; höchstens 100 |
+| `areas` | höchstens 50 Bereiche |
+| `areas[].site` | Site-ID von Microsoft Graph: `<Host>,<GUID der Sammlung>,<GUID der Site>`; der Host ist genau `<Mandant>.sharepoint.com` (auch `.us`, `.cn`), kein Platzhalter, kein Port, kein `-my` (OneDrive) |
+| `areas[].drive` | ID der Bibliothek (`drive`), `b!…`; Groß- und Kleinschreibung zählt |
+| `areas[].folder` | optional, ID des Ordners (`driveItem`) in dieser Bibliothek, kein Pfad; fehlt er, gilt die ganze Bibliothek |
+| `areas[].effects` | `read`, `write` oder beide; `write` schließt `read` nicht ein |
+
+Quellen der Kennungen (Microsoft Graph v1.0): Site-ID aus Hostname, Sammlungs-
+und Site-GUID, Abschnitt „id property“ in
+<https://learn.microsoft.com/en-us/graph/api/resources/site> und das Beispiel
+in <https://learn.microsoft.com/en-us/graph/api/site-get>; Bibliothek
+(`b!…`) in <https://learn.microsoft.com/en-us/graph/api/drive-list>; Ordner
+(`driveItem`-ID) in <https://learn.microsoft.com/en-us/graph/api/driveitem-get>.
+Pfade und Anzeigenamen ändern sich beim Umbenennen und Verschieben; die IDs nicht.
+Die Form der IDs entnimmt das Register den Beispielen dort; Microsoft legt sie
+nicht als Grammatik fest, ein Format, das Microsoft später ändert, wird hier
+abgelehnt, nicht erraten.
+
+Abgelehnt werden: unbekannte Schlüssel, doppelte Schlüssel im JSON, doppelte
+Postfächer (nach dem Kleinschreiben) und doppelte Bereiche (gleiche Site,
+Bibliothek und gleicher Ordner), Platzhalter (`*`, `?`, `%`), falsch geformte
+Kennungen, mehr als 100 Postfächer oder 50 Bereiche, mehr als 15 KiB, eine
+unbekannte `version`, ein Text ohne `version`. Ein Bereich der ganzen Bibliothek
+und ein Bereich eines Ordners darin sind verschiedene Einträge; wo beide gelten,
+gilt die Vereinigung ihrer Wirkungen.
+
+**Der ältere Text** (`{"mailboxes": [...]}` oder eine Liste von Postfächern, ohne
+`version`) bleibt gespeichert, wie er ist, und wird beim Lesen als Version 1 ohne
+Bereiche gedeutet: Die Übergabe und die Listen zeigen dessen kanonische Form.
+Was darin kein Postfach ist, entfällt; was sich nicht lesen lässt, gibt nichts frei
+(Warnung im Log mit der Konto-ID). Der ältere Text gibt nie mehr frei, als er
+nennt. Neu geschrieben wird nur Version 1: Wer `resources` ändert, ersetzt den
+älteren Text durch Version 1; `PATCH` mit nur `label` lässt ihn unberührt.
+
+Journal und Audit bekommen keine Kennungen, nur die Anzahl: `account.added` und
+`account.changed` (bei geänderten `resources`) tragen `mailboxes` und `areas` als Zahlen.
+Eine Änderung wirkt bei der nächsten Übergabe; bereits ausgegebene Zusicherungen
+und Zugriffstoken ruft sie nicht zurück.
 
 ## Wer eine Zusicherung bekommt
 

@@ -22,12 +22,19 @@ from papaia_kit.audit.transport import ThreadedIngestTransport
 
 from papaia_connect.api import create_app
 from papaia_connect.approvals import CATALOG_PATH, FourEyes, SettingsFollower
+from papaia_connect.assertion_keys import CeremonyKeys, OpenBaoRsa
 from papaia_connect.audit import transport_from_env
 from papaia_connect.auth import TokenVerifier
 from papaia_connect.crypto import KeyProvider, MasterKeys, OpenBaoTransit
 from papaia_connect.db import DbStore, MigrationError, grant_service, migrate
 from papaia_connect.installation import NAMES_FILE, read_installed
 from papaia_connect.journal import FileSigner, OpenBaoSigner, Signer, verify_journal
+from papaia_connect.keyceremony import (
+    APPLICATION,
+    Ceremony,
+    Step,
+    certificate_of,
+)
 from papaia_connect.model import RegistryError
 from papaia_connect.registry import Registry
 from papaia_connect.removal import (
@@ -806,6 +813,218 @@ async def remove_service_command(env: Mapping[str, str], args: list[str]) -> int
     )
 
 
+# --- signing keys of the target m365 -----------------------------------------
+
+SIGN_ENV = "CONNECT_M365_SIGN_TOKEN_FILE"
+MANAGER_ENV = "CONNECT_M365_MANAGER_TOKEN_FILE"
+MANAGER_PKCS11_ENV = "CONNECT_M365_MANAGER_PKCS11_PIN_FILE"
+
+
+async def assertion_keys_from_env(
+    env: Mapping[str, str], *, manager: bool = False
+) -> tuple[CeremonyKeys, str]:
+    """The key service of the signing keys and its name (`openbao` or `pkcs11`).
+
+    The provider `file` cannot hold such a key (a file can be read) and is
+    refused; the profile `kritis` takes `pkcs11` only. The running service
+    takes its own credentials (`CONNECT_M365_SIGN_TOKEN_FILE`), never those of
+    the AES and HMAC path; the manager's credentials belong to the ceremony
+    command and a service that holds them does not start.
+    """
+    kind = env.get("CONNECT_KEY_PROVIDER", "file")
+    if kind == "file":
+        raise RegistryError(
+            "CONNECT-KEYS",
+            "the key provider file cannot hold signing keys for m365; use openbao or pkcs11",
+        )
+    if not manager and (env.get(MANAGER_ENV) or env.get(MANAGER_PKCS11_ENV)):
+        raise RegistryError(
+            "CONNECT-INVALID",
+            f"{MANAGER_ENV} and {MANAGER_PKCS11_ENV} belong to the ceremony command;"
+            " remove them from the service",
+        )
+    if kind == "openbao":
+        if profile_of(env) == "kritis":
+            raise RegistryError(
+                "CONNECT-KEYS", "critical infrastructure signs in a hardware module"
+            )
+        name = MANAGER_ENV if manager else SIGN_ENV
+        if not env.get(name):
+            raise RegistryError("CONNECT-KEYS", f"{name} is not set")
+        return (
+            OpenBaoRsa(
+                httpx.AsyncClient(base_url=env.get("CONNECT_OPENBAO_URL", "")),
+                token=_secret_file(env[name]),
+            ),
+            kind,
+        )
+    if kind == "pkcs11":
+        from papaia_connect.hsm import Pkcs11Rsa  # noqa: PLC0415 - optional extra
+
+        own = (
+            {**env, "CONNECT_PKCS11_PIN_FILE": env[MANAGER_PKCS11_ENV]}
+            if (manager and env.get(MANAGER_PKCS11_ENV))
+            else env
+        )
+        return await Pkcs11Rsa.open(_pkcs11_token(own), ceremony=manager), kind
+    raise RegistryError("CONNECT-KEYS", f"unknown key provider {kind}")
+
+
+KEY_USAGE = (
+    "usage: m365-key list [APPLICATION]\n"
+    "       m365-key certificate APPLICATION VERSION\n"
+    "       m365-key create APPLICATION\n"
+    "       m365-key activate APPLICATION VERSION\n"
+    "       m365-key retire APPLICATION VERSION\n"
+    "       m365-key csr APPLICATION VERSION\n"
+    "  create, activate, retire and csr are a dry run; to carry one out add\n"
+    "  --confirm --operator NAME --reason TEXT"
+)
+# Positional arguments of each subcommand (the last of `list` is optional).
+KEY_COMMANDS = {"list": (0, 1), "certificate": (2, 2), "create": (1, 1)} | {
+    name: (2, 2) for name in ("activate", "retire", "csr")
+}
+KEY_STEPS = ("create", "activate", "retire", "csr")
+
+
+def key_args(args: list[str]) -> tuple[str, list[str], dict[str, str]] | None:
+    """(subcommand, positional arguments, options) of `m365-key`, or None when they do not fit.
+
+    Options only for the four steps, each once; `--confirm` needs operator and
+    reason and excludes `--dry-run`. Application, version, operator and reason
+    are checked as the ceremony checks them.
+    """
+    if not args or args[0] not in KEY_COMMANDS:
+        return None
+    sub, rest = args[0], list(args[1:])
+    positional: list[str] = []
+    options: dict[str, str] = {}
+    while rest:
+        item = rest.pop(0)
+        if not item.startswith("--"):
+            positional.append(item)
+        elif sub in KEY_STEPS and item in REMOVE_FLAGS and item not in options:
+            if REMOVE_FLAGS[item]:
+                if not rest:
+                    return None
+                options[item] = rest.pop(0)
+            else:
+                options[item] = ""
+        else:
+            return None
+    low, high = KEY_COMMANDS[sub]
+    if not low <= len(positional) <= high:
+        return None
+    if "--confirm" in options and (
+        "--dry-run" in options or not {"--operator", "--reason"} <= set(options)
+    ):
+        return None
+    try:
+        if positional and not APPLICATION.fullmatch(positional[0]):
+            return None
+        if len(positional) == 2 and not (positional[1].isdecimal() and int(positional[1]) > 0):  # noqa: PLR2004
+            return None
+        if "--operator" in options:
+            valid_operator(options["--operator"])
+        if "--reason" in options:
+            valid_reason(options["--reason"])
+    except RegistryError:
+        return None
+    return sub, positional, options
+
+
+def _print_step(step: Step, *, done: bool) -> None:
+    for line in step.lines:
+        print(line.replace("would ", "") if done else line)  # noqa: T201
+    if not done:
+        print("to carry it out: add --confirm --operator NAME --reason TEXT")  # noqa: T201
+
+
+def _print_certificate(key: Any, cert: Any) -> None:
+    print(f"application {key.application}, version {key.version}, state {key.state}")  # noqa: T201
+    print(f"valid until {cert.not_after:%Y-%m-%d}")  # noqa: T201
+    print(f"thumbprint SHA-1 (hex, as the portal shows it): {cert.sha1_hex}")  # noqa: T201
+    print(f"x5t: {cert.sha1}")  # noqa: T201
+    print(f"x5t#S256: {cert.sha256}")  # noqa: T201
+    print(cert.pem, end="")  # noqa: T201
+
+
+async def m365_key(
+    store: Store, signer: Signer | None, keys: CeremonyKeys | None, provider: str, parsed: Any
+) -> int:
+    """One `m365-key` subcommand over an open store; refuses with a message, never a value."""
+    sub, positional, options = parsed
+    if sub == "list":
+        for key in await store.assertion_keys(positional[0] if positional else None):
+            print(  # noqa: T201
+                f"{key.application} v{key.version} {key.state} {key.provider} {key.label}"
+                f" until {key.not_after:%Y-%m-%d} x5t#S256 {key.thumbprint_sha256}"
+            )
+        return 0
+    if sub == "certificate":
+        print_args = await certificate_of(store, positional[0], int(positional[1]))
+        _print_certificate(*print_args)
+        return 0
+    if keys is None:
+        raise RegistryError("CONNECT-KEYS", "no key service")
+    ceremony = Ceremony(store, keys, provider, signer)
+    who = {
+        "operator": options.get("--operator", ""),
+        "reason": options.get("--reason", ""),
+        "confirm": "--confirm" in options,
+    }
+    done = who["confirm"]
+    if sub == "create":
+        step, cert = await ceremony.create_version(positional[0], **who)
+        _print_step(step, done=bool(done))
+        if cert is not None:
+            print(f"thumbprint SHA-1 (hex): {cert.sha1_hex}\nx5t#S256: {cert.sha256}")  # noqa: T201
+            print(f"valid until {cert.not_after:%Y-%m-%d}\n{cert.pem}", end="")  # noqa: T201
+        return 0
+    version = int(positional[1])
+    if sub == "csr":
+        step, pem = await ceremony.request(positional[0], version, **who)
+        _print_step(step, done=bool(done))
+        if pem is not None:
+            print(pem, end="")  # noqa: T201
+        return 0
+    action = ceremony.activate if sub == "activate" else ceremony.retire
+    _print_step(await action(positional[0], version, **who), done=bool(done))
+    return 0
+
+
+async def m365_key_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`m365-key` with the owner's login and the manager's credentials of the key service.
+
+    The step is a dry run unless confirmed. Arguments are checked first; no
+    URL, token or PIN is ever printed.
+    """
+    parsed = key_args(args)
+    if parsed is None:
+        print(KEY_USAGE)  # noqa: T201
+        return 2
+    if not env.get(OWNER_URL):
+        print(f"not done: m365-key runs with the owner's login; set {OWNER_URL}")  # noqa: T201
+        return 1
+    try:
+        store = await DbStore.connect(env[OWNER_URL], max_size=2)
+    except (OSError, asyncpg.PostgresError) as exc:
+        print(f"not done: database not reachable ({type(exc).__name__})")  # noqa: T201
+        return 1
+    try:
+        keys: CeremonyKeys | None = None
+        provider = ""
+        if parsed[0] in KEY_STEPS:
+            keys, provider = await assertion_keys_from_env(env, manager=True)
+        signer = await signer_from_env(env, store) if "--confirm" in parsed[2] else None
+        return await m365_key(store, signer, keys, provider, parsed)
+    except RegistryError as exc:
+        print(f"not done: {exc}")  # noqa: T201
+        return 1
+    finally:
+        await store.pool.close()
+
+
 def command(args: list[str], env: Mapping[str, str]) -> int | None:
     """The exit code of a command of the operator; None when the service is to start."""
     if args == ["init-pkcs11-keys"]:
@@ -829,6 +1048,8 @@ def command(args: list[str], env: Mapping[str, str]) -> int | None:
         return asyncio.run(remove_person_command(env, args[1:]))
     if args[:1] == ["remove-service"]:
         return asyncio.run(remove_service_command(env, args[1:]))
+    if args[:1] == ["m365-key"]:
+        return asyncio.run(m365_key_command(env, args[1:]))
     return None
 
 

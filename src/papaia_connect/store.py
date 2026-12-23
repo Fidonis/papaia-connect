@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 from papaia_connect.crypto import Envelope
-from papaia_connect.model import Account, JournalEntry, Target
+from papaia_connect.model import Account, JournalEntry, KeyVersion, Target
 
 if TYPE_CHECKING:
     from papaia_connect.journal import Signer
@@ -123,6 +123,18 @@ class Store(Protocol):
     async def put_hold(self, service: str, reason: str) -> None: ...
 
     async def drop_hold(self, service: str) -> None: ...
+
+    async def put_assertion_key(self, key: KeyVersion) -> None:
+        """A new key version of an application; the ceremony only."""
+        ...
+
+    async def assertion_keys(self, application: str | None = None) -> list[KeyVersion]:
+        """The versions of one application, or of all, ordered by application and version."""
+        ...
+
+    async def set_assertion_key_state(self, application: str, version: int, state: str) -> None:
+        """Move a version to `state`; the ceremony only. An unknown version raises."""
+        ...
 
     async def ping(self) -> None:
         """Raises when the storage does not answer."""

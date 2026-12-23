@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 PROTOCOLS = (
@@ -122,6 +123,26 @@ class Account:
         """The service account owning the account, or None for a person's or team's."""
         kind, _, who = self.owner.partition(":")
         return who if kind == "service" else None
+
+
+KEY_STATES = ("successor", "active", "previous", "retired")
+# The states in which a key version signs.
+SIGNABLE = frozenset({"successor", "active", "previous"})
+
+
+@dataclass(frozen=True)
+class KeyVersion:
+    """One version of the signing key of an application: public data only."""
+
+    application: str
+    version: int
+    label: str
+    provider: str
+    state: str
+    certificate: str  # PEM, public
+    thumbprint_sha256: str
+    thumbprint_sha1: str
+    not_after: datetime
 
 
 @dataclass(frozen=True)

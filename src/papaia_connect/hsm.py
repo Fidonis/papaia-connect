@@ -551,7 +551,6 @@ class Pkcs11Rsa:
                 obj.destroy()
             return len(objects)
 
-        if await self._run(go) == 0:
-            raise _error("key version not available")
+        await self._run(go)  # nothing to destroy: retired before, the step may be repeated
         self._public.pop(ref, None)
         return True

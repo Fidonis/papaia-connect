@@ -27,6 +27,7 @@ from papaia_connect.model import (
     GENESIS,
     Account,
     JournalEntry,
+    KeyVersion,
     RegistryError,
     Target,
     chained,
@@ -267,6 +268,53 @@ class DbStore:
 
     async def ping(self) -> None:
         await self.pool.fetchval("SELECT 1")
+
+    async def put_assertion_key(self, key: KeyVersion) -> None:
+        await self._db().execute(
+            "INSERT INTO assertion_keys (application, version, label, provider, state,"
+            " certificate, thumbprint_sha256, thumbprint_sha1, not_after)"
+            " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            key.application,
+            key.version,
+            key.label,
+            key.provider,
+            key.state,
+            key.certificate,
+            key.thumbprint_sha256,
+            key.thumbprint_sha1,
+            key.not_after,
+        )
+
+    async def assertion_keys(self, application: str | None = None) -> list[KeyVersion]:
+        rows = await self._db().fetch(
+            "SELECT * FROM assertion_keys WHERE $1::text IS NULL OR application = $1"
+            " ORDER BY application, version",
+            application,
+        )
+        return [
+            KeyVersion(
+                r["application"],
+                r["version"],
+                r["label"],
+                r["provider"],
+                r["state"],
+                r["certificate"],
+                r["thumbprint_sha256"],
+                r["thumbprint_sha1"],
+                r["not_after"],
+            )
+            for r in rows
+        ]
+
+    async def set_assertion_key_state(self, application: str, version: int, state: str) -> None:
+        done = await self._db().execute(
+            "UPDATE assertion_keys SET state = $3 WHERE application = $1 AND version = $2",
+            application,
+            version,
+            state,
+        )
+        if done != "UPDATE 1":
+            raise RegistryError("CONNECT-NOT-FOUND", "key version")
 
     async def can_change_schema(self) -> bool:
         """Whether this login could alter the schema: superuser, CREATE in it, or owner role."""

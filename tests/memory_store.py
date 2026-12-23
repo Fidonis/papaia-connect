@@ -19,7 +19,15 @@ from papaia_kit.audit.outbox import prepare_row
 
 from papaia_connect.crypto import Envelope
 from papaia_connect.journal import KEY_BYTES, FileSigner, Signer
-from papaia_connect.model import GENESIS, Account, JournalEntry, RegistryError, Target, chained
+from papaia_connect.model import (
+    GENESIS,
+    Account,
+    JournalEntry,
+    KeyVersion,
+    RegistryError,
+    Target,
+    chained,
+)
 from papaia_connect.store import now
 
 
@@ -38,6 +46,7 @@ class MemoryStore:
     _journal: list[JournalEntry] = field(default_factory=list)
     _persons: dict[str, frozenset[str]] = field(default_factory=dict)
     _holds: dict[str, str] = field(default_factory=dict)
+    _keys: dict[tuple[str, int], KeyVersion] = field(default_factory=dict)
     _mandates: dict[tuple[str, str], float | None] = field(default_factory=dict)
     _ended: set[tuple[str, str]] = field(default_factory=set)
     _exports: dict[str, tuple[int, str, str]] = field(default_factory=dict)
@@ -62,6 +71,7 @@ class MemoryStore:
                 list(self.audit_rows),
                 dict(self._persons),
                 dict(self._holds),
+                dict(self._keys),
             )
             token = self._inside.set(True)
             try:
@@ -77,10 +87,27 @@ class MemoryStore:
                     self.audit_rows,
                     self._persons,
                     self._holds,
+                    self._keys,
                 ) = state
                 raise
             finally:
                 self._inside.reset(token)
+
+    async def put_assertion_key(self, key: KeyVersion) -> None:
+        if (key.application, key.version) in self._keys:
+            raise RegistryError("CONNECT-INVALID", "key version exists")
+        self._keys[(key.application, key.version)] = key
+
+    async def assertion_keys(self, application: str | None = None) -> list[KeyVersion]:
+        return [
+            k for (a, _), k in sorted(self._keys.items()) if application is None or a == application
+        ]
+
+    async def set_assertion_key_state(self, application: str, version: int, state: str) -> None:
+        key = self._keys.get((application, version))
+        if key is None:
+            raise RegistryError("CONNECT-NOT-FOUND", "key version")
+        self._keys[(application, version)] = replace(key, state=state)
 
     async def put_target(self, target: Target) -> None:
         self._targets[target.id] = target

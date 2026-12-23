@@ -535,3 +535,69 @@ def test_the_exit_export_holds_the_applications_and_the_accounts_of_m365_without
     key = key_in_use(asyncio.run(w.store.assertion_keys(app)))
     text = json.dumps(exported)
     assert "BEGIN" not in text and key.thumbprint_sha256 not in text
+
+
+def test_the_table_of_refusals_codes_and_statuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every refusal of the hand-over, triggered, with the code and status a caller sees."""
+    seen: dict[str, tuple[int, str]] = {}
+
+    def note(name: str, r: Any) -> None:
+        seen[name] = (r.status_code, str(r.json().get("code")))
+
+    quota = Quota(
+        rate_application=2, rate_caller=100, ceiling_application=1000, ceiling_caller=1000
+    )
+    w, app, account = make(tmp_path, monkeypatch, quota=quota)
+    _, public = recipient_key()
+    body = {"account": account, "public_key": public, "client_nonce": "n-t"}
+    note("no token", w.call("POST", "/api/v1/use/own", "nobody", json=body))
+    note("a person", w.use_own(account, "anna")[0])
+    note("another service account", w.use_own(account, "flow")[0])
+    note("unknown account", w.use_own("0" * 32)[0])
+    note(
+        "body names the audience",
+        w.call("POST", "/api/v1/use/own", "m365", json={**body, "aud": "x"}),
+    )
+    note(
+        "recipient key unusable",
+        w.call("POST", "/api/v1/use/own", "m365", json={**body, "public_key": "AA"}),
+    )
+    assert w.use_own(account, nonce="n-1")[0].status_code == 200
+    assert w.use_own(account, nonce="n-2")[0].status_code == 200
+    note("rate", w.use_own(account, nonce="n-3")[0])
+    w.rsa.down = True
+    other = World(tmp_path / "o", monkeypatch, quota=WIDE)
+    t2 = other.target()
+    a2 = other.application(t2)
+    other.key(a2)
+    acc2 = other.account(t2, a2)
+    other.rsa.down = True
+    note("key service down", other.use_own(acc2)[0])
+    other.rsa.down = False
+    other.call("POST", "/api/v1/services/m365/hold", "dora")
+    note("service held", other.use_own(acc2)[0])
+    halted = make(tmp_path / "h", monkeypatch, halt=_halt(tmp_path / "halt", True))
+    note("platform halt", halted[0].use_own(halted[2])[0])
+    nokeys = World(tmp_path / "k", monkeypatch, quota=WIDE, signing=False)
+    t3 = nokeys.target()
+    a3 = nokeys.application(t3)
+    nokeys.key(a3)
+    note("signing not set up", nokeys.use_own(nokeys.account(t3, a3))[0])
+    assert seen == TABLE, seen
+
+
+TABLE = {
+    "no token": (401, "CONNECT-UNAUTHENTICATED"),
+    "a person": (403, "CONNECT-FORBIDDEN"),
+    "another service account": (403, "CONNECT-NOT-ALLOWED"),
+    "unknown account": (403, "CONNECT-NOT-ALLOWED"),
+    "body names the audience": (422, "CONNECT-INVALID"),
+    "recipient key unusable": (422, "CONNECT-INVALID"),
+    "rate": (429, "CONNECT-RATE"),
+    "key service down": (503, "CONNECT-KEYS"),
+    "service held": (429, "CONNECT-SERVICE-HELD"),
+    "platform halt": (503, "PK-HALT-001"),
+    "signing not set up": (503, "CONNECT-KEYS"),
+}

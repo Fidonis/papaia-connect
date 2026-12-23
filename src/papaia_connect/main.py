@@ -21,7 +21,7 @@ import uvicorn
 from papaia_kit.audit.transport import ThreadedIngestTransport
 from papaia_kit.halt import HaltGuard
 
-from papaia_connect.api import create_app, parse_hold_callers
+from papaia_connect.api import create_app, hold_accounts, parse_hold_callers
 from papaia_connect.approvals import CATALOG_PATH, FourEyes, SettingsFollower
 from papaia_connect.assertion_keys import CeremonyKeys, OpenBaoRsa
 from papaia_connect.audit import transport_from_env
@@ -1182,6 +1182,25 @@ def installed_accounts(env: Mapping[str, str], *, path: str | Path = NAMES_FILE)
         raise SystemExit(1) from None
 
 
+def checked_hold_callers(
+    env: Mapping[str, str],
+    services: Mapping[str, str],
+    gates: Mapping[str, str],
+    known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
+) -> frozenset[str]:
+    """`CONNECT_HOLD_CALLERS` as a set; exit 1 with a clear message on an entry that names a
+    service account the register does not list or a service this registry does not have."""
+    try:
+        return parse_hold_callers(
+            env.get("CONNECT_HOLD_CALLERS", ""),
+            services=set(services.values()) | set(gates.values()),
+            is_account=lambda name: known_accounts.account(name) is not None,
+        )
+    except RegistryError as exc:
+        start_log.error("not started: %s", exc)
+        raise SystemExit(1) from None
+
+
 def registered_callers(
     services: Mapping[str, str],
     gates: Mapping[str, str],
@@ -1228,6 +1247,7 @@ def main() -> None:  # noqa: PLR0915
     mandate_days, person_token_services, gates = person_rules(env)
     known_accounts = installed_accounts(env)
     registered_callers(services, gates, known_accounts)
+    hold_callers = checked_hold_callers(env, services, gates, known_accounts)
     profile = env["CONNECT_PROFILE"]
     tls = server_context(env)
     audience = env.get("CONNECT_AUDIENCE", "papaia-connect")
@@ -1246,6 +1266,7 @@ def main() -> None:  # noqa: PLR0915
             service_clients=services,
             delegate_clients=gates,
             known_accounts=known_accounts,
+            exact_audience_clients=hold_accounts(hold_callers),
         )
         keys = await keys_from_env(env, store, http)
         signer = await signer_from_env(env, store)
@@ -1270,7 +1291,7 @@ def main() -> None:  # noqa: PLR0915
                 registry,
                 verifier,
                 audience=audience,
-                hold_callers=parse_hold_callers(env.get("CONNECT_HOLD_CALLERS", "")),
+                hold_callers=hold_callers,
             ),
             host="0.0.0.0",  # noqa: S104 - inside its container network
             port=int(env.get("CONNECT_PORT", "8080")),
@@ -1288,7 +1309,12 @@ def main() -> None:  # noqa: PLR0915
         stop = asyncio.Event()
         following = asyncio.create_task(follower.run(stop))
         upkeeping = asyncio.create_task(
-            upkeep(lambda: registry.signing, store.assertion_keys, stop)
+            upkeep(
+                lambda: registry.signing,
+                store.assertion_keys,
+                stop,
+                on_tick=registry.flush_refusals,
+            )
         )
         # One delivery loop for the audit outbox; without a client certificate
         # the rows wait in the outbox and its depth shows under /metrics.
@@ -1306,6 +1332,10 @@ def main() -> None:  # noqa: PLR0915
             stop.set()
             await following
             await upkeeping
+            with suppress(
+                Exception
+            ):  # the left-out refusals of open windows, if the store is there
+                await registry.flush_refusals(force=True)
             if delivery is not None:
                 with suppress(asyncio.CancelledError):
                     await delivery

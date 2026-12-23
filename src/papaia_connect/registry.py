@@ -1143,6 +1143,29 @@ class Registry:
         self._refusals[key] = (now, 0)
         return left
 
+    async def flush_refusals(self, *, force: bool = False) -> None:
+        """Write the left-out refusals of windows that have closed (all of them when `force`,
+        at an orderly end), so their number reaches the journal without a later refusal."""
+        now = self.wall()
+        for key, (last, left) in list(self._refusals.items()):
+            if left and (force or now - last >= REFUSAL_WINDOW_S):
+                account, caller, code = key
+                self._refusals[key] = (last, 0)
+                try:
+                    async with self.store.atomic():
+                        await self._log(
+                            "m365.assertion.refused",
+                            caller,
+                            {
+                                "code": code,
+                                "account": account,
+                                "service_account": caller,
+                                "suppressed": left,
+                            },
+                        )
+                except Exception as failed:  # noqa: BLE001 - the refusals stand either way
+                    log.error("refusal count not journalled: %s", type(failed).__name__)
+
     async def _refused(self, call: _Call, code: str) -> None:
         """The journal entry of a refusal: a code and registry ids, no free text."""
         facts: dict[str, Any] = {

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 from typing import Any
 
@@ -13,11 +12,13 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from m365_world import OTHER, SVC, World, callers, register_m365_account
 from test_m365_handover import make
 
-from papaia_connect.api import allowed_to_hold, parse_hold_callers
+from papaia_connect.api import allowed_to_hold, hold_accounts, parse_hold_callers
 from papaia_connect.auth import TokenVerifier
 from papaia_connect.m365 import Quota
+from papaia_connect.main import checked_hold_callers
 from papaia_connect.model import RegistryError
 from papaia_connect.sealing import recipient_key
+from papaia_connect.service_accounts import is_service_account
 
 SERVICE = "m365"
 
@@ -221,7 +222,9 @@ class OneKey:
         return self.key_.public_key() if kid == "k" else None
 
 
-def _verifier(monkeypatch: pytest.MonkeyPatch) -> tuple[TokenVerifier, Any]:
+def _verifier(
+    monkeypatch: pytest.MonkeyPatch, exact: set[str] | None = None
+) -> tuple[TokenVerifier, Any]:
     register_m365_account(monkeypatch)
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     verifier = TokenVerifier(
@@ -230,6 +233,7 @@ def _verifier(monkeypatch: pytest.MonkeyPatch) -> tuple[TokenVerifier, Any]:
         keys=OneKey(private),
         person_clients=set(),
         service_clients={SVC: "m365", "svc-flow-events": "flow"},
+        exact_audience_clients=exact or (),
     )
     return verifier, private
 
@@ -261,35 +265,98 @@ def test_a_token_for_m365_with_more_than_one_audience_is_not_taken(
 # --- the hold route: a list of permitted callers ------------------------------------------------
 
 
-def test_the_hold_callers_default_to_the_administrator_and_a_service_account_can_be_added(
+def test_the_hold_callers_default_to_the_administrator_and_a_service_account_holds_its_service_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     register_m365_account(monkeypatch)
     admin, plain, service = callers()["t-dora"], callers()["t-anna"], callers()["t-m365"]
     default = parse_hold_callers("")
-    assert allowed_to_hold(admin, default) == "dora"
+    assert allowed_to_hold(admin, default, "flow") == "dora"
     for refused in (plain, service):
         with pytest.raises(RegistryError, match="CONNECT-FORBIDDEN"):
-            allowed_to_hold(refused, default)
-    listed = parse_hold_callers(f"admin, service:{SVC}")
-    assert allowed_to_hold(service, listed) == SVC and allowed_to_hold(admin, listed) == "dora"
-    only_service = parse_hold_callers(f"service:{SVC}")
+            allowed_to_hold(refused, default, SERVICE)
+    listed = parse_hold_callers(f"admin, service:{SVC}={SERVICE}")
+    assert allowed_to_hold(service, listed, SERVICE) == SVC
+    assert allowed_to_hold(admin, listed, "flow") == "dora"
+    for other in ("flow", "assist"):  # never more than the service it is bound to
+        with pytest.raises(RegistryError, match="CONNECT-FORBIDDEN"):
+            allowed_to_hold(service, listed, other)
+    only_service = parse_hold_callers(f"service:{SVC}={SERVICE}")
     with pytest.raises(RegistryError, match="CONNECT-FORBIDDEN"):
-        allowed_to_hold(admin, only_service)
-    for bad in ("root", "service:", "person:dora"):
+        allowed_to_hold(admin, only_service, SERVICE)
+    assert hold_accounts(listed) == {SVC} and hold_accounts(default) == frozenset()
+    for bad in ("root", "service:", f"service:{SVC}", "service:=m365", "person:dora=m365"):
         with pytest.raises(RegistryError, match="CONNECT-INVALID"):
             parse_hold_callers(bad)
 
 
-def test_a_permitted_service_account_holds_through_the_same_route_and_cannot_release(
+def test_an_entry_with_an_unknown_account_or_service_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register_m365_account(monkeypatch)
+    known = {"m365", "flow"}
+    ok = parse_hold_callers(f"service:{SVC}=m365", services=known, is_account=is_service_account)
+    assert ok == {f"service:{SVC}=m365"}
+    for text, message in (
+        ("service:svc-nobody-here=m365", "no registered service account"),
+        (f"service:{SVC}=nothing", "no service of this registry"),
+    ):
+        with pytest.raises(RegistryError, match=message):
+            parse_hold_callers(text, services=known, is_account=is_service_account)
+    env = {"CONNECT_HOLD_CALLERS": "service:svc-nobody-here=m365"}
+    with pytest.raises(SystemExit) as stop:
+        checked_hold_callers(env, {SVC: "m365"}, {})
+    assert stop.value.code == 1
+
+
+def test_a_permitted_service_account_holds_its_service_through_the_route_and_cannot_release(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    w = World(tmp_path, monkeypatch, hold_callers=frozenset({"admin", f"service:{SVC}"}))
+    w = World(tmp_path, monkeypatch, hold_callers=frozenset({"admin", f"service:{SVC}=m365"}))
     assert w.call("POST", "/api/v1/services/m365/hold", "flow").status_code == 403
+    assert (
+        w.call("POST", "/api/v1/services/flow/hold", "m365").status_code == 403
+    )  # not its service
+    assert w.call("POST", "/api/v1/services/assist/hold", "m365").status_code == 403
+    assert asyncio.run(w.store.holds()) == set()
     assert w.call("POST", "/api/v1/services/m365/hold", "m365").status_code == 204
     assert asyncio.run(w.store.holds()) == {SERVICE}
     [entry] = w.journal("service.held")
     assert entry.actor == SVC and entry.facts == {"service": SERVICE, "reason": "operator"}
     assert w.call("POST", "/api/v1/services/m365/release", "m365").status_code == 403
     assert w.call("POST", "/api/v1/services/m365/release", "dora").status_code == 204
-    assert json.dumps(entry.facts)  # no token or text in it
+
+
+def test_a_service_that_may_hold_needs_a_single_audience_in_its_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verifier, private = _verifier(monkeypatch, exact={"svc-flow-events"})
+    two = _token(private, "svc-flow-events", ["papaia-connect", "other"])
+    assert asyncio.run(verifier(two)) is None
+    assert asyncio.run(verifier(_token(private, "svc-flow-events", "papaia-connect"))) is not None
+
+
+# --- the left-out refusals reach the journal without a later refusal ------------------------
+
+
+def test_the_number_of_left_out_refusals_is_written_when_the_window_closes_and_at_the_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, _, account = make(tmp_path, monkeypatch)
+    now = [1_000_000.0]
+    w.registry.wall = lambda: now[0]
+    for _ in range(5):
+        w.use_own(account, "flow")
+    asyncio.run(w.registry.flush_refusals())  # window still open: nothing
+    assert len(w.journal("m365.assertion.refused")) == 1
+    now[0] += 61
+    asyncio.run(w.registry.flush_refusals())  # window closed: the four left out
+    entries = w.journal("m365.assertion.refused")
+    assert len(entries) == 2 and entries[1].facts["suppressed"] == 4
+    asyncio.run(w.registry.flush_refusals())  # written once only
+    assert len(w.journal("m365.assertion.refused")) == 2
+    for _ in range(3):  # a new window, then an orderly end
+        w.use_own(account, "flow")
+    asyncio.run(w.registry.flush_refusals(force=True))
+    last = w.journal("m365.assertion.refused")[-1]
+    assert last.facts["suppressed"] == 2 and last.actor == OTHER

@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Protocol
 
 import httpx
@@ -82,6 +82,7 @@ class TokenVerifier:
         service_clients: Mapping[str, str],
         delegate_clients: Mapping[str, str] | None = None,
         known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
+        exact_audience_clients: Collection[str] = (),
     ) -> None:
         known_accounts.check_service_clients(service_clients)
         check_gates(delegate_clients or {})
@@ -92,6 +93,8 @@ class TokenVerifier:
         # Gates of services that exchange a person's grant for a token meant
         # only for this registry: the person is `sub`, the service the gate's.
         self.delegate_clients = dict(delegate_clients or {})
+        # Service accounts that may hold a service by hand: a single audience, like `m365`.
+        self.exact_audience_clients = frozenset(exact_audience_clients)
 
     @classmethod
     def from_issuer(cls, issuer: str, http: httpx.AsyncClient, **kw: Any) -> TokenVerifier:
@@ -124,7 +127,10 @@ class TokenVerifier:
                 self.delegate_clients[client], str(claims["sub"]), client=client
             )
         if client in self.service_clients:
-            if self.service_clients[client] in EXACT_AUDIENCE_SERVICES:
+            if (
+                self.service_clients[client] in EXACT_AUDIENCE_SERVICES
+                or client in self.exact_audience_clients
+            ):
                 aud = claims["aud"]
                 if (aud if isinstance(aud, list) else [aud]) != [self.audience]:
                     return None  # a token also meant for another recipient is not taken here

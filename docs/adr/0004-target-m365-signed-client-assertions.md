@@ -461,6 +461,10 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     set while it signed) is always written, because it names a `jti`. The
     windows are kept in the memory of each process, so with several replicas
     each writes at most one entry in a window, and a restart starts them anew.
+    The number left out is also written when its window closes without a later
+    refusal (checked every 30 seconds) and at an orderly end of the service. Only
+    a crash or a kill loses the count of the open windows; the metric keeps it
+    until then.
 
 17. **The platform halt.** While the platform halt of the core is on, the
     registry hands out no assertion: the call is refused with `PK-HALT-001`
@@ -496,13 +500,18 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 
 20. **Hold route and caller.** The route is as in decision 9. The method does
     not fix who calls it: the route decides from a list of permitted callers,
-    `CONNECT_HOLD_CALLERS` (comma separated, entries `admin` for a person with
-    the role `connect-admin` and `service:<service account>` for a service
-    account). The default is `admin`, as before. A service account can be
-    allowed later by configuration, without a change of route or logic; the
-    journal names it as the actor. A release stays a person's act with the role
-    `connect-admin`. Which identity `papaia-ctl m365 lock` uses is still open
-    question 3.
+    `CONNECT_HOLD_CALLERS` (comma separated). `admin` is a person with the role
+    `connect-admin` (the default). `service:<service account>=<service>` lets a
+    service account hold **that one service and no other**: a service account
+    without an entry holds nothing, and one with an entry cannot hold another
+    service, because a hold needs no proof and only a person releases it, so an
+    unbound entry would be a means to deny service to every other service. The
+    token of a service account named in the list must carry the registry as its
+    only audience. An entry with an unknown service account (not in the naming
+    register) or an unknown service stops the start with a message. The journal
+    names the service account as the actor. A release stays a person's act with
+    the role `connect-admin`. Which identity `papaia-ctl m365 lock` uses is still
+    open question 3.
 
 21. **What the handover returns.** `POST /api/v1/use/own` with the token of the
     service account: body `account`, `public_key`, `client_nonce` and nothing

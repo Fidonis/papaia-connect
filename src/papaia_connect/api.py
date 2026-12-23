@@ -32,7 +32,7 @@ import inspect
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -91,33 +91,71 @@ STATUS = {
     "CONNECT-TARGET-NOT-APPROVED": 403,
 }
 # Who may hold a service by hand: `admin` is a person with the role connect-admin;
-# `service:<account>` is the service account of a tool or service. Only a person releases.
+# `service:<account>=<service>` is a service account that may hold that one service and no
+# other. Only a person releases.
 HOLD_CALLERS = frozenset({"admin"})
 HOLD_ADMIN = "admin"
 HOLD_SERVICE_PREFIX = "service:"
 
 
-def parse_hold_callers(text: str) -> frozenset[str]:
-    """`CONNECT_HOLD_CALLERS`: a comma-separated list of `admin` and `service:<account>`."""
+def parse_hold_callers(
+    text: str,
+    *,
+    services: Collection[str] | None = None,
+    is_account: Callable[[str], bool] | None = None,
+) -> frozenset[str]:
+    """`CONNECT_HOLD_CALLERS`: a comma-separated list of `admin` and `service:<account>=<service>`.
+
+    With `services` and `is_account` an entry that names an unknown service or a service
+    account the naming register does not list is refused (the start stops).
+    """
     if not text.strip():
         return HOLD_CALLERS
     found = frozenset(part.strip() for part in text.split(",") if part.strip())
     for entry in found:
-        account = entry.removeprefix(HOLD_SERVICE_PREFIX)
-        if entry != HOLD_ADMIN and not (entry.startswith(HOLD_SERVICE_PREFIX) and account):
-            raise RegistryError("CONNECT-INVALID", "CONNECT_HOLD_CALLERS")
+        if entry == HOLD_ADMIN:
+            continue
+        account, _, service = entry.removeprefix(HOLD_SERVICE_PREFIX).partition("=")
+        if not (entry.startswith(HOLD_SERVICE_PREFIX) and account and service):
+            raise RegistryError(
+                "CONNECT-INVALID",
+                f"CONNECT_HOLD_CALLERS entry {entry!r}: use admin or service:<account>=<service>",
+            )
+        if is_account is not None and not is_account(account):
+            raise RegistryError(
+                "CONNECT-INVALID",
+                f"CONNECT_HOLD_CALLERS: {account!r} is no registered service account",
+            )
+        if services is not None and service not in services:
+            raise RegistryError(
+                "CONNECT-INVALID",
+                f"CONNECT_HOLD_CALLERS: {service!r} is no service of this registry",
+            )
     return found
 
 
-def allowed_to_hold(caller: Caller, permitted: frozenset[str]) -> str:
-    """The name for the journal when the caller may hold a service, else CONNECT-FORBIDDEN."""
+def hold_accounts(permitted: Collection[str]) -> frozenset[str]:
+    """The service accounts that may hold a service: their token needs a single audience."""
+    return frozenset(
+        e.removeprefix(HOLD_SERVICE_PREFIX).partition("=")[0]
+        for e in permitted
+        if e.startswith(HOLD_SERVICE_PREFIX)
+    )
+
+
+def allowed_to_hold(caller: Caller, permitted: frozenset[str], service: str) -> str:
+    """The name for the journal when the caller may hold this service, else CONNECT-FORBIDDEN.
+
+    A person needs the role connect-admin and `admin` in the list. A service account needs the
+    entry `service:<its account>=<this service>`: it holds the one service it is bound to.
+    """
     if caller.kind == "person":
         if HOLD_ADMIN in permitted and caller.as_person().admin:
             return caller.name
     elif (
         caller.kind == "service"
         and caller.account
-        and HOLD_SERVICE_PREFIX + caller.account in permitted
+        and f"{HOLD_SERVICE_PREFIX}{caller.account}={service}" in permitted
     ):
         return caller.account
     raise RegistryError("CONNECT-FORBIDDEN")
@@ -607,7 +645,8 @@ def create_app(  # noqa: C901, PLR0915
     @route("POST", "/api/v1/services/{service}/hold", 204, op="hold_service", effect="write")
     async def hold(request: Request, caller: Caller) -> Response:
         await registry.hold_service(
-            allowed_to_hold(caller, hold_callers), request.path_params["service"]
+            allowed_to_hold(caller, hold_callers, request.path_params["service"]),
+            request.path_params["service"],
         )
         return Response(status_code=204)
 

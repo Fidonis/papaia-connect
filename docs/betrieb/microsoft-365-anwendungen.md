@@ -91,7 +91,10 @@ wie viele dazwischen nicht eingetragen wurden; dazwischen zählt nur die Metrik
 `connect_m365_refusals_total{code}`. Eine Ablehnung nach einer Signatur (Sperre
 während des Signierens) steht immer im Journal, mit `jti`. Ein Aufruf zu einem
 unbekannten Konto wird nicht festgehalten. Die Fenster liegen im Speicher je
-Instanz.
+Instanz. Die Zahl der ausgelassenen Ablehnungen wird auch geschrieben, wenn ihr
+Fenster ohne weitere Ablehnung endet (Prüfung alle 30 Sekunden) und beim
+geordneten Beenden; nur ein Absturz verliert die Zahl offener Fenster (die Metrik
+behält sie bis dahin).
 
 ## Kontingent
 
@@ -134,9 +137,15 @@ Neustarts.
 
 `POST /api/v1/services/m365/hold` sperrt den Dienst mit dem Grund `operator`. Wer
 das darf, steht in `CONNECT_HOLD_CALLERS` (Komma-Liste; `admin` ist eine Person
-mit der Rolle `connect-admin`, `service:<Dienstkonto>` ein Dienstkonto; Vorgabe
-`admin`). So lässt sich später ein Dienstkonto zulassen, ohne Route oder Logik zu
-ändern; das Journal nennt dann das Dienstkonto. **Aufheben darf immer nur eine
+mit der Rolle `connect-admin`, Vorgabe; `service:<Dienstkonto>=<Dienst>` erlaubt
+einem Dienstkonto, **genau diesen einen Dienst** zu sperren, keinen anderen).
+Ein Dienstkonto ohne Eintrag sperrt nichts. Das Token eines Dienstkontos aus der
+Liste muss das Register als einzige Zielgruppe nennen. Ein Eintrag mit einem
+Dienstkonto, das das Namensregister nicht kennt, oder mit einem unbekannten Dienst
+verhindert den Start mit einer Meldung. So lässt sich später ein Dienstkonto
+zulassen, ohne Route oder Logik zu ändern; das Journal nennt dann das
+Dienstkonto. Warum die Bindung: Sperren braucht keinen Nachweis, aufheben darf nur
+eine Person; ein ungebundener Eintrag wäre ein Mittel, jeden Dienst lahmzulegen. **Aufheben darf immer nur eine
 Person** mit `connect-admin`. Die Sperre hält über Neustarts und gilt auf jeder
 Instanz. Sie ruft eine schon ausgegebene Zusicherung nicht zurück und ist kein
 Widerruf bei Microsoft: Dazu muss der Kunde das Zertifikat entfernen. Wer den

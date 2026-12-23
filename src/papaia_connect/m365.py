@@ -247,6 +247,7 @@ async def upkeep(
     *,
     tick_s: float = 30.0,
     clock: Callable[[], float] = time.monotonic,
+    on_tick: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     """Keep the signing running: check the keys, warn of ending certificates, renew the token.
 
@@ -256,6 +257,11 @@ async def upkeep(
     next_check = next_renew = 0.0
     while not stop.is_set():
         signing, now = signing_of(), clock()
+        if on_tick is not None:
+            try:
+                await on_tick()
+            except Exception as exc:  # noqa: BLE001 - the upkeep never ends the service
+                log.error("upkeep tick failed: %s", type(exc).__name__)
         if signing is not None:
             try:
                 if now >= next_check:

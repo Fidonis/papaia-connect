@@ -8,7 +8,7 @@ import logging
 import os
 import signal
 import sys
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +19,7 @@ import asyncpg
 import httpx
 import uvicorn
 from papaia_kit.audit.transport import ThreadedIngestTransport
+from papaia_kit.halt import HaltGuard
 
 from papaia_connect.api import create_app
 from papaia_connect.approvals import CATALOG_PATH, FourEyes, SettingsFollower
@@ -35,6 +36,7 @@ from papaia_connect.keyceremony import (
     Step,
     certificate_of,
 )
+from papaia_connect.m365 import Signing, quota_from_env, upkeep
 from papaia_connect.model import RegistryError
 from papaia_connect.registry import Registry
 from papaia_connect.removal import (
@@ -872,6 +874,48 @@ async def assertion_keys_from_env(
     raise RegistryError("CONNECT-KEYS", f"unknown key provider {kind}")
 
 
+def signing_factory(env: Mapping[str, str]) -> Callable[[], Awaitable[Signing]]:
+    """How the running service gets the signing of the target m365.
+
+    Called at the start when an application exists, and on the first use otherwise
+    (nothing of it runs in an installation without the target). It builds the service
+    part of the key provider, which refuses a service that holds the manager's
+    credentials, and takes the quota and the platform halt from the environment.
+    """
+
+    async def build() -> Signing:
+        keys, provider = await assertion_keys_from_env(env, manager=False)
+        quota = quota_from_env(env, profile_of(env))
+        try:
+            halt = HaltGuard.from_env(env)
+        except ValueError:
+            raise RegistryError("CONNECT-INVALID", "PAPAIA_HALT_DIR") from None
+        return Signing(keys, provider, quota, halt=halt)
+
+    return build
+
+
+async def start_signing(
+    registry: Registry, store: Store, build: Callable[[], Awaitable[Signing]]
+) -> None:
+    """Set the signing up at the start when a Microsoft application exists; else leave it.
+
+    The manager's credentials and the provider `file` are refused here (the service
+    does not start). A key that fails its check does not stop the start: it is refused
+    at every use, counted, and checked again.
+    """
+    if not await store.applications():
+        return
+    try:
+        registry.signing = await build()
+    except RegistryError as exc:
+        start_log.error("not started: %s", exc)
+        raise SystemExit(1) from None
+    failed = await registry.signing.verify_all(await store.assertion_keys())
+    if failed:
+        start_log.error("%d signing key(s) failed their check at the start", failed)
+
+
 KEY_USAGE = (
     "usage: m365-key list [APPLICATION]\n"
     "       m365-key certificate APPLICATION VERSION\n"
@@ -1135,7 +1179,7 @@ def registered_callers(
         raise SystemExit(1) from None
 
 
-def main() -> None:
+def main() -> None:  # noqa: PLR0915
     env = {**os.environ}
     env["CONNECT_PROFILE"] = profile_of(env)
     strict = openssl_conf_for(env)
@@ -1166,6 +1210,7 @@ def main() -> None:
     tls = server_context(env)
     audience = env.get("CONNECT_AUDIENCE", "papaia-connect")
     audit_transport = transport_from_env(env)
+    build_signing = signing_factory(env)
 
     async def serve() -> None:
         # The login is checked first: a refused start touches nothing else.
@@ -1195,7 +1240,9 @@ def main() -> None:
             # A service client is the service account it is named after.
             service_accounts=services,
             known_accounts=known_accounts,
+            signing_factory=build_signing,
         )
+        await start_signing(registry, store, build_signing)
         config = uvicorn.Config(
             create_app(registry, verifier, audience=audience),
             host="0.0.0.0",  # noqa: S104 - inside its container network
@@ -1213,6 +1260,9 @@ def main() -> None:
         await follower.tick()
         stop = asyncio.Event()
         following = asyncio.create_task(follower.run(stop))
+        upkeeping = asyncio.create_task(
+            upkeep(lambda: registry.signing, store.assertion_keys, stop)
+        )
         # One delivery loop for the audit outbox; without a client certificate
         # the rows wait in the outbox and its depth shows under /metrics.
         delivery = None
@@ -1228,6 +1278,7 @@ def main() -> None:
         finally:
             stop.set()
             await following
+            await upkeeping
             if delivery is not None:
                 with suppress(asyncio.CancelledError):
                     await delivery

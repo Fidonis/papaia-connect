@@ -143,7 +143,36 @@ class OpenBaoRsa:
         self.http, self._token, self.mount = http, token, mount
         self.failures = 0
         self.calls = 0  # requests started, visible to a caller that counts signatures
+        self.renew_failures = 0
+        self.token_ttl = 0.0  # seconds left after the last renewal, 0 until one succeeded
         self._public: dict[KeyRef, rsa.RSAPublicKey] = {}
+
+    async def renew_self(self) -> float:
+        """Renew the token of this service (`auth/token/renew-self`); the seconds it lives now.
+
+        The token is created periodic (`-period`) with the service policy, which allows
+        exactly this path. A refusal or an outage raises `CONNECT-KEYS` and is counted;
+        the text holds no token.
+        """
+        try:
+            r = await self.http.post(
+                "/v1/auth/token/renew-self",
+                json={},
+                headers={"X-Vault-Token": self._token},
+                timeout=TIMEOUT_S,
+            )
+            auth = r.json().get("auth") if r.status_code == 200 else None  # noqa: PLR2004
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
+            self.renew_failures += 1
+            log.warning("token renewal failed: %s", type(exc).__name__)
+            raise key_error("the token of the key service could not be renewed") from None
+        ttl = auth.get("lease_duration") if isinstance(auth, dict) else None
+        if not isinstance(ttl, int | float) or isinstance(ttl, bool) or ttl < 0:
+            self.renew_failures += 1
+            log.warning("token renewal refused status=%d", r.status_code)
+            raise key_error("the token of the key service could not be renewed")
+        self.token_ttl = float(ttl)
+        return self.token_ttl
 
     async def _call(
         self,

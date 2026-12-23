@@ -30,3 +30,10 @@ path "transit/sign/m365-example" {
 path "transit/keys/m365-example" {
   capabilities = ["read"]
 }
+
+# The token is periodic and the registry renews it itself, before it lapses. The
+# tokens are made without the default policy, so this one path is allowed here;
+# `lookup-self` and the rest of the default policy are not needed.
+path "auth/token/renew-self" {
+  capabilities = ["update"]
+}

@@ -245,6 +245,7 @@ class Registry:
         service_accounts: Mapping[str, str] | None = None,
         known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
         signing: Signing | None = None,
+        signing_factory: Callable[[], Awaitable[Signing]] | None = None,
     ) -> None:
         if profile not in PROFILES:
             raise RegistryError("CONNECT-INVALID", f"profile {profile}")
@@ -252,6 +253,7 @@ class Registry:
         # The target m365: the key service of the signing keys, the quota and the halt.
         # None while the installation has not set it up; every hand-over then fails closed.
         self.signing = signing
+        self._signing_factory = signing_factory
         # The journal marks need the installation's key; there is no fallback
         # key, so a registry without one cannot mark its journal at random.
         self.signer: Signer = signer
@@ -1073,6 +1075,16 @@ class Registry:
 
     # --- the target m365: a signed assertion instead of credentials ---------
 
+    async def _signing(self) -> Signing | None:
+        """The signing of the target m365; built on the first use when the installation
+        had no application at start (an administrator may make the first one at run time)."""
+        if self.signing is None and self._signing_factory is not None:
+            try:
+                self.signing = await self._signing_factory()
+            except RegistryError as exc:
+                log.error("signing keys of m365 not set up: %s", exc)
+        return self.signing
+
     async def _own_m365(self, call: _Call) -> Handed:
         """Every refusal of this path is journalled, in a transaction of its own, then raised."""
         try:
@@ -1114,7 +1126,7 @@ class Registry:
             raise RegistryError("CONNECT-INVALID", "client nonce")
         if call.target.state != "approved":
             raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
-        signing = self.signing
+        signing = await self._signing()
         if signing is None:
             raise RegistryError("CONNECT-KEYS", "the signing keys of m365 are not set up")
         if signing.halted():

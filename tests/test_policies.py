@@ -10,6 +10,7 @@ import pytest
 
 DIR = Path(__file__).resolve().parent.parent / "deploy" / "openbao"
 EXAMPLE = "m365-example"
+RENEW = "auth/token/renew-self"
 PATH = re.compile(r'path\s+"([^"]+)"\s*\{(.*?)\n\}', re.S)
 # What may never be allowed to either token.
 FORBIDDEN = ("export", "backup", "restore", "import", "csr", "hmac", "encrypt", "decrypt", "sudo")
@@ -57,17 +58,22 @@ def test_no_policy_has_a_glob_a_forbidden_path_or_sudo(name: str) -> None:
     policy = parse(name)
     assert policy
     for path, entry in policy.items():
+        if path == RENEW:
+            continue  # the one path outside the key: the token renews itself
         assert path.endswith(EXAMPLE) or path.startswith(f"transit/keys/{EXAMPLE}/")
         assert not re.search(r"[*+]", path), path  # no glob over key names
         assert not any(f"/{word}" in path for word in FORBIDDEN), path
         assert not {"sudo", "delete"} & entry.capabilities
     text = (DIR / name).read_text()
-    assert "sys/" not in text and "auth/" not in text
+    assert "sys/" not in text
+    assert text.count("auth/") == (1 if name == "connect-m365-sign.hcl" else 0)
 
 
 def test_the_service_policy_signs_and_reads_one_key_with_limited_parameters() -> None:
     policy = parse("connect-m365-sign.hcl")
-    assert set(policy) == {f"transit/sign/{EXAMPLE}", f"transit/keys/{EXAMPLE}"}
+    assert set(policy) == {f"transit/sign/{EXAMPLE}", f"transit/keys/{EXAMPLE}", RENEW}
+    # the token renews itself and can do nothing else with `auth/`
+    assert policy[RENEW].capabilities == {"update"} and not policy[RENEW].allowed
     sign, read = policy[f"transit/sign/{EXAMPLE}"], policy[f"transit/keys/{EXAMPLE}"]
     assert sign.capabilities == {"update"} and read.capabilities == {"read"}
     assert sign.allowed == {
@@ -120,6 +126,7 @@ def test_the_manager_signs_pkcs1v15_only_and_must_say_so() -> None:
 def test_the_two_policies_differ_in_what_only_the_manager_may_do() -> None:
     manage, sign = parse("connect-m365-manage.hcl"), parse("connect-m365-sign.hcl")
     only_manager = set(manage) - set(sign)
+    assert set(sign) - set(manage) == {RENEW}  # only the service renews a token of its own
     assert only_manager == {
         f"transit/keys/{EXAMPLE}/config",
         f"transit/keys/{EXAMPLE}/rotate",

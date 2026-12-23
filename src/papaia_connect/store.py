@@ -4,14 +4,29 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 from papaia_connect.crypto import Envelope
-from papaia_connect.model import Account, JournalEntry, KeyVersion, Target
+from papaia_connect.model import Account, Application, JournalEntry, KeyVersion, Target
 
 if TYPE_CHECKING:
     from papaia_connect.journal import Signer
+
+
+@dataclass(frozen=True)
+class Attempts:
+    """Signing attempts counted for one application and one caller, this one included.
+
+    `held`: the service was held when the attempt came; nothing was counted.
+    """
+
+    application_rate: int = 0
+    caller_rate: int = 0
+    application_ceiling: int = 0
+    caller_ceiling: int = 0
+    held: bool = False
 
 
 class Store(Protocol):
@@ -142,6 +157,42 @@ class Store(Protocol):
 
     async def set_assertion_key_state(self, application: str, version: int, state: str) -> None:
         """Move a version to `state`; the ceremony only. An unknown version raises."""
+        ...
+
+    async def put_application(self, application: Application) -> None:
+        """A new Microsoft application; tenant and client id are unique together."""
+        ...
+
+    async def application(self, application_id: str) -> Application | None: ...
+
+    async def applications(self) -> list[Application]: ...
+
+    async def set_application_format(self, application_id: str, assertion_format: str) -> None: ...
+
+    async def record_attempt(
+        self,
+        service: str,
+        application: str,
+        caller: str,
+        *,
+        rate_s: int,
+        ceiling_s: int,
+    ) -> Attempts:
+        """Count one attempt to sign, in a transaction of its own, before the key service is asked.
+
+        Serialised across writers, so replicas cannot both pass at the limit. The
+        attempt counts whether the call later fails or not. If the service is held at
+        that moment nothing is counted and `held` is true. Rows older than twice the
+        ceiling window are removed.
+        """
+        ...
+
+    async def drop_attempts(self, callers: Iterable[str]) -> None:
+        """Forget the counted attempts of these callers (a release starts a new window)."""
+        ...
+
+    async def signatures_of(self, account_ids: Iterable[str], limit: int) -> list[JournalEntry]:
+        """The latest `account.used` entries with a `jti` of these accounts, newest first."""
         ...
 
     async def ping(self) -> None:

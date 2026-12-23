@@ -26,19 +26,21 @@ from papaia_connect.journal import Signer
 from papaia_connect.model import (
     GENESIS,
     Account,
+    Application,
     JournalEntry,
     KeyVersion,
     RegistryError,
     Target,
     chained,
 )
-from papaia_connect.store import now
+from papaia_connect.store import Attempts, now
 
 MIGRATIONS = "papaia_connect.migrations"
 # Keys of the advisory locks (arbitrary, fixed constants of this service).
 MIGRATE_LOCK = 0x7061_7061_6961_0001
 JOURNAL_LOCK = 0x7061_7061_6961_0002
 EXPORT_LOCK = 0x7061_7061_6961_0003
+QUOTA_LOCK = 0x7061_7061_6961_0004
 # First key of the advisory locks of the ceremony of one application (second: its hash).
 CEREMONY_LOCK = 0x7061_7061
 SESSION = {
@@ -162,6 +164,8 @@ def _account(r: Any) -> Account:
         tuple(r["services"]),
         r["created_by"],
         r["path"],
+        r["application"] or "",
+        r["resources"],
     )
 
 
@@ -293,8 +297,8 @@ class DbStore:
     async def put_assertion_key(self, key: KeyVersion) -> None:
         await self._db().execute(
             "INSERT INTO assertion_keys (application, version, label, provider, state,"
-            " certificate, thumbprint_sha256, thumbprint_sha1, not_after)"
-            " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            " certificate, thumbprint_sha256, thumbprint_sha1, not_after, generation, key_version)"
+            " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
             key.application,
             key.version,
             key.label,
@@ -304,6 +308,8 @@ class DbStore:
             key.thumbprint_sha256,
             key.thumbprint_sha1,
             key.not_after,
+            key.generation,
+            key.inner_version,
         )
 
     async def assertion_keys(self, application: str | None = None) -> list[KeyVersion]:
@@ -323,6 +329,8 @@ class DbStore:
                 r["thumbprint_sha256"],
                 r["thumbprint_sha1"],
                 r["not_after"],
+                r["generation"],
+                r["key_version"],
             )
             for r in rows
         ]
@@ -336,6 +344,100 @@ class DbStore:
         )
         if done != "UPDATE 1":
             raise RegistryError("CONNECT-NOT-FOUND", "key version")
+
+    async def put_application(self, application: Application) -> None:
+        try:
+            await self._db().execute(
+                "INSERT INTO m365_applications (id, tenant_id, client_id, target_id, cloud,"
+                " assertion_format, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                application.id,
+                application.tenant_id,
+                application.client_id,
+                application.target_id,
+                application.cloud,
+                application.assertion_format,
+                application.created_by,
+            )
+        except asyncpg.UniqueViolationError:
+            raise RegistryError("CONNECT-STATE", "application exists") from None
+
+    @staticmethod
+    def _application(r: Any) -> Application:
+        return Application(
+            r["id"],
+            r["tenant_id"],
+            r["client_id"],
+            r["target_id"],
+            r["assertion_format"],
+            r["created_by"],
+            r["cloud"],
+        )
+
+    async def application(self, application_id: str) -> Application | None:
+        r = await self._db().fetchrow(
+            "SELECT * FROM m365_applications WHERE id = $1", application_id
+        )
+        return None if r is None else self._application(r)
+
+    async def applications(self) -> list[Application]:
+        rows = await self._db().fetch("SELECT * FROM m365_applications ORDER BY created_at, id")
+        return [self._application(r) for r in rows]
+
+    async def set_application_format(self, application_id: str, assertion_format: str) -> None:
+        done = await self._db().execute(
+            "UPDATE m365_applications SET assertion_format = $2 WHERE id = $1",
+            application_id,
+            assertion_format,
+        )
+        if done != "UPDATE 1":
+            raise RegistryError("CONNECT-NOT-FOUND", "application")
+
+    async def record_attempt(
+        self, service: str, application: str, caller: str, *, rate_s: int, ceiling_s: int
+    ) -> Attempts:
+        async with self.atomic():
+            db = self._db()
+            await db.execute("SELECT pg_advisory_xact_lock($1)", QUOTA_LOCK)
+            if await db.fetchval("SELECT 1 FROM service_holds WHERE service = $1", service):
+                return Attempts(held=True)
+            await db.execute(
+                "DELETE FROM m365_signatures WHERE at < now() - make_interval(secs => $1)",
+                float(2 * ceiling_s),
+            )
+            await db.execute(
+                "INSERT INTO m365_signatures (application, service_account) VALUES ($1, $2)",
+                application,
+                caller,
+            )
+            r = await db.fetchrow(
+                "SELECT"
+                " count(*) FILTER (WHERE application = $1"
+                "   AND at > now() - make_interval(secs => $3)),"
+                " count(*) FILTER (WHERE service_account = $2"
+                "   AND at > now() - make_interval(secs => $3)),"
+                " count(*) FILTER (WHERE application = $1),"
+                " count(*) FILTER (WHERE service_account = $2)"
+                " FROM m365_signatures WHERE at > now() - make_interval(secs => $4)",
+                application,
+                caller,
+                float(rate_s),
+                float(ceiling_s),
+            )
+            return Attempts(int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+
+    async def drop_attempts(self, callers: Iterable[str]) -> None:
+        await self._db().execute(
+            "DELETE FROM m365_signatures WHERE service_account = ANY($1::text[])", list(callers)
+        )
+
+    async def signatures_of(self, account_ids: Iterable[str], limit: int) -> list[JournalEntry]:
+        rows = await self._db().fetch(
+            "SELECT * FROM journal WHERE kind = 'account.used' AND facts ? 'jti'"
+            " AND facts->>'account' = ANY($1::text[]) ORDER BY seq DESC LIMIT $2",
+            list(account_ids),
+            limit,
+        )
+        return [_entry(r) for r in rows]
 
     async def can_change_schema(self) -> bool:
         """Whether this login could alter the schema: superuser, CREATE in it, or owner role."""
@@ -454,9 +556,10 @@ class DbStore:
         async with self.atomic():
             await self._db().execute(
                 "INSERT INTO accounts (id, target_id, owner, label, username, services,"
-                " created_by, path) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)"
+                " created_by, path, application, resources)"
+                " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
                 " ON CONFLICT (id) DO UPDATE SET services = excluded.services,"
-                " label = excluded.label",
+                " label = excluded.label, resources = excluded.resources",
                 a.id,
                 a.target_id,
                 a.owner,
@@ -465,6 +568,8 @@ class DbStore:
                 list(a.services),
                 a.created_by,
                 a.path,
+                a.application or None,
+                a.resources,
             )
             if envelope is not None:
                 await self.put_envelope(envelope)

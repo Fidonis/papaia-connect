@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator, Iterable
+import time
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -22,13 +23,14 @@ from papaia_connect.journal import KEY_BYTES, FileSigner, Signer
 from papaia_connect.model import (
     GENESIS,
     Account,
+    Application,
     JournalEntry,
     KeyVersion,
     RegistryError,
     Target,
     chained,
 )
-from papaia_connect.store import now
+from papaia_connect.store import Attempts, now
 
 
 def ephemeral_signer() -> FileSigner:
@@ -48,6 +50,11 @@ class MemoryStore:
     _holds: dict[str, str] = field(default_factory=dict)
     _keys: dict[tuple[str, int], KeyVersion] = field(default_factory=dict)
     _locked: set[str] = field(default_factory=set)
+    _applications: dict[str, Application] = field(default_factory=dict)
+    # (application, caller, time) of every counted attempt; they survive a rollback,
+    # as a committed transaction of its own does.
+    attempts: list[tuple[str, str, float]] = field(default_factory=list)
+    attempt_clock: Callable[[], float] = time.time
     _mandates: dict[tuple[str, str], float | None] = field(default_factory=dict)
     _ended: set[tuple[str, str]] = field(default_factory=set)
     _exports: dict[str, tuple[int, str, str]] = field(default_factory=dict)
@@ -73,6 +80,7 @@ class MemoryStore:
                 dict(self._persons),
                 dict(self._holds),
                 dict(self._keys),
+                dict(self._applications),
             )
             token = self._inside.set(True)
             try:
@@ -89,6 +97,7 @@ class MemoryStore:
                     self._persons,
                     self._holds,
                     self._keys,
+                    self._applications,
                 ) = state
                 raise
             finally:
@@ -121,6 +130,62 @@ class MemoryStore:
         if key is None:
             raise RegistryError("CONNECT-NOT-FOUND", "key version")
         self._keys[(application, version)] = replace(key, state=state)
+
+    async def put_application(self, application: Application) -> None:
+        if (
+            any(
+                (a.tenant_id, a.client_id) == (application.tenant_id, application.client_id)
+                for a in self._applications.values()
+            )
+            or application.id in self._applications
+        ):
+            raise RegistryError("CONNECT-STATE", "application exists")
+        self._applications[application.id] = application
+
+    async def application(self, application_id: str) -> Application | None:
+        return self._applications.get(application_id)
+
+    async def applications(self) -> list[Application]:
+        return list(self._applications.values())
+
+    async def set_application_format(self, application_id: str, assertion_format: str) -> None:
+        found = self._applications.get(application_id)
+        if found is None:
+            raise RegistryError("CONNECT-NOT-FOUND", "application")
+        self._applications[application_id] = replace(found, assertion_format=assertion_format)
+
+    async def record_attempt(
+        self, service: str, application: str, caller: str, *, rate_s: int, ceiling_s: int
+    ) -> Attempts:
+        await asyncio.sleep(0)
+        if service in self._holds:
+            return Attempts(held=True)
+        at = self.attempt_clock()
+        self.attempts = [x for x in self.attempts if x[2] > at - 2 * ceiling_s]
+        self.attempts.append((application, caller, at))
+
+        def count(index: int, who: str, window: int) -> int:
+            return sum(1 for x in self.attempts if x[index] == who and x[2] > at - window)
+
+        return Attempts(
+            count(0, application, rate_s),
+            count(1, caller, rate_s),
+            count(0, application, ceiling_s),
+            count(1, caller, ceiling_s),
+        )
+
+    async def drop_attempts(self, callers: Iterable[str]) -> None:
+        gone = set(callers)
+        self.attempts = [x for x in self.attempts if x[1] not in gone]
+
+    async def signatures_of(self, account_ids: Iterable[str], limit: int) -> list[JournalEntry]:
+        ids = set(account_ids)
+        found = [
+            e
+            for e in self._journal
+            if e.kind == "account.used" and "jti" in e.facts and e.facts.get("account") in ids
+        ]
+        return list(reversed(found))[:limit]
 
     async def put_target(self, target: Target) -> None:
         self._targets[target.id] = target

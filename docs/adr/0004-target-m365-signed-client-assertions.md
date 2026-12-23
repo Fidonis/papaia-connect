@@ -199,11 +199,21 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
      key with the provider signing, one per key version, valid for 12
      months. A certificate request is possible through the ceremony. The
      certificate is public and is kept in the database.
-   - **Retiring a version.** A Transit key version is retired with
-     `min_decryption_version` and then removed with `trim`. The test showed
-     `trim` answering 400 for a reason not found; that it works as needed is
-     an assumption until tested. If it does not, a retired version stays in
-     the key, blocked, and a new key replaces the whole.
+   - **Retiring a version.** A Transit key version is retired by raising
+     `min_decryption_version` and `min_encryption_version` together and then
+     removing it with `trim`. The test showed that `trim` answers 400 as long as
+     only `min_decryption_version` is set; it works once
+     `min_encryption_version` is set as well, and the version is gone from the
+     key afterwards. Transit blocks by a floor, so only the lowest version can
+     be retired this way, and only while a higher one stays. For a version it
+     cannot retire, the exit is to retire it **in the database only**, once
+     its certificate is removed at Microsoft: the version stays signable in
+     the key service, the registry never uses it again, and only the removal of
+     the certificate invalidates what it signs. The step names itself in the
+     journal (`db_only`, `removed: false`) and the operating guide says so. A
+     PKCS#11 token destroys the pair and has no such exit. Calls that write to
+     the key service are never repeated automatically; a version that exists
+     there and not in the database is adopted or retired by an explicit step.
    - **Rotation** uses two keys at once: a new version is made and its
      certificate uploaded by the customer; then the ceremony activates it and
      later retires the old one. The overlap has to outlast the time a new

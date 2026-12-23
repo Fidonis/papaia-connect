@@ -513,9 +513,13 @@ def create_app(  # noqa: C901, PLR0915
     async def scrape() -> Response:
         held = len(await registry.store.holds())
         depth = await registry.store.audit_depth()
-        text = metrics.render(held) + (
-            "# TYPE papaia_audit_outbox_depth gauge\n"
-            f'papaia_audit_outbox_depth{{source="{SOURCE}"}} {depth}\n'
+        text = (
+            metrics.render(held)
+            + await registry.m365_metrics()
+            + (
+                "# TYPE papaia_audit_outbox_depth gauge\n"
+                f'papaia_audit_outbox_depth{{source="{SOURCE}"}} {depth}\n'
+            )
         )
         return Response(text, media_type="text/plain; version=0.0.4")
 

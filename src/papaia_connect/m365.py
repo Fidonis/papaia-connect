@@ -8,11 +8,19 @@ Microsoft.
 from __future__ import annotations
 
 import json
+import logging
 import re
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
-from papaia_connect.model import RegistryError
+from papaia_kit.halt import HaltGuard
+
+from papaia_connect.assertion_keys import AssertionKeys, KeyRef
+from papaia_connect.model import SIGNABLE, KeyVersion, RegistryError
+
+log = logging.getLogger("papaia_connect.keys")
 
 GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 TOKEN_HOST = "login.microsoftonline.com"  # noqa: S105 - a host name, not a secret
@@ -89,3 +97,115 @@ def quota_from_env(env: Mapping[str, str], profile: str) -> Quota:
         if profile == "kritis" and values[field] > KRITIS.__dict__[field]:
             raise RegistryError("CONNECT-INVALID", f"{name} is above the maximum of kritis")
     return Quota(**values)
+
+
+# --- the running part: key service, checks, counters ------------------------
+
+CHECK_EVERY_S = 300.0
+FAILED_CHECK_EVERY_S = 10.0
+EXPIRY_WARNING_DAYS = 30
+HALT_CODE = "PK-HALT-001"
+
+
+class Signing:
+    """What the running registry needs to hand over assertions: the service part of the
+    key provider, its checks, the quota and the platform halt.
+
+    `verify` is the check of a key version before it signs: the key must still be one
+    that cannot leave the key service. Its answer is kept for `CHECK_EVERY_S` (a
+    failure for `FAILED_CHECK_EVERY_S`), so a signature costs no extra call. A key
+    service that is down fails every call closed with `CONNECT-KEYS`; nothing is
+    signed locally.
+    """
+
+    def __init__(
+        self,
+        keys: AssertionKeys,
+        provider: str,
+        quota: Quota | None = None,
+        *,
+        halt: HaltGuard | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.keys, self.provider = keys, provider
+        self.quota = quota or Quota()
+        self.halt, self.clock = halt, clock
+        self._checked: dict[KeyRef, tuple[float, str | None]] = {}
+        self.handed = 0
+        self.refused: dict[str, int] = {}
+        self.check_failures = 0
+
+    def halted(self) -> bool:
+        """The platform halt is on (a missing or broken halt folder counts as on)."""
+        return self.halt is not None and self.halt.check().active
+
+    def count_refusal(self, code: str) -> None:
+        self.refused[code] = self.refused.get(code, 0) + 1
+
+    async def verify(self, ref: KeyRef) -> None:
+        now = self.clock()
+        known = self._checked.get(ref)
+        if known is not None:
+            at, error = known
+            if now - at < (CHECK_EVERY_S if error is None else FAILED_CHECK_EVERY_S):
+                if error is not None:
+                    raise RegistryError("CONNECT-KEYS", error)
+                return
+        try:
+            await self.keys.check(ref)
+        except RegistryError as exc:
+            self.check_failures += 1
+            detail = str(exc).partition(": ")[2] or "key check failed"
+            self._checked[ref] = (now, detail)
+            raise
+        self._checked[ref] = (now, None)
+
+    async def verify_all(self, versions: Iterable[KeyVersion]) -> int:
+        """Check every version that can sign; returns how many failed (logged, never raised)."""
+        failed = 0
+        for key in versions:
+            if key.state not in SIGNABLE:
+                continue
+            ref = KeyRef(key.label, key.inner_version)
+            self._checked.pop(ref, None)
+            try:
+                await self.verify(ref)
+            except RegistryError as exc:
+                failed += 1
+                log.error("key check failed label=%s version=%d: %s", ref.label, ref.version, exc)
+        return failed
+
+    def render(self, versions: Iterable[KeyVersion], now: datetime) -> str:
+        """Counters and gauges for the scraper: ids of the registry only, never a value."""
+        out = [
+            "# TYPE connect_m365_signing_configured gauge",
+            "connect_m365_signing_configured 1",
+            "# TYPE connect_m365_assertions_handed_total counter",
+            f"connect_m365_assertions_handed_total {self.handed}",
+            "# TYPE connect_m365_refusals_total counter",
+        ]
+        for code, n in sorted(self.refused.items()):
+            out.append(f'connect_m365_refusals_total{{code="{code}"}} {n}')
+        failures = int(getattr(self.keys, "failures", 0))
+        out += [
+            "# TYPE connect_m365_key_service_failures_total counter",
+            f"connect_m365_key_service_failures_total {failures}",
+            "# TYPE connect_m365_key_check_failures_total counter",
+            f"connect_m365_key_check_failures_total {self.check_failures}",
+            "# TYPE connect_m365_key_check_ok gauge",
+            f"connect_m365_key_check_ok {int(all(e is None for _, e in self._checked.values()))}",
+            "# TYPE connect_m365_certificate_days_left gauge",
+        ]
+        for key in versions:
+            if key.state == "active":
+                days = (key.not_after - now).total_seconds() / 86400
+                out.append(
+                    f'connect_m365_certificate_days_left{{application="{key.application}"}}'
+                    f" {days:.1f}"
+                )
+        return "\n".join(out) + "\n"
+
+    def expiring(self, versions: Iterable[KeyVersion], now: datetime) -> list[KeyVersion]:
+        """Versions that sign and whose certificate ends within the warning period."""
+        limit = now + timedelta(days=EXPIRY_WARNING_DAYS)
+        return [k for k in versions if k.state in SIGNABLE and k.not_after <= limit]

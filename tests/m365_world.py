@@ -16,12 +16,14 @@ import pytest
 from catalogs import four_eyes
 from memory_keys import MemoryRsa
 from memory_store import MemoryStore, ephemeral_signer
+from papaia_kit.halt import HaltGuard
 from papaia_kit.names import Entry, Kind
 
 from papaia_connect import service_accounts
 from papaia_connect.api import Caller, create_app
 from papaia_connect.crypto import MasterKeys
 from papaia_connect.keyceremony import Ceremony
+from papaia_connect.m365 import Quota, Signing
 from papaia_connect.model import Person
 from papaia_connect.registry import Registry
 from papaia_connect.sealing import open_sealed, recipient_key
@@ -76,11 +78,23 @@ def register_m365_account(monkeypatch: pytest.MonkeyPatch) -> None:
 class World:
     """A registry with an approved target m365, an application, a ceremony and the callers."""
 
-    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **registry: Any) -> None:
+    def __init__(  # noqa: PLR0913
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        quota: Quota | None = None,
+        halt: HaltGuard | None = None,
+        signing: bool = True,
+        store: MemoryStore | None = None,
+        rsa: MemoryRsa | None = None,
+        **registry: Any,
+    ) -> None:
         register_m365_account(monkeypatch)
-        self.store = MemoryStore()
-        self.rsa = MemoryRsa()
+        self.store = store or MemoryStore()
+        self.rsa = rsa or MemoryRsa()
         self.signer = ephemeral_signer()
+        self.signing = Signing(self.rsa, "openbao", quota, halt=halt) if signing else None
         self.registry = Registry(
             self.store,
             MasterKeys.create(tmp_path / "k", kid="k1"),
@@ -89,6 +103,7 @@ class World:
             four_eyes=four_eyes(tmp_path),
             service_accounts={SVC: "m365", OTHER: "flow"},
             person_token_services=frozenset({"m365"}),
+            signing=self.signing,
             **registry,
         )
         self.ceremony = Ceremony(self.store, self.rsa, "openbao", self.signer)
@@ -134,6 +149,10 @@ class World:
         if activate:
             asyncio.run(self.ceremony.activate(application, step.version, **who))
         return step.version
+
+    def assertions(self) -> list[int]:
+        """The key versions that signed an assertion (not a certificate), in order."""
+        return [ref.version for ref, _, message in self.rsa.signed if message.startswith(b"eyJ")]
 
     def use_own(
         self, account: str, who: str = "m365", nonce: str = "n-1"

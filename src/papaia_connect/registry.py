@@ -47,17 +47,23 @@ from papaia_kit.catalog import SELF_APPROVAL_FLAG
 from papaia_kit.correlation import new_correlation_id
 
 from papaia_connect.approvals import FourEyes
+from papaia_connect.assertion import build_assertion
 from papaia_connect.audit import PENDING, config_event, finished, flag, refer
+from papaia_connect.certificate import load_certificate
 from papaia_connect.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
 from papaia_connect.journal import Signer, verify_structure
+from papaia_connect.keyceremony import key_in_use, ref_of
 from papaia_connect.m365 import (
-    SERVICE as M365_SERVICE,
-)
-from papaia_connect.m365 import (
+    HALT_CODE,
     TOKEN_HOST,
     TOKEN_PORT,
+    Quota,
+    Signing,
     valid_guid,
     valid_resources,
+)
+from papaia_connect.m365 import (
+    SERVICE as M365_SERVICE,
 )
 from papaia_connect.model import (
     ASSERTION_FORMATS,
@@ -110,6 +116,31 @@ class Handed:
     target: Target
     account: Account
     sealed: dict[str, str] = field(repr=False)
+
+
+@dataclass
+class _Call:
+    """A hand-over of the target m365 and what is known of it so far (for the refusal entry)."""
+
+    service: str
+    caller: str
+    account: Account
+    target: Target
+    recipient: str = field(repr=False)
+    nonce: str = field(repr=False)
+    jti: str = ""
+    alg: str = ""
+    key: str = ""
+    key_version: int = 0
+    values: dict[str, str] = field(default_factory=dict, repr=False)
+
+
+def check_recipient(recipient: str, service: str) -> None:
+    """Refuse a key that cannot be sealed to before anything is signed or counted."""
+    try:
+        seal({}, recipient, new_reference(), service)
+    except SealingError:
+        raise RegistryError("CONNECT-INVALID", "recipient key") from None
 
 
 def verify_chain(entries: Sequence[JournalEntry]) -> bool:
@@ -213,10 +244,14 @@ class Registry:
         wall: Callable[[], float] = time.time,
         service_accounts: Mapping[str, str] | None = None,
         known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
+        signing: Signing | None = None,
     ) -> None:
         if profile not in PROFILES:
             raise RegistryError("CONNECT-INVALID", f"profile {profile}")
         self.store, self.keys, self.profile = store, keys, profile
+        # The target m365: the key service of the signing keys, the quota and the halt.
+        # None while the installation has not set it up; every hand-over then fails closed.
+        self.signing = signing
         # The journal marks need the installation's key; there is no fallback
         # key, so a registry without one cannot mark its journal at random.
         self.signer: Signer = signer
@@ -666,10 +701,14 @@ class Registry:
         *,
         recipient: str,
         client_nonce: str,
+        values: dict[str, str] | None = None,
     ) -> Handed:
-        """The credentials of the account sealed to the caller's key of this call."""
-        envelope = await self.store.envelope(account.id)
-        if envelope is None:
+        """The credentials of the account sealed to the caller's key of this call.
+
+        `values` are the values of an account that has no envelope (the target m365).
+        """
+        envelope = None if values is not None else await self.store.envelope(account.id)
+        if envelope is None and values is None:
             raise RegistryError("CONNECT-NOT-ALLOWED")
         reference = new_reference()
         claims = claims_for(
@@ -685,7 +724,9 @@ class Registry:
                 "path": account.path,
                 "kind": target.kind,
             },
-            values=await open_values(self.keys, envelope, target.id),
+            values=values
+            if values is not None
+            else await open_values(self.keys, envelope, target.id),  # type: ignore[arg-type]
         )
         try:
             sealed = seal(claims, recipient, reference, service)
@@ -947,6 +988,15 @@ class Registry:
                 out.append(account)
         return out
 
+    async def m365_metrics(self) -> str:
+        """Counters and gauges of the target m365; empty while the signing keys are not set up."""
+        if self.signing is None:
+            return (
+                "# TYPE connect_m365_signing_configured gauge\nconnect_m365_signing_configured 0\n"
+            )
+        keys = await self.store.assertion_keys()
+        return self.signing.render(keys, datetime.fromtimestamp(self.wall(), UTC))
+
     async def own_signatures(
         self,
         service: str,
@@ -981,8 +1031,15 @@ class Registry:
         """Credentials of an account the calling service account owns, sealed for one call.
 
         No person is involved, so neither a mandate nor the brake per person
-        applies; a held service gets nothing all the same.
+        applies; a held service gets nothing all the same. An account of the target
+        m365 is handed over as a signed assertion (`_own_m365`).
         """
+        account = await self.store.account(account_id)
+        target = None if account is None else await self.store.target(account.target_id)
+        if account is not None and target is not None and target.protocol == "m365":
+            return await self._own_m365(
+                _Call(service, service_account, account, target, recipient, client_nonce)
+            )
         if service in await self.store.holds():
             raise RegistryError("CONNECT-SERVICE-HELD")
         return await self._use_own(service, service_account, account_id, recipient, client_nonce)
@@ -1011,6 +1068,165 @@ class Registry:
             "account.used",
             service_account,
             {"account": account.id, "service": service, "owner": account.owner, "by": "owner"},
+        )
+        return handed
+
+    # --- the target m365: a signed assertion instead of credentials ---------
+
+    async def _own_m365(self, call: _Call) -> Handed:
+        """Every refusal of this path is journalled, in a transaction of its own, then raised."""
+        try:
+            return await self._own_m365_steps(call)
+        except RegistryError as exc:
+            if self.signing is not None:
+                self.signing.count_refusal(exc.code)
+            await self._refused(call, exc.code)
+            raise
+
+    async def _refused(self, call: _Call, code: str) -> None:
+        """The journal entry of a refusal: a code and registry ids, no free text."""
+        facts: dict[str, Any] = {
+            "code": code,
+            "account": call.account.id,
+            "service_account": call.caller,
+        }
+        for name, value in (
+            ("application", call.account.application),
+            ("jti", call.jti),
+            ("key", call.key),
+        ):
+            if value:
+                facts[name] = value
+        if call.key_version:
+            facts["key_version"] = call.key_version
+        try:
+            async with self.store.atomic():
+                await self._log("m365.assertion.refused", call.caller, facts)
+        except Exception as failed:  # noqa: BLE001 - the refusal stands whether it was recorded
+            log.error("refusal not journalled: %s", type(failed).__name__)
+
+    async def _own_m365_steps(self, call: _Call) -> Handed:
+        if not self._owned_by(call.service, call.caller, call.account):
+            raise RegistryError("CONNECT-NOT-ALLOWED")
+        if call.service in await self.store.holds():
+            raise RegistryError("CONNECT-SERVICE-HELD")
+        if not call.nonce or len(call.nonce) > NONCE_MAX:
+            raise RegistryError("CONNECT-INVALID", "client nonce")
+        if call.target.state != "approved":
+            raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
+        signing = self.signing
+        if signing is None:
+            raise RegistryError("CONNECT-KEYS", "the signing keys of m365 are not set up")
+        if signing.halted():
+            # A signature starts every access, read or write; the platform halt stops it.
+            raise RegistryError(HALT_CODE)
+        application = await self.store.application(call.account.application)
+        if application is None or application.target_id != call.target.id:
+            raise RegistryError("CONNECT-NOT-ALLOWED")
+        key = self._key_in_use(await self.store.assertion_keys(application.id), signing)
+        call.key, call.key_version = key.label, key.inner_version
+        check_recipient(call.recipient, call.service)
+        await signing.verify(ref_of(key))
+        await self._admit(call, application.id, signing.quota)
+        return await self._hand_over_m365(call, application)
+
+    def _key_in_use(self, versions: Sequence[KeyVersion], signing: Signing) -> KeyVersion:
+        """The version the database says is in use, nothing else: never `previous`, never a
+        version retired only in the database, never "latest"."""
+        key = key_in_use(versions)
+        if key.provider != signing.provider:
+            raise RegistryError("CONNECT-KEYS", "the key belongs to another key provider")
+        if key.not_after <= datetime.fromtimestamp(self.wall(), UTC):
+            raise RegistryError("CONNECT-KEYS", "the certificate of the key has expired")
+        return key
+
+    async def _admit(self, call: _Call, application: str, quota: Quota) -> None:
+        """Count this attempt, then let it through or refuse it (ADR 0004, decision 8).
+
+        The count is committed before the key service is asked, in a transaction of
+        its own: an attempt that fails later still counts. Past the ceiling the
+        service is held by itself, also in a transaction of its own.
+        """
+        attempts = await self.store.record_attempt(
+            call.service, application, call.caller, rate_s=quota.rate_s, ceiling_s=quota.ceiling_s
+        )
+        if attempts.held:
+            raise RegistryError("CONNECT-SERVICE-HELD")
+        if (
+            attempts.application_ceiling > quota.ceiling_application
+            or attempts.caller_ceiling > quota.ceiling_caller
+        ):
+            reason = f"more than {quota.ceiling_application} signatures for an application or"
+            reason += f" {quota.ceiling_caller} for a caller within {quota.ceiling_s} s"
+            async with self.store.atomic():
+                await self.store.put_hold(call.service, reason)
+                await self._log(
+                    "service.held", call.caller, {"service": call.service, "reason": reason}
+                )
+            log.warning("service %s held: signing ceiling exceeded", call.service)
+            raise RegistryError("CONNECT-SERVICE-HELD")
+        if (
+            attempts.application_rate > quota.rate_application
+            or attempts.caller_rate > quota.rate_caller
+        ):
+            raise RegistryError("CONNECT-RATE")
+
+    async def _hand_over_m365(self, call: _Call, application: Application) -> Handed:
+        """Sign with the version the database names now, outside any transaction (the key
+        service may be slow), then seal and journal the signature in one."""
+        signing = self.signing
+        assert signing is not None  # noqa: S101 - the steps before checked it
+        # The state is read again: a step of the ceremony may have run since the check.
+        key = self._key_in_use(await self.store.assertion_keys(application.id), signing)
+        call.key, call.key_version = key.label, key.inner_version
+        assertion = await build_assertion(
+            signing.keys,
+            ref_of(key),
+            load_certificate(key.certificate).der,
+            tenant_id=application.tenant_id,
+            client_id=application.client_id,
+            host=call.target.host,
+            fmt=application.assertion_format,
+        )
+        call.jti, call.alg = assertion.jti, assertion.alg
+        call.values = {
+            "client_assertion": assertion.token,
+            "client_id": application.client_id,
+            "tenant_id": application.tenant_id,
+            "cloud": application.cloud,
+            "resources": call.account.resources,
+        }
+        handed = await self._finish_m365(call)
+        signing.handed += 1
+        return handed
+
+    @_atomic
+    async def _finish_m365(self, call: _Call) -> Handed:
+        if call.service in await self.store.holds():
+            raise RegistryError("CONNECT-SERVICE-HELD")  # held while it signed: never handed over
+        handed = await self._sealed(
+            call.service,
+            call.account.owner,
+            call.account,
+            call.target,
+            recipient=call.recipient,
+            client_nonce=call.nonce,
+            values=call.values,
+        )
+        await self._log(
+            "account.used",
+            call.caller,
+            {
+                "account": call.account.id,
+                "service": call.service,
+                "owner": call.account.owner,
+                "by": "owner",
+                "application": call.account.application,
+                "jti": call.jti,
+                "key": call.key,
+                "key_version": call.key_version,
+                "alg": call.alg,
+            },
         )
         return handed
 

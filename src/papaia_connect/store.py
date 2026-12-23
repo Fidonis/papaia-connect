@@ -28,7 +28,8 @@ class Store(Protocol):
     async def accounts(self) -> list[Account]: ...
 
     async def accounts_owned(self, owners: Iterable[str]) -> list[Account]:
-        """Only the accounts of these owners (`person:<subject>`, `group:<path>`)."""
+        """Only the accounts of these owners (`person:<subject>`, `group:<path>`,
+        `service:<service account>`)."""
         ...
 
     async def delete_account(self, account_id: str) -> None: ...

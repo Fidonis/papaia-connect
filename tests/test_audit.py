@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from api_client import CALLERS, Client
@@ -17,7 +17,7 @@ from papaia_kit.correlation import is_valid_correlation_id
 
 from papaia_connect.api import Caller, create_app
 from papaia_connect.audit import transport_from_env
-from papaia_connect.db import numbered
+from papaia_connect.db import DbStore, numbered
 from papaia_connect.model import RegistryError
 from papaia_connect.sealing import recipient_key
 
@@ -160,11 +160,31 @@ def test_the_outbox_depth_is_a_metric(tmp_path: Path) -> None:
     assert 'papaia_audit_outbox_depth{source="papaia-connect"} 2' in text
 
 
+# Tables of the kit's outbox that only a writer with a source name uses: the quarantine
+# and the record of its circuit breaker. The writers of the registry have none, so its
+# migration leaves them out.
+QUARANTINE_TABLES = ("audit_outbox_quarantine", "audit_outbox_breaker")
+
+
 def test_the_migration_creates_the_outbox_of_the_kit() -> None:
     text = (resources.files("papaia_connect.migrations") / "0011_audit_outbox.sql").read_text()
-    for statement in outbox_ddl("postgres"):
-        assert f"{statement};" in text
+    statements = outbox_ddl("postgres")
+    left_out = [
+        statement
+        for statement in statements
+        if any(f"CREATE TABLE IF NOT EXISTS {table} (" in statement for table in QUARANTINE_TABLES)
+    ]
+    assert len(left_out) == len(QUARANTINE_TABLES)
+    for statement in statements:
+        assert (f"{statement};" in text) is (statement not in left_out)
     assert "ON audit_outbox TO connect_app" in text
+
+
+def test_the_writers_of_the_registry_have_no_source_and_never_quarantine() -> None:
+    # The kit has no public accessor for the source of a writer; the version is pinned.
+    core = DbStore(cast(Any, None)).audit_writer(cast(Any, None))._core
+    assert core.source is None
+    assert core.select == core.sql.select_batch
 
 
 def test_the_statements_of_the_kit_get_numbered_parameters() -> None:

@@ -41,7 +41,8 @@ RSA_BITS = 2048
 SALT_BYTES = 32
 LABEL = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 TIMEOUT_S = 3.0
-# One try and at most one more; a repeated signature is harmless.
+# A read is tried once more. A signature only when the connection was never made
+# (then the key service cannot have signed); a write is never repeated.
 ATTEMPTS = 2
 RETRY_STATUS = frozenset({502, 503, 504})
 
@@ -91,8 +92,16 @@ class AssertionKeys(Protocol):
 class CeremonyKeys(AssertionKeys, Protocol):
     """The part of the operator's command."""
 
+    async def latest(self, label: str) -> int:
+        """The highest version of `label` that exists in the key service; 0 when there is none."""
+        ...
+
     async def create_version(self, label: str, version: int) -> KeyRef:
         """A new key pair in the key service; `version` must be the next one of `label`."""
+        ...
+
+    def can_retire(self, ref: KeyRef, *, keep_from: int | None) -> bool:
+        """Whether the key service can make this version unusable (Transit: only the lowest)."""
         ...
 
     async def retire(self, ref: KeyRef, *, keep_from: int | None) -> bool:
@@ -133,17 +142,29 @@ class OpenBaoRsa:
     def __init__(self, http: httpx.AsyncClient, *, token: str, mount: str = "transit") -> None:
         self.http, self._token, self.mount = http, token, mount
         self.failures = 0
+        self.calls = 0  # requests started, visible to a caller that counts signatures
         self._public: dict[KeyRef, rsa.RSAPublicKey] = {}
 
     async def _call(
-        self, op: str, method: str, path: str, body: dict[str, Any] | None = None
+        self,
+        op: str,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        retry: str = "never",
     ) -> tuple[int, dict[str, Any]]:
         """(status, data) of an answer; raises CONNECT-KEYS when the service does not answer.
 
-        The text holds `op` only: neither the token nor a value of the body.
+        `retry` is `read` (a read: any failure, once more), `connect` (a signature:
+        only when the connection was never made, so nothing can have been signed) or
+        `never` (every write: whether it ran is unknown after a failure, so the
+        caller looks, never repeats). The text holds `op` only, no token, no value.
         """
+        attempts = ATTEMPTS if retry != "never" else 1
+        self.calls += 1
         status = 0
-        for _ in range(ATTEMPTS):
+        for _ in range(attempts):
             try:
                 r = await self.http.request(
                     method,
@@ -155,9 +176,14 @@ class OpenBaoRsa:
             except httpx.HTTPError as exc:
                 status = 0
                 log.warning("key service did not answer op=%s error=%s", op, type(exc).__name__)
-                continue
+                if retry == "read" or (
+                    retry == "connect"
+                    and isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout)
+                ):
+                    continue
+                break
             status = r.status_code
-            if status in RETRY_STATUS:
+            if status in RETRY_STATUS and retry == "read":
                 log.warning("key service unavailable op=%s status=%d", op, status)
                 continue
             try:
@@ -177,9 +203,10 @@ class OpenBaoRsa:
         body: dict[str, Any] | None = None,
         *,
         answer: bool = True,
+        retry: str = "never",
     ) -> dict[str, Any]:
         """The data of a 200 answer; with `answer=False` a write that may answer 204 as well."""
-        status, data = await self._call(op, method, path, body)
+        status, data = await self._call(op, method, path, body, retry=retry)
         if status not in ((200,) if answer else (200, 204)) or (answer and not data):
             self.failures += 1
             log.warning("key service refused op=%s status=%d", op, status)
@@ -187,7 +214,7 @@ class OpenBaoRsa:
         return data
 
     async def _key(self, op: str, label: str) -> dict[str, Any]:
-        return await self._ok(op, "GET", f"keys/{valid_label(label)}")
+        return await self._ok(op, "GET", f"keys/{valid_label(label)}", retry="read")
 
     async def public(self, ref: KeyRef) -> rsa.RSAPublicKey:
         if ref in self._public:
@@ -207,6 +234,10 @@ class OpenBaoRsa:
         data = await self._key("read key", ref.label)
         if data.get("exportable") is not False or data.get("allow_plaintext_backup") is not False:
             raise key_error(f"key {ref.label} can leave the key service")
+        # An imported key comes from material somebody else knew; a key that rotates
+        # by itself would undo the versions of the ceremony.
+        if data.get("imported_key") is not False or data.get("auto_rotate_period") not in (0, None):
+            raise key_error(f"key {ref.label} was not made here or rotates by itself")
         await self.public(ref)
 
     async def sign(self, ref: KeyRef, algorithm: str, message: bytes) -> bytes:
@@ -223,7 +254,7 @@ class OpenBaoRsa:
             body |= {"signature_algorithm": "pss", "salt_length": "hash"}
         else:
             body["signature_algorithm"] = "pkcs1v15"
-        data = await self._ok("sign", "POST", f"sign/{ref.label}", body)
+        data = await self._ok("sign", "POST", f"sign/{ref.label}", body, retry="connect")
         prefix, _, blob = str(data.get("signature", "")).partition(f"vault:v{ref.version}:")
         if prefix or not blob:
             raise key_error("the key service signed with another version")
@@ -237,11 +268,21 @@ class OpenBaoRsa:
 
     # --- the ceremony: a manager's token only -------------------------------
 
+    async def latest(self, label: str) -> int:
+        valid_label(label)
+        status, data = await self._call("read key", "GET", f"keys/{label}", retry="read")
+        if status == 404 or (status == 200 and not data):  # noqa: PLR2004
+            return 0
+        if status != 200:  # noqa: PLR2004
+            self.failures += 1
+            raise key_error("key service refused read key")
+        return int(data.get("latest_version", 0))
+
     async def create_version(self, label: str, version: int) -> KeyRef:
         """The first version creates the key (`exportable` stays at its default, false),
         every further one rotates it; the key is read back and must show what is expected."""
         valid_label(label)
-        status, data = await self._call("read key", "GET", f"keys/{label}")
+        status, data = await self._call("read key", "GET", f"keys/{label}", retry="read")
         if version == 1:
             if status == 200 and data:  # noqa: PLR2004
                 raise key_error(f"key {label} exists already, nothing created")
@@ -260,6 +301,9 @@ class OpenBaoRsa:
             raise key_error(f"key {label} is not at version {version}")
         await self.check(ref)
         return ref
+
+    def can_retire(self, ref: KeyRef, *, keep_from: int | None) -> bool:
+        return keep_from is not None and keep_from > ref.version
 
     async def retire(self, ref: KeyRef, *, keep_from: int | None) -> bool:
         """Block every version below `keep_from`, then try to trim them away.

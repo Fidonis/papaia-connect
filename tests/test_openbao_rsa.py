@@ -51,6 +51,8 @@ class Bao:
             "type": "rsa-2048",
             "exportable": False,
             "allow_plaintext_backup": False,
+            "imported_key": False,
+            "auto_rotate_period": 0,
             "latest_version": 2,
             "min_decryption_version": 1,
             "keys": {"1": {"public_key": PEM}, "2": {"public_key": PEM}},
@@ -59,10 +61,14 @@ class Bao:
         self.sign_status = 200
         self.signature = base64.b64encode(b"\x01" * 256).decode()
         self.prefix = "vault:v2:"
+        self.raises: dict[str, Exception] = {}  # by path suffix: what the transport does
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         path = request.url.path
+        for suffix, exc in self.raises.items():
+            if path.endswith(suffix):
+                raise exc
         if "/sign/" in path:
             if self.sign_status != 200:
                 return httpx.Response(self.sign_status, json={"errors": ["x"]})
@@ -172,11 +178,36 @@ def test_a_refusing_server_is_not_asked_twice_and_the_text_has_no_value(
     assert str(e.value) == "CONNECT-KEYS: key service refused sign"
 
 
-def test_a_server_error_that_may_pass_is_tried_once_more() -> None:
+def test_a_signature_is_never_repeated_after_the_request_went_out() -> None:
+    # 5xx or a lost answer: the key service may have signed, so no second request
     bao = Bao()
     bao.sign_status = 503
+    keys = bao.provider()
     with pytest.raises(RegistryError):
-        run(bao.provider().sign(REF, PS256, b"m"))
+        run(keys.sign(REF, PS256, b"m"))
+    assert len(bao.requests) == 1 and keys.calls == 1
+    for exc in (httpx.ReadTimeout("x"), httpx.ReadError("x"), httpx.WriteTimeout("x")):
+        bao = Bao()
+        bao.raises["/sign/m365-acme"] = exc
+        with pytest.raises(RegistryError):
+            run(bao.provider().sign(REF, PS256, b"m"))
+        assert len(bao.requests) == 1
+
+
+def test_a_signature_is_tried_again_only_when_the_connection_was_never_made() -> None:
+    for exc in (httpx.ConnectError("x"), httpx.ConnectTimeout("x")):
+        bao = Bao()
+        bao.raises["/sign/m365-acme"] = exc
+        with pytest.raises(RegistryError):
+            run(bao.provider().sign(REF, PS256, b"m"))
+        assert len(bao.requests) == ATTEMPTS  # nothing was sent, so nothing can be signed twice
+
+
+def test_a_read_is_tried_once_more_on_a_server_error() -> None:
+    bao = Bao()
+    bao.raises["/keys/m365-acme"] = httpx.ReadTimeout("x")
+    with pytest.raises(RegistryError):
+        run(bao.provider().public(REF))
     assert len(bao.requests) == ATTEMPTS
 
 
@@ -201,6 +232,47 @@ def test_a_key_that_shows_the_exportable_flag_is_refused() -> None:
             run(Bao(**{flag: True}).provider().check(REF))
     with pytest.raises(RegistryError):  # a key of another type
         run(Bao(type="aes256-gcm96").provider().check(REF))
+
+
+def test_an_imported_key_and_a_key_that_rotates_by_itself_are_refused() -> None:
+    for state in ({"imported_key": True}, {"imported_key": None}, {"auto_rotate_period": 3600}):
+        with pytest.raises(RegistryError, match="not made here"):
+            run(Bao(**state).provider().check(REF))
+    keys = Bao(imported_key=True).provider()
+    with pytest.raises(RegistryError):  # the ceremony checks the new version as well
+        run(keys.check(REF))
+
+
+def test_a_write_is_never_repeated_and_a_lost_answer_leaves_the_version_to_resume() -> None:
+    # case b: the rotate request went out and its answer was lost
+    for exc in (httpx.ReadTimeout("x"), httpx.ConnectError("x"), httpx.ReadError("x")):
+        bao = Bao(latest_version=1)
+        bao.raises["/rotate"] = exc
+        with pytest.raises(RegistryError):
+            run(bao.provider().create_version("m365-acme", 2))
+        assert [r.url.path for r in bao.requests].count("/v1/transit/keys/m365-acme/rotate") == 1
+    for status in (502, 503, 504):  # a 5xx on a write is final as well
+        bao = Bao(latest_version=1)
+
+        def handler(request: httpx.Request, bao: Bao = bao, status: int = status) -> httpx.Response:
+            bao.requests.append(request)
+            if request.url.path.endswith("/rotate"):
+                return httpx.Response(status)
+            return httpx.Response(200, json={"data": bao.state})
+
+        keys = OpenBaoRsa(
+            httpx.AsyncClient(
+                base_url="http://bao.invalid", transport=httpx.MockTransport(handler)
+            ),
+            token=SECRET_TOKEN,
+        )
+        with pytest.raises(RegistryError):
+            run(keys.create_version("m365-acme", 2))
+        assert [r.url.path for r in bao.requests].count("/v1/transit/keys/m365-acme/rotate") == 1
+
+
+def test_latest_reports_the_highest_version_or_none() -> None:
+    assert run(Bao(latest_version=3).provider().latest("m365-acme")) == 3
 
 
 def test_labels_are_checked() -> None:

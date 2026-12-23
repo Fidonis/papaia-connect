@@ -50,7 +50,17 @@ from papaia_connect.approvals import FourEyes
 from papaia_connect.audit import PENDING, config_event, finished, flag, refer
 from papaia_connect.crypto import KeyProvider, MasterKeys, open_values, rewrap, seal_values
 from papaia_connect.journal import Signer, verify_structure
+from papaia_connect.m365 import (
+    SERVICE as M365_SERVICE,
+)
+from papaia_connect.m365 import (
+    TOKEN_HOST,
+    TOKEN_PORT,
+    valid_guid,
+    valid_resources,
+)
 from papaia_connect.model import (
+    ASSERTION_FORMATS,
     CONSENT_MISSING,
     DATA_CLASSES,
     GROUP,
@@ -62,7 +72,9 @@ from papaia_connect.model import (
     SERVER_KINDS,
     SERVICE_OWNER,
     Account,
+    Application,
     JournalEntry,
+    KeyVersion,
     Person,
     RegistryError,
     Target,
@@ -143,13 +155,17 @@ def _valid_target(spec: dict[str, Any]) -> dict[str, Any]:
         or kind not in SERVER_KINDS.get(protocol, ("",))
     ):
         raise RegistryError("CONNECT-INVALID", "target fields")
+    tls = bool(spec.get("tls", True))
+    if protocol == "m365" and (host != TOKEN_HOST or port != TOKEN_PORT or not tls):
+        # The target names the token endpoint and nothing else; no request names a host.
+        raise RegistryError("CONNECT-INVALID", "target fields")
     return {
         "protocol": protocol,
         "host": host,
         "port": port,
         "max_class": max_class,
         "groups": groups,
-        "tls": bool(spec.get("tls", True)),
+        "tls": tls,
         "kind": kind,
     }
 
@@ -337,6 +353,9 @@ class Registry:
         target = await self._target(target_id)
         if target.state != "approved" or not set(target.groups) & by.groups:
             raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
+        if target.protocol == "m365":
+            # Only the service of the add-on owns such an account, and it has no secret.
+            raise RegistryError("CONNECT-INVALID", "target")
         if team is not None and team not in by.groups:
             raise RegistryError("CONNECT-FORBIDDEN")
         label = _account_fields(label, username, path, secret)
@@ -535,7 +554,26 @@ class Registry:
             raise RegistryError("CONNECT-FORBIDDEN")
         await self.store.drop_hold(service)
         self._recent.pop(service, None)
-        await self._log("service.released", by.subject, {"service": service})
+        # A new window starts: without it the next call would hit the ceiling again.
+        callers = sorted(a for a, s in self.service_accounts.items() if s == service)
+        await self.store.drop_attempts(callers)
+        await self._log(
+            "service.released", by.subject, {"service": service, "quota_reset": bool(callers)}
+        )
+
+    @_atomic
+    async def hold_service(self, by: Person, service: str) -> None:
+        """An administrator stops a service by hand: it gets nothing until a release.
+
+        Who may call this is decided by the caller of the method (the route); the
+        hold lives in the database and every replica refuses.
+        """
+        if not by.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        if service not in self.services:
+            raise RegistryError("CONNECT-INVALID", "service")
+        await self.store.put_hold(service, "operator")
+        await self._log("service.held", by.subject, {"service": service, "reason": "operator"})
 
     async def uses_of(self, person: Person, limit: int = 100) -> list[dict[str, str]]:
         """When which service used which of the person's accounts, newest first."""
@@ -672,19 +710,39 @@ class Registry:
         *,
         service_account: str,
         label: str,
-        username: str,
-        secret: dict[str, str],
+        username: str = "",
+        secret: dict[str, str] | None = None,
         path: str = "",
+        application: str = "",
+        resources: str = "",
     ) -> Account:
-        """A company account owned by a service account; only that one fetches it."""
+        """A company account owned by a service account; only that one fetches it.
+
+        On a target `m365` the account has no credentials: it names a Microsoft
+        application and the mailboxes released; a secret is refused.
+        """
         if not by.admin:
             raise RegistryError("CONNECT-FORBIDDEN")
         service = self._service_of(service_account)
         target = await self._target(target_id)
         if target.state != "approved":
             raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
-        label = _account_fields(label, username, path, secret)
         owner = f"{SERVICE_OWNER}{service_account}"
+        if target.protocol == "m365":
+            return await self._add_m365_account(
+                by,
+                target,
+                service,
+                owner,
+                label=label,
+                has_credentials=bool(secret or username or path),
+                application=application,
+                resources=resources,
+            )
+        if application or resources:
+            raise RegistryError("CONNECT-INVALID", "application")
+        label = _account_fields(label, username, path, secret or {})
+        assert secret is not None  # noqa: S101 - _account_fields refused an empty one
         account = Account(
             uuid.uuid4().hex, target.id, owner, label, username, (service,), by.subject, path
         )
@@ -699,6 +757,147 @@ class Registry:
             {"account": account.id, "target": target.id, "owner": owner},
         )
         return account
+
+    async def _add_m365_account(  # noqa: PLR0913
+        self,
+        by: Person,
+        target: Target,
+        service: str,
+        owner: str,
+        *,
+        label: str,
+        has_credentials: bool,
+        application: str,
+        resources: str,
+    ) -> Account:
+        if has_credentials or service != M365_SERVICE:
+            raise RegistryError("CONNECT-INVALID", "credential fields")
+        label = " ".join(label.split())
+        if not label or len(label) > LABEL_MAX:
+            raise RegistryError("CONNECT-INVALID", "label")
+        found = await self.store.application(application) if application else None
+        if found is None or found.target_id != target.id:
+            raise RegistryError("CONNECT-INVALID", "application")
+        account = Account(
+            uuid.uuid4().hex,
+            target.id,
+            owner,
+            label,
+            "",
+            (service,),
+            by.subject,
+            "",
+            found.id,
+            valid_resources(resources),
+        )
+        refer("account", account.id)
+        await self.store.put_account(account, None)
+        await self._log(
+            "account.added",
+            by.subject,
+            {
+                "account": account.id,
+                "target": target.id,
+                "owner": owner,
+                "application": found.id,
+            },
+        )
+        return account
+
+    @_atomic
+    async def change_service_account(
+        self,
+        by: Person,
+        account_id: str,
+        *,
+        label: str | None = None,
+        resources: str | None = None,
+    ) -> Account:
+        """Change label and resources of an `m365` account in place; the key stays."""
+        if not by.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        account = await self.store.account(account_id)
+        if account is None or account.service_owner is None:
+            raise RegistryError("CONNECT-NOT-FOUND")
+        if not account.application or (label is None and resources is None):
+            raise RegistryError("CONNECT-INVALID", "account")
+        changed = []
+        if label is not None:
+            label = " ".join(label.split())
+            if not label or len(label) > LABEL_MAX:
+                raise RegistryError("CONNECT-INVALID", "label")
+            account = replace(account, label=label)
+            changed.append("label")
+        if resources is not None:
+            account = replace(account, resources=valid_resources(resources))
+            changed.append("resources")
+        refer("account", account.id)
+        await self.store.put_account(account, None)
+        await self._log(
+            "account.changed", by.subject, {"account": account.id, "changed": ",".join(changed)}
+        )
+        return account
+
+    # --- applications of the target m365 -----------------------------------
+
+    @_atomic
+    async def add_application(self, by: Person, spec: dict[str, Any]) -> Application:
+        """A Microsoft application: tenant, client, target and assertion format; no key yet."""
+        if not by.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        target = await self._target(str(spec.get("target", "")))
+        if target.state != "approved" or target.protocol != "m365":
+            raise RegistryError("CONNECT-INVALID", "target")
+        fmt = spec.get("assertion_format") or "PS256"
+        if fmt not in ASSERTION_FORMATS:
+            raise RegistryError("CONNECT-INVALID", "assertion format")
+        application = Application(
+            uuid.uuid4().hex,
+            valid_guid(spec.get("tenant_id"), "tenant id"),
+            valid_guid(spec.get("client_id"), "client id"),
+            target.id,
+            fmt,
+            by.subject,
+        )
+        refer("application", application.id)
+        await self.store.put_application(application)
+        # Registry ids only: neither tenant nor client id enter the journal.
+        await self._log(
+            "m365.application.created",
+            by.subject,
+            {"application": application.id, "target": target.id, "assertion_format": fmt},
+        )
+        return application
+
+    @_atomic
+    async def change_application(
+        self, by: Person, application_id: str, assertion_format: str
+    ) -> Application:
+        """The format belongs to the application, with the certificate its header names."""
+        if not by.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        found = await self.store.application(application_id)
+        if found is None:
+            raise RegistryError("CONNECT-NOT-FOUND")
+        if assertion_format not in ASSERTION_FORMATS:
+            raise RegistryError("CONNECT-INVALID", "assertion format")
+        refer("application", found.id)
+        await self.store.set_application_format(found.id, assertion_format)
+        await self._log(
+            "m365.application.changed",
+            by.subject,
+            {"application": found.id, "assertion_format": assertion_format},
+        )
+        return replace(found, assertion_format=assertion_format)
+
+    async def applications(self, by: Person) -> list[tuple[Application, list[KeyVersion]]]:
+        """Applications with their key versions: public data only, for administrators."""
+        if not by.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        keys = await self.store.assertion_keys()
+        return [
+            (a, [k for k in keys if k.application == a.id]) for a in await self.store.applications()
+        ]
 
     async def service_owned(self, by: Person, service_account: str | None = None) -> list[Account]:
         """The accounts owned by service accounts, for administrators; never a credential."""
@@ -747,6 +946,29 @@ class Registry:
             if protocol is None or target.protocol == protocol:
                 out.append(account)
         return out
+
+    async def own_signatures(
+        self,
+        service: str,
+        service_account: str,
+        account_id: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, str]]:
+        """Id and time of the signatures made for the accounts the service account owns.
+
+        Nothing else leaves: the add-on compares the `jti` with its own audit of bindings.
+        """
+        if self.service_accounts.get(service_account) != service:
+            return []
+        ids = {a.id for a in await self.store.accounts_owned([f"{SERVICE_OWNER}{service_account}"])}
+        if account_id is not None:
+            if account_id not in ids:
+                raise RegistryError("CONNECT-NOT-ALLOWED")
+            ids = {account_id}
+        return [
+            {"account": str(e.facts["account"]), "jti": str(e.facts["jti"]), "at": e.at}
+            for e in await self.store.signatures_of(ids, limit)
+        ]
 
     async def use_own(
         self,

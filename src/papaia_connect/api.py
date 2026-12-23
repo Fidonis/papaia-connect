@@ -55,6 +55,8 @@ from papaia_connect.model import (
     CONSENT_MISSING,
     SUBJECT_MAX,
     Account,
+    Application,
+    KeyVersion,
     Person,
     RegistryError,
     Target,
@@ -176,6 +178,7 @@ def _target(t: Target) -> dict[str, Any]:
 
 
 def _account(a: Account, target: Target | None) -> dict[str, Any]:
+    extra = {"application": a.application, "resources": a.resources} if a.application else {}
     return {
         "id": a.id,
         "label": a.label,
@@ -183,6 +186,7 @@ def _account(a: Account, target: Target | None) -> dict[str, Any]:
         "path": a.path,
         "owner": a.owner,
         "services": list(a.services),
+        **extra,
         "target": None
         if target is None
         else {
@@ -195,6 +199,33 @@ def _account(a: Account, target: Target | None) -> dict[str, Any]:
             "max_class": target.max_class,
             "state": target.state,
         },
+    }
+
+
+def _application(a: Application, keys: list[KeyVersion]) -> dict[str, Any]:
+    """An application with its key versions: public data, never key material."""
+    return {
+        "id": a.id,
+        "tenant_id": a.tenant_id,
+        "client_id": a.client_id,
+        "target": a.target_id,
+        "cloud": a.cloud,
+        "assertion_format": a.assertion_format,
+        "created_by": a.created_by,
+        "keys": [
+            {
+                "version": k.version,
+                "generation": k.generation,
+                "label": k.label,
+                "key_version": k.inner_version,
+                "provider": k.provider,
+                "state": k.state,
+                "thumbprint_sha256": k.thumbprint_sha256,
+                "thumbprint_sha1": k.thumbprint_sha1,
+                "not_after": k.not_after.isoformat(timespec="seconds"),
+            }
+            for k in keys
+        ],
     }
 
 
@@ -525,6 +556,45 @@ def create_app(  # noqa: C901, PLR0915
         await registry.release_service(caller.as_person(), request.path_params["service"])
         return Response(status_code=204)
 
+    @route("POST", "/api/v1/services/{service}/hold", 204, op="hold_service", effect="write")
+    async def hold(request: Request, caller: Caller) -> Response:
+        await registry.hold_service(caller.as_person(), request.path_params["service"])
+        return Response(status_code=204)
+
+    @route("GET", "/api/v1/m365/applications", op="list_m365_applications", effect="read")
+    async def m365_applications(request: Request, caller: Caller) -> Response:
+        found = await registry.applications(caller.as_person())
+        return JSONResponse({"applications": [_application(a, keys) for a, keys in found]})
+
+    @route("POST", "/api/v1/m365/applications", 201, op="add_m365_application", effect="write")
+    async def add_m365_application(request: Request, caller: Caller) -> Response:
+        person = caller.as_person()
+        body = await _json(request, "tenant_id", "client_id", "target", "assertion_format")
+        for name in ("tenant_id", "client_id", "target"):
+            _text(body, name, ACCOUNT_ID_MAX)
+        if "assertion_format" in body:
+            _text(body, "assertion_format", ACCOUNT_ID_MAX)
+        a = await registry.add_application(person, body)
+        return JSONResponse(_application(a, []), 201)
+
+    @route(
+        "PATCH",
+        "/api/v1/m365/applications/{application_id}",
+        op="change_m365_application",
+        effect="write",
+    )
+    async def change_m365_application(request: Request, caller: Caller) -> Response:
+        person = caller.as_person()
+        refer("application", request.path_params["application_id"])
+        body = await _json(request, "assertion_format")
+        a = await registry.change_application(
+            person,
+            request.path_params["application_id"],
+            _text(body, "assertion_format", ACCOUNT_ID_MAX),
+        )
+        keys = await registry.store.assertion_keys(a.id)
+        return JSONResponse(_application(a, keys))
+
     @route("GET", "/api/v1/targets", op="list_targets", effect="read")
     async def targets(request: Request, caller: Caller) -> Response:
         found = await registry.targets_for(caller.as_person())
@@ -650,7 +720,15 @@ def create_app(  # noqa: C901, PLR0915
     async def add_service_owned(request: Request, caller: Caller) -> Response:
         person = caller.as_person()
         body = await _json(
-            request, "service_account", "target", "label", "username", "secret", "path"
+            request,
+            "service_account",
+            "target",
+            "label",
+            "username",
+            "secret",
+            "path",
+            "application",
+            "resources",
         )
         account = await registry.add_service_account(
             person,
@@ -658,11 +736,38 @@ def create_app(  # noqa: C901, PLR0915
             service_account=_text(body, "service_account", SUBJECT_MAX),
             label=str(body.get("label", "")),
             username=str(body.get("username", "")),
-            secret=_secret(body.get("secret")),
+            # Whether a secret is needed depends on the target; the registry decides.
+            secret=_secret(body["secret"]) if "secret" in body else None,
             path=str(body.get("path", "")),
+            application=str(body.get("application", "")),
+            resources=str(body.get("resources", "")),
         )
         [out] = await described([account])
         return JSONResponse(out, 201)
+
+    @route(
+        "PATCH",
+        "/api/v1/service-owned/accounts/{account_id}",
+        op="change_service_owned_account",
+        effect="write",
+    )
+    async def change_service_owned(request: Request, caller: Caller) -> Response:
+        person = caller.as_person()
+        refer("account", request.path_params["account_id"])
+        body = await _json(request, "label", "resources")
+        if not body:
+            raise RegistryError("CONNECT-INVALID", "nothing to change")
+        for name in body:
+            if not isinstance(body[name], str):
+                raise RegistryError("CONNECT-INVALID", name)
+        account = await registry.change_service_account(
+            person,
+            request.path_params["account_id"],
+            label=body.get("label"),
+            resources=body.get("resources"),
+        )
+        [out] = await described([account])
+        return JSONResponse(out)
 
     @route(
         "DELETE",
@@ -682,6 +787,14 @@ def create_app(  # noqa: C901, PLR0915
         body = await _json(request, "protocol")
         accounts = await registry.own_accounts(service, service_account, protocol=protocol_of(body))
         return JSONResponse({"accounts": await described(accounts)})
+
+    @route("POST", "/api/v1/use/own/signatures", op="list_own_signatures", effect="read")
+    async def own_signatures(request: Request, caller: Caller) -> Response:
+        service, service_account = owning(caller)
+        body = await _json(request, "account")
+        account = _text(body, "account", ACCOUNT_ID_MAX) if "account" in body else None
+        found = await registry.own_signatures(service, service_account, account)
+        return JSONResponse({"signatures": found})
 
     @route("POST", "/api/v1/use/own", op="use_own_account", effect="read", always=True)
     async def use_own(request: Request, caller: Caller) -> Response:

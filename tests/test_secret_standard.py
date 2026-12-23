@@ -69,6 +69,8 @@ def test_no_route_returns_the_clear_value_to_any_role(
     for op in operations:
         if op.name in ("add_account", "add_service_owned_account", "propose_target"):
             continue  # they take values, covered by the set-up above
+        if op.name in ("hold_service", "add_m365_application", "change_m365_application"):
+            continue  # they take no credential; a hold would stop the calls that follow
         for who in ROLES:
             body = dict(bodies.get(op.name, {}))
             if who == "gate-anna":

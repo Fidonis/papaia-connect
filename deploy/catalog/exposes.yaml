@@ -110,6 +110,91 @@ exposes:
         data_class_max: internal
         resource: {type: service, id_field: service}
         rights_check: server
+      - name: hold_service
+        version: 1
+        title: {de: "Dienst anhalten", en: "Hold a service"}
+        description:
+          de: >-
+            Hält einen Dienst von Hand an: er erhält keine Zugangsdaten und keine Zusicherung mehr, bis
+            eine Person mit der Rolle connect-admin ihn freigibt. Bereits übergebene Zusicherungen und
+            ausgestellte Zugriffstoken ruft das nicht zurück.
+          en: >-
+            Holds a service by hand: it gets no credentials and no assertion until a person with the
+            role connect-admin releases it. It does not recall assertions already handed over or access
+            tokens already issued.
+        via: rest
+        method: POST
+        path: /api/v1/services/{service}/hold
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [service]
+          properties:
+            service: {type: string, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: service, id_field: service}
+        rights_check: server
+      - name: list_m365_applications
+        version: 1
+        title: {de: "Microsoft-Anwendungen", en: "Microsoft applications"}
+        description:
+          de: "Listet die Anwendungen des Ziels m365 mit Fingerabdrücken, Schlüsselversionen und ihren Zuständen. Nur öffentliche Daten."
+          en: "Lists the applications of the target m365 with thumbprints, key versions and their states. Public data only."
+        via: rest
+        method: GET
+        path: /api/v1/m365/applications
+        effect: read
+        retry: safe
+        input_schema: {type: object, additionalProperties: false}
+        output_schema: {type: object, properties: {applications: {type: array, items: {type: object}}}}
+        data_class_max: internal
+        rights_check: server
+      - name: add_m365_application
+        version: 1
+        title: {de: "Microsoft-Anwendung anlegen", en: "Add a Microsoft application"}
+        description:
+          de: "Legt eine Anwendung ohne Schlüssel an; den Schlüssel erzeugt allein der Befehl m365-key."
+          en: "Adds an application without a key; only the command m365-key makes the key."
+        via: rest
+        method: POST
+        path: /api/v1/m365/applications
+        effect: write
+        retry: at_most_once
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [tenant_id, client_id, target]
+          properties:
+            tenant_id: {type: string, maxLength: 64}
+            client_id: {type: string, maxLength: 64}
+            target: {type: string, maxLength: 64}
+            assertion_format: {enum: [PS256, RS256]}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: application}
+        rights_check: server
+      - name: change_m365_application
+        version: 1
+        title: {de: "Microsoft-Anwendung ändern", en: "Change a Microsoft application"}
+        via: rest
+        method: PATCH
+        path: /api/v1/m365/applications/{application_id}
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [application_id, assertion_format]
+          properties:
+            application_id: {type: string, maxLength: 64}
+            assertion_format: {enum: [PS256, RS256]}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: application, id_field: application_id}
+        rights_check: server
       - name: list_targets
         version: 1
         title: {de: "Ziele auflisten", en: "List targets"}
@@ -365,13 +450,17 @@ exposes:
         input_schema:
           type: object
           additionalProperties: false
-          required: [service_account, target, label, username, secret]
+          required: [service_account, target, label]
           properties:
             service_account: {type: string, maxLength: 255}
             target: {type: string, maxLength: 64}
             label: {type: string, maxLength: 80}
+            # Except on a target m365: username and secret are required there, and refused here.
             username: {type: string, maxLength: 254}
             path: {type: string, maxLength: 512}
+            # Target m365 only: the Microsoft application and the mailboxes released (JSON text).
+            application: {type: string, maxLength: 64}
+            resources: {type: string, maxLength: 16384}
             secret:
               type: object
               minProperties: 1
@@ -387,6 +476,29 @@ exposes:
         output_schema: {type: object}
         data_class_max: confidential
         resource: {type: account}
+        rights_check: server
+      - name: change_service_owned_account
+        version: 1
+        title: {de: "Konto eines Dienstes ändern", en: "Change an account of a service"}
+        description:
+          de: "Ändert Bezeichnung und freigegebene Postfächer eines Kontos des Ziels m365 an Ort und Stelle; Schlüssel und Zertifikat bleiben."
+          en: "Changes the label and the released mailboxes of an account of the target m365 in place; key and certificate stay."
+        via: rest
+        method: PATCH
+        path: /api/v1/service-owned/accounts/{account_id}
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [account_id]
+          properties:
+            account_id: {type: string, maxLength: 64}
+            label: {type: string, maxLength: 80}
+            resources: {type: string, maxLength: 16384}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: account, id_field: account_id}
         rights_check: server
       - name: delete_service_owned_account
         version: 1
@@ -423,6 +535,29 @@ exposes:
           properties:
             protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp, webdav, smb, s3, sftp, m365]}
         output_schema: {type: object, properties: {accounts: {type: array, items: {type: object}}}}
+        data_class_max: internal
+        rights_check: server
+      - name: list_own_signatures
+        version: 1
+        title: {de: "Eigene Signaturen auflisten", en: "List the own signatures"}
+        description:
+          de: >-
+            Listet Kennung (jti) und Zeit der Signaturen, die für Konten des aufrufenden Dienstkontos
+            erzeugt wurden, damit das Add-on sie mit seinem Audit abgleichen kann. Nie die Zusicherung.
+          en: >-
+            Lists the id (jti) and time of the signatures made for accounts of the calling service
+            account, so the add-on can compare them with its audit. Never the assertion.
+        via: rest
+        method: POST
+        path: /api/v1/use/own/signatures
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties:
+            account: {type: string, maxLength: 64}
+        output_schema: {type: object, properties: {signatures: {type: array, items: {type: object}}}}
         data_class_max: internal
         rights_check: server
       - name: use_own_account

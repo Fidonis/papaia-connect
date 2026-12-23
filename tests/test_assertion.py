@@ -6,9 +6,12 @@ import asyncio
 import base64
 import datetime as dt
 import hashlib
+import inspect
 import json
 import time
+from contextlib import ExitStack
 from typing import Any
+from unittest.mock import patch
 
 import jwt
 import pytest
@@ -17,6 +20,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from memory_keys import MemoryRsa
 
+from papaia_connect import assertion
 from papaia_connect.assertion import (
     FORMATS,
     LIFETIME_S,
@@ -34,7 +38,7 @@ from papaia_connect.model import RegistryError
 
 TENANT = "00000000-0000-4000-8000-000000000001"
 CLIENT = "11111111-2222-4333-8444-555555555555"
-NOW = 1_800_000_000
+NOW = int(time.time()) + 10  # inside the window around the system clock
 REF = KeyRef("m365-test", 1)
 
 
@@ -64,9 +68,17 @@ def _parts(token: str) -> tuple[dict[str, Any], dict[str, Any], bytes]:
     return json.loads(dec(h)), json.loads(dec(p)), dec(s)
 
 
-def _assertion(fmt: str = PS256, **kw: Any) -> tuple[MemoryRsa, bytes, Any]:
+def _assertion(
+    fmt: str = PS256, now: int | None = None, jti: str | None = None
+) -> tuple[MemoryRsa, bytes, Any]:
+    """An assertion; only a test can fix the time and the `jti`, by replacing the sources."""
     keys, der = run(_setup())
-    a = run(build_assertion(keys, REF, der, tenant_id=TENANT, client_id=CLIENT, fmt=fmt, **kw))
+    with ExitStack() as stack:
+        if now is not None:
+            stack.enter_context(patch.object(assertion, "clock", lambda: now))
+        if jti is not None:
+            stack.enter_context(patch.object(assertion, "new_jti", lambda: jti))
+        a = run(build_assertion(keys, REF, der, tenant_id=TENANT, client_id=CLIENT, fmt=fmt))
     return keys, der, a
 
 
@@ -191,7 +203,7 @@ def test_audience_issuer_and_subject_come_from_the_application_and_the_target() 
             build_assertion(keys, REF, der, tenant_id=TENANT, client_id=CLIENT, host="evil.example")
         )
     with pytest.raises(RegistryError):
-        run(build_assertion(keys, REF, der, tenant_id=TENANT + "/../x", client_id=CLIENT, now=NOW))
+        run(build_assertion(keys, REF, der, tenant_id=TENANT + "/../x", client_id=CLIENT))
     with pytest.raises(RegistryError):
         run(build_assertion(keys, REF, der, tenant_id=TENANT, client_id="not-a-guid"))
     assert len(keys.signed) == before
@@ -229,3 +241,35 @@ def test_a_clock_that_runs_five_seconds_ahead_still_sees_a_valid_assertion() -> 
     assert claims["nbf"] <= time.time() - 4  # backdated, not "now"
     assert claims["exp"] > time.time()
     assert dt.datetime.now(dt.UTC).timestamp() - claims["iat"] < 10
+
+
+def test_a_caller_cannot_pass_the_time_or_the_jti() -> None:
+    keys, der = run(_setup())
+    for extra in ({"now": NOW}, {"jti": "J"}):
+        with pytest.raises(TypeError):
+            run(build_assertion(keys, REF, der, tenant_id=TENANT, client_id=CLIENT, **extra))
+    assert not {"now", "jti"} & set(inspect.signature(build_assertion).parameters)
+
+
+def test_a_time_far_from_the_system_clock_is_refused_before_anything_is_signed() -> None:
+    keys, der = run(_setup())
+    before = len(keys.signed)  # the setup signed the certificate
+    for offset in (-3600, -(assertion.CLOCK_WINDOW_S + 5), assertion.CLOCK_WINDOW_S + 5, 86_400):
+        with (
+            patch.object(assertion, "clock", lambda offset=offset: int(time.time()) + offset),
+            pytest.raises(RegistryError, match="system clock"),
+        ):
+            run(build_assertion(keys, REF, der, tenant_id=TENANT, client_id=CLIENT))
+    assert len(keys.signed) == before
+    with patch.object(assertion, "clock", lambda: int(time.time()) + 5):
+        run(build_assertion(keys, REF, der, tenant_id=TENANT, client_id=CLIENT))  # inside: fine
+
+
+def test_every_call_draws_a_new_jti_and_signs_once() -> None:
+    keys, der = run(_setup())
+    before = len(keys.signed)
+    tokens = [
+        run(build_assertion(keys, REF, der, tenant_id=TENANT, client_id=CLIENT)) for _ in range(20)
+    ]
+    assert len({a.jti for a in tokens}) == 20
+    assert len(keys.signed) - before == 20  # one signature per call

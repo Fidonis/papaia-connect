@@ -19,6 +19,7 @@ class Rule(NamedTuple):
     capabilities: set[str]
     allowed: dict[str, list[str]]
     denied: dict[str, list[str]]
+    required: list[str] = []  # noqa: RUF012 - read only
 
 
 def parse(name: str) -> dict[str, Rule]:
@@ -41,6 +42,12 @@ def parse(name: str) -> dict[str, Rule]:
             set(re.findall(r'"([^"]+)"', caps.group(1))),
             found["allowed_parameters"],
             found["denied_parameters"],
+            re.findall(
+                r'"([^"]+)"',
+                m.group(1)
+                if (m := re.search(r"required_parameters\s*=\s*\[([^\]]*)\]", body))
+                else "",
+            ),
         )
     return out
 
@@ -95,10 +102,19 @@ def test_the_manager_policy_denies_the_two_flags_with_empty_lists_where_they_cou
         assert not any(entry.denied.values())
 
 
-def test_the_manager_signs_with_the_limits_of_the_service() -> None:
+def test_the_manager_signs_pkcs1v15_only_and_must_say_so() -> None:
     manage, sign = parse("connect-m365-manage.hcl"), parse("connect-m365-sign.hcl")
     path = f"transit/sign/{EXAMPLE}"
-    assert manage[path] == sign[path]
+    assert manage[path].allowed["signature_algorithm"] == ["pkcs1v15"]
+    # the Transit default is `pss`: leaving the parameter out must not be a way around
+    assert manage[path].required == ["signature_algorithm"]
+    assert manage[path].allowed["hash_algorithm"] == ["sha2-256"]
+    assert "salt_length" not in manage[path].allowed  # no PSS parameter at all
+    for forbidden in ("prehashed", "marshaling_algorithm", "context", "batch_input"):
+        assert forbidden not in manage[path].allowed
+    # the service keeps both algorithms; it is the manager that is narrower
+    assert sorted(sign[path].allowed["signature_algorithm"]) == ["pkcs1v15", "pss"]
+    assert set(manage[path].allowed) < set(sign[path].allowed)
 
 
 def test_the_two_policies_differ_in_what_only_the_manager_may_do() -> None:

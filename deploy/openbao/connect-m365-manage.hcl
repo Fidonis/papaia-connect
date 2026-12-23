@@ -58,14 +58,21 @@ path "transit/keys/m365-example/trim" {
 }
 
 # The self-signed certificate of a version is signed by the key itself
-# (PKCS#1 v1.5, SHA-256), with the same limits as the signing of the service.
+# (PKCS#1 v1.5, SHA-256). That is all the manager may sign: `signature_algorithm`
+# is required and may only be `pkcs1v15`, so a PS256 assertion, which the
+# service signs with `pss`, is refused for this token, and so is a call that
+# leaves the parameter out (the default of Transit is `pss`). `prehashed`,
+# `marshaling_algorithm` and `context` are not allowed. What remains: with this
+# token one can still sign a RS256 assertion (PKCS#1 v1.5 over SHA-256 is the
+# same operation as the signature of the certificate); the token is short-lived
+# and used for the ceremony only (docs/betrieb/signaturschluessel.md).
 path "transit/sign/m365-example" {
   capabilities = ["update"]
+  required_parameters = ["signature_algorithm"]
   allowed_parameters = {
     "input"               = []
     "hash_algorithm"      = ["sha2-256"]
-    "signature_algorithm" = ["pss", "pkcs1v15"]
-    "salt_length"         = ["hash"]
+    "signature_algorithm" = ["pkcs1v15"]
     "key_version"         = []
   }
 }

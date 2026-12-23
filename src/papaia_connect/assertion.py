@@ -36,6 +36,7 @@ LIFETIME_S = 120
 BACKDATE_S = 5
 GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 DEFAULT_FORMAT = "PS256"
+CLOCK_WINDOW_S = 30  # how far the time of an assertion may be from the system clock
 
 
 @dataclass(frozen=True)
@@ -119,9 +120,21 @@ def claims_of(
     }
 
 
+# The clock and the randomness of an assertion. A caller cannot pass a time or a
+# `jti`: these two names are the only place to change, and only tests do. The
+# time is still checked against the system clock, so a replaced clock is no way
+# to date an assertion far away from now.
+def clock() -> int:
+    return int(time.time())
+
+
+def random_bytes(count: int) -> bytes:
+    return secrets.token_bytes(count)
+
+
 def new_jti() -> str:
     """128 random bits (`uuid4` has 122)."""
-    return b64url(secrets.token_bytes(16))
+    return b64url(random_bytes(16))
 
 
 def _segment(obj: dict[str, Any]) -> str:
@@ -154,8 +167,6 @@ async def build_assertion(
     client_id: str,
     host: str = LOGIN_HOST,
     fmt: str = DEFAULT_FORMAT,
-    now: int | None = None,
-    jti: str | None = None,
 ) -> Assertion:
     """Sign the assertion of `client_id` for the token endpoint of `tenant_id`.
 
@@ -163,13 +174,18 @@ async def build_assertion(
     certificate: its thumbprint goes in the header. The signature is checked
     against the public key of the certificate before it is returned, so a key
     version that does not belong to the certificate never leaves.
+
+    One call makes at most one signature request, and the key service is asked
+    again only when the connection was never made: no two signatures carry the
+    same `jti`, and a caller that counts per call counts per signature.
     """
     spec = valid_format(fmt)
     aud = audience(host, tenant_id)
-    jti = jti or new_jti()
-    claims = claims_of(
-        aud=aud, client_id=client_id, jti=jti, now=int(time.time()) if now is None else now
-    )
+    now = clock()
+    if abs(now - int(time.time())) > CLOCK_WINDOW_S:
+        raise key_error("the clock of the assertion is not the system clock")
+    jti = new_jti()
+    claims = claims_of(aud=aud, client_id=client_id, jti=jti, now=now)
     try:
         public = x509.load_der_x509_certificate(certificate_der).public_key()
     except ValueError:

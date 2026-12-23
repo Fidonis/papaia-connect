@@ -551,7 +551,7 @@ EXPORT_FORMAT = "papaia.connect-export/1"
 
 
 async def export_exit(store: Store) -> dict[str, Any]:
-    """Targets, accounts and mandates in the open format `schemas/connect-export-1.json`.
+    """Targets, accounts, Microsoft applications and mandates: `schemas/connect-export-1.json`.
 
     Credentials are not part of it, neither clear nor sealed: there is no way
     to take them out of the registry.
@@ -586,8 +586,25 @@ async def export_exit(store: Store) -> dict[str, Any]:
                 "path": a.path,
                 "services": list(a.services),
                 "created_by": a.created_by,
+                **(
+                    {"application": a.application, "resources": a.resources}
+                    if a.application
+                    else {}
+                ),
             }
             for a in accounts
+        ],
+        "applications": [
+            {
+                "id": app.id,
+                "tenant_id": app.tenant_id,
+                "client_id": app.client_id,
+                "target": app.target_id,
+                "cloud": app.cloud,
+                "assertion_format": app.assertion_format,
+                "created_by": app.created_by,
+            }
+            for app in await store.applications()
         ],
         "mandates": [
             {

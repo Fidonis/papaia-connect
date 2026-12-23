@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from cryptography import x509
+from jsonschema import Draft202012Validator
 from m365_world import CLIENT, M365, RESOURCES, SVC, TENANT, World
 from papaia_kit.halt import HaltGuard
 
@@ -506,3 +507,31 @@ def test_two_registries_over_one_store_share_the_count_and_a_restart_keeps_it(
     restarted = World(tmp_path / "again", monkeypatch, quota=quota, store=w.store, rsa=w.rsa)
     assert restarted.use_own(account, nonce="e")[0].status_code == 429
     assert app
+
+
+def test_the_exit_export_holds_the_applications_and_the_accounts_of_m365_without_any_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from papaia_connect.main import export_exit  # noqa: PLC0415
+
+    w, app, account = make(tmp_path, monkeypatch)
+    exported = asyncio.run(export_exit(w.store))
+    schema = json.loads(
+        (Path(__file__).parent.parent / "schemas" / "connect-export-1.json").read_text()
+    )
+    assert list(Draft202012Validator(schema).iter_errors(exported)) == []
+    [application] = exported["applications"]
+    assert (application["id"], application["tenant_id"], application["client_id"]) == (
+        app,
+        TENANT,
+        CLIENT,
+    )
+    [row] = exported["accounts"]
+    assert (
+        row["id"] == account
+        and row["application"] == app
+        and json.loads(row["resources"]) == json.loads(RESOURCES)
+    )
+    key = key_in_use(asyncio.run(w.store.assertion_keys(app)))
+    text = json.dumps(exported)
+    assert "BEGIN" not in text and key.thumbprint_sha256 not in text

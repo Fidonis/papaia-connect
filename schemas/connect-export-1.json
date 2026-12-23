@@ -43,6 +43,26 @@
           "username": {"type": "string"},
           "path": {"type": "string"},
           "services": {"type": "array", "items": {"type": "string"}},
+          "created_by": {"type": "string"},
+          "application": {"type": "string"},
+          "resources": {"type": "string"}
+        }
+      }
+    },
+    "applications": {
+      "description": "Public identifiers of the Microsoft applications of the target m365. No key, no certificate, no secret.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "tenant_id", "client_id", "target", "cloud", "assertion_format", "created_by"],
+        "properties": {
+          "id": {"type": "string"},
+          "tenant_id": {"type": "string"},
+          "client_id": {"type": "string"},
+          "target": {"type": "string"},
+          "cloud": {"enum": ["worldwide"]},
+          "assertion_format": {"enum": ["PS256", "RS256"]},
           "created_by": {"type": "string"}
         }
       }

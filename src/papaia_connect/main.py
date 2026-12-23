@@ -880,16 +880,23 @@ KEY_USAGE = (
     "       m365-key retire APPLICATION VERSION\n"
     "       m365-key csr APPLICATION VERSION\n"
     "       m365-key resume APPLICATION adopt|retire\n"
+    "       m365-key lost APPLICATION\n"
+    "  lost marks the versions as lost when the key service no longer holds them; the next\n"
+    "  create then makes a new key (a new generation)\n"
     "  retire takes --db-only for a version the key service cannot retire (remove its\n"
     "  certificate at Microsoft first). create, activate, retire, csr and resume are a\n"
     "  dry run; to carry one out add\n"
     "  --confirm --operator NAME --reason TEXT"
 )
 # Positional arguments of each subcommand (the last of `list` is optional).
-KEY_COMMANDS = {"list": (0, 1), "certificate": (2, 2), "create": (1, 1), "resume": (2, 2)} | {
-    name: (2, 2) for name in ("activate", "retire", "csr")
-}
-KEY_STEPS = ("create", "activate", "retire", "csr", "resume")
+KEY_COMMANDS = {
+    "list": (0, 1),
+    "certificate": (2, 2),
+    "create": (1, 1),
+    "resume": (2, 2),
+    "lost": (1, 1),
+} | {name: (2, 2) for name in ("activate", "retire", "csr")}
+KEY_STEPS = ("create", "activate", "retire", "csr", "resume", "lost")
 
 
 def key_args(args: list[str]) -> tuple[str, list[str], dict[str, str]] | None:
@@ -968,6 +975,7 @@ async def m365_key(
         for key in await store.assertion_keys(positional[0] if positional else None):
             print(  # noqa: T201
                 f"{key.application} v{key.version} {key.state} {key.provider} {key.label}"
+                f" (key version {key.inner_version}, generation {key.generation})"
                 f" until {key.not_after:%Y-%m-%d} x5t#S256 {key.thumbprint_sha256}"
             )
         return 0
@@ -990,6 +998,10 @@ async def m365_key(
         if cert is not None:
             print(f"thumbprint SHA-1 (hex): {cert.sha1_hex}\nx5t#S256: {cert.sha256}")  # noqa: T201
             print(f"valid until {cert.not_after:%Y-%m-%d}\n{cert.pem}", end="")  # noqa: T201
+        return 0
+    if sub == "lost":
+        step, _ = await ceremony.lost(positional[0], **who)
+        _print_step(step, done=bool(done))
         return 0
     if sub == "resume":
         _print_step(

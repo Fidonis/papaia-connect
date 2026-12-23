@@ -23,8 +23,10 @@ import datetime as dt
 import logging
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509 import load_pem_x509_certificate
 from papaia_kit.correlation import new_correlation_id
 
 from papaia_connect.assertion_keys import CeremonyKeys, KeyRef, key_error
@@ -43,12 +45,13 @@ from papaia_connect.store import Store
 log = logging.getLogger("papaia_connect.journal")
 APPLICATION = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 MAX_SIGNING_VERSIONS = 2
-CREATED, ACTIVATED, RETIRED, CSR, ADOPTED = (
+CREATED, ACTIVATED, RETIRED, CSR, ADOPTED, LOST = (
     "m365.key.created",
     "m365.key.activated",
     "m365.key.retired",
     "m365.csr.issued",
     "m365.key.adopted",
+    "m365.key.lost",
 )
 
 
@@ -58,9 +61,14 @@ def valid_application(application: str) -> str:
     return application
 
 
-def label_of(application: str) -> str:
-    """The label of the key of an application in the key service (one key, many versions)."""
-    return f"m365-{valid_application(application)}"
+def label_of(application: str, generation: int = 1) -> str:
+    """The label of the key of an application in the key service (one key, many versions).
+
+    A key service that lost its key needs a new key; it gets the next generation,
+    whose label cannot collide with the version numbers of the old one.
+    """
+    base = f"m365-{valid_application(application)}"
+    return base if generation == 1 else f"{base}-g{generation}"
 
 
 def common_name(application: str) -> str:
@@ -68,7 +76,31 @@ def common_name(application: str) -> str:
 
 
 def ref_of(key: KeyVersion) -> KeyRef:
-    return KeyRef(key.label, key.version)
+    return KeyRef(key.label, key.inner_version)
+
+
+@dataclass(frozen=True)
+class Next:
+    """The next version of an application: its number, and where it lives in the key service."""
+
+    version: int
+    generation: int
+    key_version: int
+    label: str
+
+
+def next_key(application: str, versions: Sequence[KeyVersion]) -> Next:
+    """A new version continues the generation in force; after a loss it starts the next one."""
+    generation = max((k.generation for k in versions), default=1)
+    current = [k for k in versions if k.generation == generation]
+    if any(k.state == "lost" for k in current):
+        generation, current = generation + 1, []
+    return Next(
+        max((k.version for k in versions), default=0) + 1,
+        generation,
+        max((k.inner_version for k in current), default=0) + 1,
+        label_of(application, generation),
+    )
 
 
 def signing_versions(versions: Sequence[KeyVersion]) -> list[KeyVersion]:
@@ -106,6 +138,8 @@ def _facts(key: KeyVersion) -> dict[str, object]:
         "application": key.application,
         "label": key.label,
         "version": key.version,
+        "generation": key.generation,
+        "key_version": key.inner_version,
         "thumbprint_sha256": key.thumbprint_sha256,
     }
 
@@ -160,19 +194,27 @@ class Ceremony:
             # State is read again under the lock: another step may have run until now.
             versions = await self._versions(application)
             step = self._plan_create(application, versions)
-            label = label_of(application)
-            if await self.keys.latest(label) != step.version - 1:
+            nxt = next_key(application, versions)
+            label = nxt.label
+            held = await self.keys.latest(label)
+            if held > nxt.key_version - 1:
                 raise key_error(
                     f"the key service holds a version of {label} that the database does not"
                     " know: run `m365-key resume` (adopt or retire it) first"
                 )
+            if held < nxt.key_version - 1:
+                raise key_error(
+                    f"the key service holds fewer versions of {label} than the database: the key"
+                    " may be lost; check it with `m365-key lost` (a dry run says what it finds)"
+                )
             # A write to the key service is never repeated; if its answer is lost the
             # version may exist, and `resume` finds it.
-            ref = await self.keys.create_version(label, step.version)
+            ref = await self.keys.create_version(label, nxt.key_version)
             try:
                 cert = await self_signed_certificate(self.keys, ref, common_name(application))
                 await self._store_new(
                     application,
+                    nxt,
                     ref,
                     cert,
                     state="successor",
@@ -188,8 +230,8 @@ class Ceremony:
         return step, cert
 
     def _plan_create(self, application: str, versions: list[KeyVersion]) -> Step:
-        version = max((k.version for k in versions), default=0) + 1
-        label = label_of(application)
+        nxt = next_key(application, versions)
+        version, label = nxt.version, nxt.label
         if len(signing_versions(versions)) >= MAX_SIGNING_VERSIONS:
             raise key_error("two versions sign already: retire one before a new one is made")
         if any(k.state == "successor" for k in versions):
@@ -208,6 +250,7 @@ class Ceremony:
     async def _store_new(
         self,
         application: str,
+        nxt: Next,
         ref: KeyRef,
         cert: IssuedCertificate,
         *,
@@ -219,7 +262,7 @@ class Ceremony:
     ) -> None:
         key = KeyVersion(
             application,
-            ref.version,
+            nxt.version,
             ref.label,
             self.provider,
             state,
@@ -227,6 +270,8 @@ class Ceremony:
             cert.sha256,
             cert.sha1,
             cert.not_after,
+            nxt.generation,
+            ref.version,
         )
         async with self.store.atomic():
             await self.store.put_assertion_key(key)
@@ -262,7 +307,6 @@ class Ceremony:
         """
         if action not in ("adopt", "retire"):
             raise key_error("resume takes adopt or retire")
-        label = label_of(application)
         versions = await self._versions(application)
         step = await self._plan_resume(application, action, versions)
         if not confirm:
@@ -271,13 +315,22 @@ class Ceremony:
         async with self.store.application_lock(application):
             versions = await self._versions(application)
             step = await self._plan_resume(application, action, versions)
-            ref = KeyRef(label, step.version)
+            nxt = next_key(application, versions)
+            label = nxt.label
+            ref = KeyRef(label, nxt.key_version)
             await self.keys.check(ref)
             cert = await self_signed_certificate(self.keys, ref, common_name(application))
             who = (operator, reason)
             if action == "adopt":
                 await self._store_new(
-                    application, ref, cert, state="successor", signer=signer, who=who, kind=ADOPTED
+                    application,
+                    nxt,
+                    ref,
+                    cert,
+                    state="successor",
+                    signer=signer,
+                    who=who,
+                    kind=ADOPTED,
                 )
                 return step
             removed = False
@@ -285,6 +338,7 @@ class Ceremony:
                 removed = await self.keys.retire(ref, keep_from=None)
             await self._store_new(
                 application,
+                nxt,
                 ref,
                 cert,
                 state="retired",
@@ -297,9 +351,9 @@ class Ceremony:
         return step
 
     async def _plan_resume(self, application: str, action: str, versions: list[KeyVersion]) -> Step:
-        label = label_of(application)
-        version = max((k.version for k in versions), default=0) + 1
-        if await self.keys.latest(label) < version:
+        nxt = next_key(application, versions)
+        label, version = nxt.label, nxt.version
+        if await self.keys.latest(label) < nxt.key_version:
             raise key_error("nothing to resume: the key service holds no version unknown here")
         if action == "adopt":
             if len(signing_versions(versions)) >= MAX_SIGNING_VERSIONS:
@@ -389,7 +443,11 @@ class Ceremony:
             versions = await self._versions(application)  # again, under the lock
             step = self._plan_retire(application, version, versions, db_only)
             target = _find(versions, version)
-            higher = [k.version for k in signing_versions(versions) if k.version > version]
+            higher = [
+                k.inner_version
+                for k in signing_versions(versions)
+                if k.version > version and k.label == target.label
+            ]
             keep_from = min(higher, default=None)
             removed = False
             if not db_only:
@@ -431,6 +489,81 @@ class Ceremony:
             )
         )
         return Step(RETIRED, application, version, text)
+
+    async def _gone(self, key: KeyVersion) -> bool:
+        """Whether the key service says it no longer holds this version, or holds another key.
+
+        Only an answer of the key service counts: an outage or a refusal raises, it never
+        reads as a loss. Another key under the same name (the key was made again) shows
+        in its public half, which no longer belongs to the stored certificate.
+        """
+        ref = ref_of(key)
+        if await self.keys.latest(key.label) < ref.version:
+            return True
+        try:
+            public = await self.keys.public(ref)
+        except RegistryError:
+            raise key_error(
+                f"cannot tell whether version {key.version} is lost: the key service did not"
+                " show its public key"
+            ) from None
+        held = load_pem_x509_certificate(key.certificate.encode()).public_key()
+        return not isinstance(held, rsa.RSAPublicKey) or (
+            held.public_numbers() != public.public_numbers()
+        )
+
+    async def _plan_lost(
+        self, application: str, versions: list[KeyVersion]
+    ) -> tuple[Step, list[int]]:
+        signing = signing_versions(versions)
+        if not signing:
+            raise key_error("no version signs: there is nothing to mark as lost")
+        gone = [k for k in signing if await self._gone(k)]
+        active = [k for k in signing if k.state == "active"]
+        if any(k not in gone for k in active) or not gone:
+            raise key_error(
+                "the key service still holds the version in use: this is no loss"
+                " (to give a version up use `m365-key retire`)"
+            )
+        numbers = [k.version for k in gone]
+        nxt = next_key(
+            application, [replace(k, state="lost") if k in gone else k for k in versions]
+        )
+        return Step(
+            LOST,
+            application,
+            numbers[0],
+            (
+                f"would mark versions {', '.join(map(str, numbers))} as lost: the key service"
+                " does not hold them any more; they never sign again",
+                f"the next version starts a new key {nxt.label} (generation {nxt.generation}); a"
+                " new certificate must be uploaded at Microsoft and the old ones removed there",
+            ),
+        ), numbers
+
+    async def lost(
+        self, application: str, *, operator: str = "", reason: str = "", confirm: bool = False
+    ) -> tuple[Step, list[int]]:
+        """The key service lost the key (new or reset instance): mark its versions as lost.
+
+        Allowed only when the key service itself says the versions are gone. The
+        versions stay in the database as `lost` (never reused, never signing), and
+        the next `create` makes a key under a new label, generation + 1. Nothing is
+        written to the key service.
+        """
+        step, numbers = await self._plan_lost(application, await self._versions(application))
+        if not confirm:
+            return step, numbers
+        operator, reason, signer = self._confirmed(operator, reason)
+        async with self.store.application_lock(application):
+            versions = await self._versions(application)  # again, under the lock
+            step, numbers = await self._plan_lost(application, versions)
+            async with self.store.atomic():
+                for key in versions:
+                    if key.version in numbers:
+                        await self.store.set_assertion_key_state(application, key.version, "lost")
+                        await self._record(signer, LOST, (operator, reason), _facts(key))
+        return step, numbers
 
     async def request(
         self,

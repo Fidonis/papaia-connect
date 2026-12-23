@@ -91,6 +91,8 @@ def test_creating_a_version_makes_key_certificate_state_journal_and_audit_row() 
         "application": APP,
         "label": "m365-acme",
         "version": 1,
+        "generation": 1,
+        "key_version": 1,
         "thumbprint_sha256": cert.sha256,
         "provider": "openbao",
         "not_after": cert.not_after.date().isoformat(),
@@ -173,6 +175,7 @@ def test_every_step_writes_one_entry_with_registry_facts_and_no_key_material() -
     allowed = {
         "application", "label", "version", "thumbprint_sha256", "provider",
         "not_after", "reason", "previous_version", "removed", "db_only",
+        "generation", "key_version",
     }  # fmt: skip
     for e in w.journal():
         assert set(e.facts) <= allowed
@@ -596,3 +599,105 @@ def test_db_only_retire_keeps_the_key_in_the_service_and_says_so_in_the_journal(
     assert last.facts["db_only"] is True and last.facts["removed"] is False
     with pytest.raises(RegistryError, match="retired"):
         w.go("activate", APP, 2)
+
+
+# --- N1: the key service lost its key ------------------------------------------
+
+
+def _made(w: World) -> None:
+    w.go("create_version", APP)
+    w.go("activate", APP, 1)
+
+
+def test_create_tells_a_lost_key_from_an_orphan_version() -> None:
+    w = World()
+    _made(w)
+    w.keys.keys.clear()  # a new key service instance
+    with pytest.raises(RegistryError, match="fewer versions.*m365-key lost"):
+        w.go("create_version", APP)
+
+
+def test_a_lost_key_starts_a_new_generation_and_never_reuses_a_version() -> None:
+    w = World()
+    _made(w)
+    old = ref_of(key_in_use(run(w.store.assertion_keys(APP))))
+    w.keys.keys.clear()
+    step, numbers = run(w.ceremony.lost(APP))  # a dry run
+    assert numbers == [1] and "mark versions 1 as lost" in step.lines[0]
+    assert w.states() == {1: "active"}
+    w.go("lost", APP)
+    assert w.states() == {1: "lost"}
+    entry = w.journal()[-1]
+    assert entry.kind == "m365.key.lost" and entry.actor == "ops-anna"
+    assert entry.facts["version"] == 1 and entry.facts["generation"] == 1
+    assert "certificate" not in json.dumps(entry.facts) and "BEGIN" not in json.dumps(entry.facts)
+    with pytest.raises(RegistryError, match="no active key version"):
+        key_in_use(run(w.store.assertion_keys(APP)))
+    step, cert = w.go("create_version", APP)
+    assert step.version == 2 and cert is not None
+    w.go("activate", APP, 2)
+    keys = run(w.store.assertion_keys(APP))
+    second = key_in_use(keys)
+    assert (second.version, second.label, second.generation, second.inner_version) == (
+        2,
+        "m365-acme-g2",
+        2,
+        1,
+    )
+    assert ref_of(second) == KeyRef("m365-acme-g2", 1) and ref_of(second) != old
+    assert [k.state for k in signing_versions(keys)] == ["active"]
+    # the third version continues the new generation
+    w.go("create_version", APP)
+    assert {k.version: (k.label, k.inner_version) for k in run(w.store.assertion_keys(APP))}[3] == (
+        "m365-acme-g2",
+        2,
+    )
+
+
+def test_lost_refuses_while_the_key_service_still_holds_the_key() -> None:
+    w = World()
+    _made(w)
+    with pytest.raises(RegistryError, match="no loss"):
+        w.go("lost", APP)
+    assert w.states() == {1: "active"}
+
+
+def test_lost_does_not_read_an_outage_as_a_loss() -> None:
+    w = World()
+    _made(w)
+
+    async def down(label: str) -> int:
+        raise RegistryError("CONNECT-KEYS", "key service unavailable (read key)")
+
+    w.keys.latest = down  # type: ignore[method-assign]
+    with pytest.raises(RegistryError, match="unavailable"):
+        w.go("lost", APP)
+    assert w.states() == {1: "active"}
+
+
+def test_lost_finds_another_key_under_the_same_name() -> None:
+    w = World()
+    _made(w)
+    w.keys.keys.clear()
+    run(w.keys.create_version("m365-acme", 1))  # the key was made again, a different key
+    w.go("lost", APP)
+    assert w.states() == {1: "lost"}
+
+
+def test_lost_does_not_guess_when_the_key_service_cannot_show_a_version() -> None:
+    w = World()
+    _made(w)
+    w.go("create_version", APP)
+    w.go("activate", APP, 2)  # 1 is previous, 2 active
+    del w.keys.keys[KeyRef("m365-acme", 1)]  # the older one cannot be shown, the newer is there
+    with pytest.raises(RegistryError, match="cannot tell"):
+        w.go("lost", APP)
+
+
+def test_the_command_line_takes_lost() -> None:
+    assert key_args(["lost", APP]) == ("lost", [APP], {})
+    assert key_args(["lost"]) is None and key_args(["lost", APP, "1"]) is None
+    assert (
+        key_args(["lost", APP, "--confirm", "--operator", "ops-anna", "--reason", "new instance"])
+        is not None
+    )

@@ -12,6 +12,9 @@ wrapped key copied to another account does not open.
 token without that mechanism is refused at the start; there is no fallback
 to a key outside the token.
 
+`Pkcs11Rsa` signs the client assertions of the target `m365` with RSA keys
+generated in the token (RS256 and PS256).
+
 A wrapped data key starts with the format it was made in (`kwp1:`,
 `gcm1:`), so a token that later gains or loses a mechanism still unwraps
 older keys.
@@ -27,12 +30,14 @@ from collections.abc import Callable
 from typing import Any, TypeVar, cast
 
 import pkcs11
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.keywrap import aes_key_wrap_with_padding
 from pkcs11.constants import Attribute, MechanismFlag, ObjectClass
 from pkcs11.exceptions import MultipleObjectsReturned, NoSuchKey, PKCS11Error
-from pkcs11.mechanisms import GCMParams, KeyType, Mechanism
+from pkcs11.mechanisms import MGF, GCMParams, KeyType, Mechanism
 from pkcs11.types import Key, Session
 
+from papaia_connect.assertion_keys import PS256, RSA_BITS, SALT_BYTES, KeyRef, check_algorithm
 from papaia_connect.model import RegistryError
 
 PREFIX = "pkcs11:"
@@ -385,3 +390,168 @@ async def create_keys(token: Pkcs11Token, key_label: str, journal_label: str) ->
     keys = await Pkcs11Keys.open(token, key_label, may_create=False)
     await Pkcs11Signer.open(token, journal_label, may_create=False)
     return [keys.active, f"{PREFIX}{journal_label}"]
+
+
+class Pkcs11Rsa:
+    """RSA keys of the client assertions, generated and used inside the token.
+
+    The object of a version carries the label `<label>.v<version>`. Before
+    each use the private key must show `SENSITIVE`, not `EXTRACTABLE`,
+    `NEVER_EXTRACTABLE`, `ALWAYS_SENSITIVE` and `LOCAL`: a key that was
+    extractable once, or was imported, is refused. A token without the two
+    signing mechanisms is refused at the start; there is no fallback to a key
+    outside the token. A call that does not return within `TIMEOUT_S` fails.
+    """
+
+    TIMEOUT_S = 10.0
+    NEEDED = (Mechanism.SHA256_RSA_PKCS, Mechanism.SHA256_RSA_PKCS_PSS)
+
+    def __init__(self, token: Pkcs11Token) -> None:
+        self.token = token
+        self.failures = 0
+        self._public: dict[KeyRef, rsa.RSAPublicKey] = {}
+
+    @classmethod
+    async def open(cls, token: Pkcs11Token, *, ceremony: bool = False) -> Pkcs11Rsa:
+        needed = (*cls.NEEDED, Mechanism.RSA_PKCS_KEY_PAIR_GEN) if ceremony else cls.NEEDED
+        missing = [m.name for m in needed if m not in token.mechanisms]
+        if missing:
+            raise _error(f"the token offers no {', '.join(missing)} for the signing keys")
+        return cls(token)
+
+    @staticmethod
+    def _object(ref: KeyRef) -> str:
+        return f"{ref.label}.v{ref.version}"
+
+    @staticmethod
+    def _held_rsa(key: Any, label: str) -> None:
+        a = key.get_attributes(
+            [
+                Attribute.SENSITIVE,
+                Attribute.EXTRACTABLE,
+                Attribute.NEVER_EXTRACTABLE,
+                Attribute.ALWAYS_SENSITIVE,
+                Attribute.LOCAL,
+            ]
+        )
+        if not (
+            a[Attribute.SENSITIVE]
+            and not a[Attribute.EXTRACTABLE]
+            and a[Attribute.NEVER_EXTRACTABLE]
+            and a[Attribute.ALWAYS_SENSITIVE]
+            and a[Attribute.LOCAL]
+        ):
+            raise _error(f"key {label} could leave the token")
+
+    def _pair(self, session: Session, ref: KeyRef) -> tuple[Any, Any]:
+        label = self._object(ref)
+        try:
+            private = session.get_key(ObjectClass.PRIVATE_KEY, KeyType.RSA, label=label)
+            public = session.get_key(ObjectClass.PUBLIC_KEY, KeyType.RSA, label=label)
+        except NoSuchKey:
+            raise _error("key version not available") from None
+        except MultipleObjectsReturned:
+            raise _error(f"more than one key {label} in the token") from None
+        self._held_rsa(private, label)
+        return private, public
+
+    async def _run(self, fn: Callable[[Session], T]) -> T:
+        try:
+            return await asyncio.wait_for(self.token.run(fn), self.TIMEOUT_S)
+        except TimeoutError:
+            self.failures += 1
+            raise _error("the token did not answer in time") from None
+        except RegistryError:
+            self.failures += 1
+            raise
+
+    async def public(self, ref: KeyRef) -> rsa.RSAPublicKey:
+        if ref in self._public:
+            return self._public[ref]
+
+        def go(s: Session) -> rsa.RSAPublicKey:
+            _, public = self._pair(s, ref)
+            n = int.from_bytes(public[Attribute.MODULUS], "big")
+            e = int.from_bytes(public[Attribute.PUBLIC_EXPONENT], "big")
+            key = rsa.RSAPublicNumbers(e, n).public_key()
+            if key.key_size != RSA_BITS:
+                raise _error("the token returned an unexpected key")
+            return key
+
+        self._public[ref] = key = await self._run(go)
+        return key
+
+    async def check(self, ref: KeyRef) -> None:
+        await self._run(lambda s: self._pair(s, ref))
+        await self.public(ref)
+
+    async def sign(self, ref: KeyRef, algorithm: str, message: bytes) -> bytes:
+        check_algorithm(algorithm)
+
+        def go(s: Session) -> bytes:
+            private, _ = self._pair(s, ref)
+            if algorithm == PS256:
+                return bytes(
+                    private.sign(
+                        message,
+                        mechanism=Mechanism.SHA256_RSA_PKCS_PSS,
+                        mechanism_param=(Mechanism.SHA256, MGF.SHA256, SALT_BYTES),
+                    )
+                )
+            return bytes(private.sign(message, mechanism=Mechanism.SHA256_RSA_PKCS))
+
+        signature = await self._run(go)
+        if len(signature) != RSA_BITS // 8:
+            raise _error("the token returned no signature")
+        return signature
+
+    # --- the ceremony -------------------------------------------------------
+
+    async def create_version(self, label: str, version: int) -> KeyRef:
+        """Generate the pair in the token; an object of that label is never replaced."""
+        ref = KeyRef(label, version)
+        name = self._object(ref)
+
+        def go(s: Session) -> None:
+            if list(s.get_objects({Attribute.LABEL: name})):
+                raise _error(f"a key {name} exists already in the token, nothing created")
+            s.generate_keypair(
+                KeyType.RSA,
+                RSA_BITS,
+                label=name,
+                store=True,
+                public_template={Attribute.TOKEN: True},
+                private_template={
+                    Attribute.TOKEN: True,
+                    Attribute.PRIVATE: True,
+                    Attribute.SENSITIVE: True,
+                    Attribute.EXTRACTABLE: False,
+                    Attribute.SIGN: True,
+                },
+                capabilities=MechanismFlag.SIGN | MechanismFlag.VERIFY,
+            )
+            try:
+                self._held_rsa(self._pair(s, ref)[0], name)
+            except RegistryError:
+                for obj in list(s.get_objects({Attribute.LABEL: name})):
+                    obj.destroy()
+                raise
+
+        await self._run(go)
+        await self.public(ref)
+        return ref
+
+    async def retire(self, ref: KeyRef, *, keep_from: int | None) -> bool:
+        """Destroy the pair in the token; the certificate of it is useless afterwards."""
+        name = self._object(ref)
+
+        def go(s: Session) -> int:
+            objects = list(s.get_objects({Attribute.LABEL: name}))
+            for obj in objects:
+                obj.destroy()
+            return len(objects)
+
+        if await self._run(go) == 0:
+            raise _error("key version not available")
+        self._public.pop(ref, None)
+        return True

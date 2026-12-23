@@ -1,0 +1,273 @@
+"""RSA signing keys for client assertions, held by a key service.
+
+A second interface next to `KeyProvider` (wrapping) and `Signer` (journal
+marks). It has two parts with different holders:
+
+- `AssertionKeys` is the service part: sign and read the public key of a key
+  version. The running registry holds nothing else, and neither provider
+  offers more to it than that.
+- `CeremonyKeys` is the part of the operator's command (`m365-key`): make a
+  key version, retire one. It needs credentials the service never has.
+
+The private key never exists outside the key service. `OpenBaoRsa` signs
+with the Transit engine, `hsm.Pkcs11Rsa` in a PKCS#11 token. The provider
+`file` cannot hold such a key and is refused.
+
+Every call fails closed: an unreachable or refusing key service ends in
+`CONNECT-KEYS` after a bounded time, there is no local fallback, and the
+text names the operation only, never a token, a signature or a key value.
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import httpx
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from papaia_connect.model import RegistryError
+
+log = logging.getLogger("papaia_connect.keys")
+
+PS256, RS256 = "PS256", "RS256"
+ALGORITHMS = (PS256, RS256)
+RSA_BITS = 2048
+# The salt of PS256 is as long as the hash (RFC 7518 section 3.5).
+SALT_BYTES = 32
+LABEL = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+TIMEOUT_S = 3.0
+# One try and at most one more; a repeated signature is harmless.
+ATTEMPTS = 2
+RETRY_STATUS = frozenset({502, 503, 504})
+
+
+def key_error(detail: str) -> RegistryError:
+    return RegistryError("CONNECT-KEYS", detail)
+
+
+def valid_label(label: str) -> str:
+    if not isinstance(label, str) or not LABEL.fullmatch(label):
+        raise key_error("invalid key label")
+    return label
+
+
+@dataclass(frozen=True)
+class KeyRef:
+    """One version of a signing key: the label of the key and its version.
+
+    The version is always passed explicitly, never "latest": a certificate
+    belongs to one version, and so does its thumbprint in the header.
+    """
+
+    label: str
+    version: int
+
+    def __post_init__(self) -> None:
+        valid_label(self.label)
+        if not isinstance(self.version, int) or self.version < 1:
+            raise key_error("invalid key version")
+
+
+class AssertionKeys(Protocol):
+    """The part of the running service."""
+
+    async def public(self, ref: KeyRef) -> rsa.RSAPublicKey: ...
+
+    async def sign(self, ref: KeyRef, algorithm: str, message: bytes) -> bytes:
+        """The signature of `message`: PS256 (PSS, MGF1 SHA-256, salt of 32 bytes) or
+        RS256 (PKCS#1 v1.5), both over SHA-256, always with these parameters."""
+        ...
+
+    async def check(self, ref: KeyRef) -> None:
+        """Raises unless the key is still one that cannot leave the key service."""
+        ...
+
+
+class CeremonyKeys(AssertionKeys, Protocol):
+    """The part of the operator's command."""
+
+    async def create_version(self, label: str, version: int) -> KeyRef:
+        """A new key pair in the key service; `version` must be the next one of `label`."""
+        ...
+
+    async def retire(self, ref: KeyRef, *, keep_from: int | None) -> bool:
+        """Make the version unusable; True when it is removed, False when only blocked.
+
+        `keep_from` is the lowest version that stays (Transit blocks everything below it).
+        """
+        ...
+
+
+def check_algorithm(algorithm: str) -> str:
+    if algorithm not in ALGORITHMS:
+        raise key_error("unknown signature algorithm")
+    return algorithm
+
+
+def public_from_pem(pem: str) -> rsa.RSAPublicKey:
+    try:
+        key = serialization.load_pem_public_key(pem.encode())
+    except ValueError:
+        raise key_error("the key service returned no public key") from None
+    if not isinstance(key, rsa.RSAPublicKey) or key.key_size != RSA_BITS:
+        raise key_error("the key service returned an unexpected key")
+    return key
+
+
+class OpenBaoRsa:
+    """RSA keys in the Transit engine of OpenBao (or a compatible server).
+
+    The token is the one of the service (`OpenBaoRsa` signs and reads the key
+    and nothing else) or the one of the manager (the ceremony); the policies
+    under `deploy/openbao` give each exactly its part. Protection against a
+    key that was made exportable is the manager's policy, not the flag: `check`
+    refuses a key that shows the flag, but cannot know about one that was
+    exported while it showed `false`.
+    """
+
+    def __init__(self, http: httpx.AsyncClient, *, token: str, mount: str = "transit") -> None:
+        self.http, self._token, self.mount = http, token, mount
+        self.failures = 0
+        self._public: dict[KeyRef, rsa.RSAPublicKey] = {}
+
+    async def _call(
+        self, op: str, method: str, path: str, body: dict[str, Any] | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        """(status, data) of an answer; raises CONNECT-KEYS when the service does not answer.
+
+        The text holds `op` only: neither the token nor a value of the body.
+        """
+        status = 0
+        for _ in range(ATTEMPTS):
+            try:
+                r = await self.http.request(
+                    method,
+                    f"/v1/{self.mount}/{path}",
+                    json=body,
+                    headers={"X-Vault-Token": self._token},
+                    timeout=TIMEOUT_S,
+                )
+            except httpx.HTTPError as exc:
+                status = 0
+                log.warning("key service did not answer op=%s error=%s", op, type(exc).__name__)
+                continue
+            status = r.status_code
+            if status in RETRY_STATUS:
+                log.warning("key service unavailable op=%s status=%d", op, status)
+                continue
+            try:
+                payload = r.json() if r.content else {}
+            except ValueError:
+                payload = {}
+            data = payload.get("data") if isinstance(payload, dict) else None
+            return status, data if isinstance(data, dict) else {}
+        self.failures += 1
+        raise key_error(f"key service unavailable ({op})")
+
+    async def _ok(
+        self, op: str, method: str, path: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        status, data = await self._call(op, method, path, body)
+        if status != 200 or not data:  # noqa: PLR2004
+            self.failures += 1
+            log.warning("key service refused op=%s status=%d", op, status)
+            raise key_error(f"key service refused {op}")
+        return data
+
+    async def _key(self, op: str, label: str) -> dict[str, Any]:
+        return await self._ok(op, "GET", f"keys/{valid_label(label)}")
+
+    async def public(self, ref: KeyRef) -> rsa.RSAPublicKey:
+        if ref in self._public:
+            return self._public[ref]
+        data = await self._key("read key", ref.label)
+        entry = (data.get("keys") or {}).get(str(ref.version))
+        if (
+            data.get("type") != f"rsa-{RSA_BITS}"
+            or not isinstance(entry, dict)
+            or int(data.get("min_decryption_version") or 1) > ref.version
+        ):
+            raise key_error("key version not available")
+        self._public[ref] = key = public_from_pem(str(entry.get("public_key", "")))
+        return key
+
+    async def check(self, ref: KeyRef) -> None:
+        data = await self._key("read key", ref.label)
+        if data.get("exportable") is not False or data.get("allow_plaintext_backup") is not False:
+            raise key_error(f"key {ref.label} can leave the key service")
+        await self.public(ref)
+
+    async def sign(self, ref: KeyRef, algorithm: str, message: bytes) -> bytes:
+        # Every parameter is set here, none is left to the default of the
+        # server: its default is PSS with the largest salt, which Entra
+        # does not take. The message goes in the body, never in the path,
+        # and there is no `batch_input`.
+        body: dict[str, Any] = {
+            "input": base64.b64encode(message).decode(),
+            "hash_algorithm": "sha2-256",
+            "key_version": ref.version,
+        }
+        if check_algorithm(algorithm) == PS256:
+            body |= {"signature_algorithm": "pss", "salt_length": "hash"}
+        else:
+            body["signature_algorithm"] = "pkcs1v15"
+        data = await self._ok("sign", "POST", f"sign/{ref.label}", body)
+        prefix, _, blob = str(data.get("signature", "")).partition(f"vault:v{ref.version}:")
+        if prefix or not blob:
+            raise key_error("the key service signed with another version")
+        try:
+            signature = base64.b64decode(blob, validate=True)
+        except ValueError:
+            raise key_error("the key service returned no signature") from None
+        if len(signature) != RSA_BITS // 8:
+            raise key_error("the key service returned no signature")
+        return signature
+
+    # --- the ceremony: a manager's token only -------------------------------
+
+    async def create_version(self, label: str, version: int) -> KeyRef:
+        """The first version creates the key (`exportable` stays at its default, false),
+        every further one rotates it; the key is read back and must show what is expected."""
+        valid_label(label)
+        status, data = await self._call("read key", "GET", f"keys/{label}")
+        if version == 1:
+            if status == 200 and data:  # noqa: PLR2004
+                raise key_error(f"key {label} exists already, nothing created")
+            # `exportable` and `allow_plaintext_backup` are not sent: the manager's
+            # policy forbids the parameters in any value, and false is the default.
+            await self._ok("create key", "POST", f"keys/{label}", {"type": f"rsa-{RSA_BITS}"})
+        else:
+            if status != 200 or int(data.get("latest_version", 0)) != version - 1:  # noqa: PLR2004
+                raise key_error(f"key {label} is not at version {version - 1}")
+            await self._ok("rotate key", "POST", f"keys/{label}/rotate")
+        ref = KeyRef(label, version)
+        data = await self._key("read key", label)
+        if int(data.get("latest_version", 0)) != version:
+            raise key_error(f"key {label} is not at version {version}")
+        await self.check(ref)
+        return ref
+
+    async def retire(self, ref: KeyRef, *, keep_from: int | None) -> bool:
+        """Block every version below `keep_from`, then try to trim them away.
+
+        Transit blocks by a floor, so only the lowest version can be retired.
+        """
+        if keep_from is None or keep_from <= ref.version:
+            raise key_error("a Transit key retires its lowest version, the next one stays")
+        await self._ok(
+            "retire key", "POST", f"keys/{ref.label}/config", {"min_decryption_version": keep_from}
+        )
+        self._public.pop(ref, None)
+        # `trim` is not known to work on every server; a version that stays is blocked.
+        try:
+            status, _ = await self._call(
+                "trim key", "POST", f"keys/{ref.label}/trim", {"min_available_version": keep_from}
+            )
+        except RegistryError:
+            return False
+        return status in (200, 204)

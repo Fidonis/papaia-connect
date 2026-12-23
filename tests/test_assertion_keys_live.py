@@ -397,3 +397,63 @@ def test_the_service_login_reads_the_key_versions_and_writes_none() -> None:
             await svc.close()
 
     run(go())
+
+
+def test_the_command_runs_from_the_environment_with_both_tokens(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`m365-key` as the container runs it: environment variables, owner login, manager token."""
+    from papaia_connect.main import command  # noqa: PLC0415
+
+    bao = Bao()
+    application = f"t{uuid.uuid4().hex[:8]}"
+    label = f"m365-{application}"
+    for policy, name in (
+        (bao.sign_policy, "connect-m365-sign.hcl"),
+        (bao.manage_policy, "connect-m365-manage.hcl"),
+    ):
+        text = (POLICIES / name).read_text().replace(EXAMPLE, label)
+        assert bao.call("PUT", f"sys/policies/acl/{policy}", {"policy": text}, ROOT)[0] == 204
+    # the key of the journal marks of this run, and the files of the three tokens
+    mark_key = f"journal-{uuid.uuid4().hex[:8]}"
+    assert bao.call("POST", f"transit/keys/{mark_key}", {"type": "hmac", "key_size": 48}, ROOT)[
+        0
+    ] in (
+        200,
+        204,
+    )
+    files = {}
+    for name, value in (("marks", ROOT), ("manager", bao.manage_token)):
+        files[name] = tmp_path / name
+        files[name].write_text(value)
+        files[name].chmod(0o600)
+    env = {
+        "CONNECT_KEY_PROVIDER": "openbao",
+        "CONNECT_OPENBAO_URL": BAO,
+        "CONNECT_OPENBAO_TOKEN_FILE": str(files["marks"]),
+        "CONNECT_OPENBAO_JOURNAL_KEY": mark_key,
+        "CONNECT_M365_MANAGER_TOKEN_FILE": str(files["manager"]),
+        "CONNECT_MIGRATE_DB_URL": DSN,
+    }
+    asyncio.run(migrate(DSN))
+    assert command(["m365-key", "create", application], env) == 0
+    assert "to carry it out" in capsys.readouterr().out
+    assert command(["m365-key", "list", application], env) == 0
+    assert capsys.readouterr().out == ""  # the dry run made nothing
+    confirm = ["--confirm", "--operator", "ops-anna", "--reason", "end to end"]
+    assert command(["m365-key", "create", application, *confirm], env) == 0
+    out = capsys.readouterr().out
+    assert "x5t#S256:" in out and "BEGIN CERTIFICATE" in out
+    assert command(["m365-key", "activate", application, "1", *confirm], env) == 0
+    assert command(["m365-key", "list", application], env) == 0
+    assert f"{application} v1 active openbao {label}" in capsys.readouterr().out
+    # a wrong manager token ends in a clear refusal, without the token
+    files["manager"].write_text("s.wrong-manager-token")
+    assert command(["m365-key", "create", application, *confirm], env) == 1
+    printed = capsys.readouterr().out
+    assert "not done: CONNECT-KEYS" in printed and "s.wrong-manager-token" not in printed
+    # the provider file cannot make signing keys
+    assert (
+        command(["m365-key", "create", application], {**env, "CONNECT_KEY_PROVIDER": "file"}) == 1
+    )
+    assert "file cannot hold signing keys" in capsys.readouterr().out

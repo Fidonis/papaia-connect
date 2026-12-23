@@ -16,7 +16,8 @@ selbst; Entscheidung und Begründung: `docs/adr/0004-target-m365-signed-client-a
   `EXTRACTABLE=false`, `NEVER_EXTRACTABLE`, `ALWAYS_SENSITIVE` und `LOCAL`.
   Der Anbieter lehnt einen Schlüssel ab, der diese Merkmale nicht hat
   (Hardwaremodul: vor jeder Signatur; OpenBao: bei der Prüfung `check`, die der
-  Dienst beim Start und vor der Nutzung eines Schlüssels aufruft).
+  Dienst mit dem Ziel `m365` vor der Nutzung eines Schlüssels aufruft; bis dahin
+  ist sie nicht im Start verdrahtet).
 - **Bei OpenBao schützt die Policy, nicht das Merkmal.** `exportable` lässt
   sich von `false` auf `true` umstellen, wenn jemand die Konfiguration des
   Schlüssels schreiben darf, und nie zurück (die Rückstellung antwortet mit 200
@@ -42,8 +43,11 @@ selbst; Entscheidung und Begründung: `docs/adr/0004-target-m365-signed-client-a
 
 Das Dienst-Token ist nicht das des AES- und HMAC-Pfades
 (`CONNECT_OPENBAO_TOKEN_FILE`), und das Verwalter-Token liegt nie im Dienst:
-Ein Register, in dessen Umgebung `CONNECT_M365_MANAGER_TOKEN_FILE` oder
-`CONNECT_M365_MANAGER_PKCS11_PIN_FILE` gesetzt ist, startet nicht. Die
+Die Fabrik der Schlüsselanbieter (`assertion_keys_from_env`) lehnt eine
+Umgebung des Dienstes ab, in der `CONNECT_M365_MANAGER_TOKEN_FILE` oder
+`CONNECT_M365_MANAGER_PKCS11_PIN_FILE` gesetzt ist. Der Start des Dienstes ruft
+sie erst mit dem Ziel `m365` selbst auf; bis dahin ist diese Sperre nicht im
+Start verdrahtet. Die
 Token-Dateien sind für Gruppe und andere nicht lesbar (Modus 0600).
 
 ## OpenBao: Policies und Token
@@ -175,9 +179,18 @@ Besonderheiten beim Sperren:
 - **OpenBao** sperrt nur durch eine Untergrenze (`min_decryption_version` und
   `min_encryption_version`) und kürzt danach mit `trim`. Es lässt sich daher
   nur die **niedrigste** noch signierende Version ausmustern, und nur, solange
-  eine höhere bleibt. Eine nur versehentlich angelegte oberste Version bleibt
-  stehen, bis eine neue angelegt und umgeschaltet ist. Meldet die Ausgabe
-  `removed: false`, ist die Version gesperrt, aber nicht entfernt.
+  eine höhere bleibt. Meldet die Ausgabe `removed: false`, ist die Version
+  gesperrt, aber nicht entfernt.
+- **Grenze bei OpenBao:** Eine höhere Version lässt sich nicht ausmustern.
+  Wurde nach `activate 2` auf Version 1 zurückgeschaltet, kann Version 2 nicht
+  ausgemustert werden; und eine Version 2, deren Zertifikat der Kunde nie
+  hochlädt, bleibt `successor`. Solange sie steht, legt `create` keine neue
+  Version an (höchstens eine `successor`, höchstens zwei signierend). Der
+  einzige Weg heraus ist dann, die Version doch zu verwenden, sobald ihr
+  Zertifikat beim Kunden wirkt. Vor einem Rückschalten oder einem Anlegen ohne
+  gesicherten Upload also bedenken, dass es bei OpenBao nicht zurückgenommen
+  wird; ein Schlüssel im Hardwaremodul hat diese Grenze nicht. Offen für die
+  Entscheidung (ADR 0004, Ausmustern einer Version).
 - **PKCS#11** vernichtet das Schlüsselpaar im Token. Das ist nicht umkehrbar.
 - Ein Befehl, der den Schlüssel angelegt, aber nicht in die Datenbank
   geschrieben hat (etwa bei einem Datenbankfehler), nennt Schlüsselname und

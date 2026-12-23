@@ -38,9 +38,10 @@ def valid_guid(value: object, what: str) -> str:
     return text
 
 
-def valid_resources(value: object) -> str:
-    """The resources the customer released, checked and in canonical form (version 1)."""
-    return canonical_resources(value)
+def valid_resources(value: object, cloud: str) -> str:
+    """The resources the customer released, checked against the cloud of the application,
+    in canonical form (version 1)."""
+    return canonical_resources(value, cloud)
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,7 @@ class Signing:
         self.handed = 0
         self.refused: dict[str, int] = {}
         self.check_failures = 0
+        self.unreadable = 0  # hand-overs refused: the stored resources cannot be read
 
     def halted(self) -> bool:
         """The platform halt is on (a missing or broken halt folder counts as on)."""
@@ -197,6 +199,8 @@ class Signing:
         for code, n in sorted(self.refused.items()):
             out.append(f'connect_m365_refusals_total{{code="{code}"}} {n}')
         out += [
+            "# TYPE connect_m365_unreadable_resources_total counter",
+            f"connect_m365_unreadable_resources_total {self.unreadable}",
             "# TYPE connect_m365_rate_refusals_total counter",
             f"connect_m365_rate_refusals_total {self.refused.get('CONNECT-RATE', 0)}",
         ]

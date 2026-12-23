@@ -62,7 +62,7 @@ def test_the_canonical_form_is_sorted_lower_case_and_compact() -> None:
             "version": 1,
             "areas": [
                 area(site=SITE2.upper(), drive=DRIVE2, effects=["write", "read"]),
-                area(folder=FOLDER),
+                area(folder=FOLDER, effects=["write"]),
                 area(),
             ],
         },
@@ -77,6 +77,7 @@ def test_the_canonical_form_is_sorted_lower_case_and_compact() -> None:
         (SITE, DRIVE, None),
         (SITE, DRIVE, FOLDER),
     ]
+    assert parsed["areas"][2]["effects"] == ["write"]
     assert parsed["areas"][0]["effects"] == ["read", "write"]
     assert canonical_resources(text) == text
 
@@ -153,6 +154,28 @@ def test_a_list_may_be_empty_and_a_missing_list_is_empty() -> None:
         doc(areas=[area(effects=["*"])]),
         doc(areas=[area(effects=["READ"])]),
         doc(areas=[area(effects=[1])]),
+        # R1: only the hosts of the cloud of the application (worldwide) are accepted
+        doc(areas=[area(site=SITE.replace("sharepoint.com", "sharepoint.us"))]),
+        doc(areas=[area(site=SITE.replace("sharepoint.com", "sharepoint.cn"))]),
+        doc(areas=[area(site=SITE.replace("sharepoint.com", "sharepoint-mil.us"))]),
+        # R2: no folding of what is not ASCII, no stripping of white space
+        doc(areas=[area(site=SITE.replace("example", "e\u212aample"))]),
+        doc(areas=[area(site="\u00a0" + SITE)]),
+        doc(areas=[area(site=SITE + "\n")]),
+        doc(areas=[area(site=" " + SITE)]),
+        doc(areas=[area(drive=DRIVE + "\u00e4")]),
+        doc(areas=[area(folder=FOLDER + "\u212a")]),
+        doc(mailboxes=["\u212aim@example.test"]),
+        doc(mailboxes=[" team@example.test"]),
+        doc(mailboxes=["team@example.test\n"]),
+        doc(mailboxes=["team@example.test\u00a0"]),
+        # R3: the host of the admin centre is no team resource, like the host of OneDrive
+        doc(areas=[area(site=SITE.replace("example", "example-admin"))]),
+        doc(areas=[area(site=SITE.replace("example", "a-admin-b-admin"))]),
+        # R5: an entry for a folder that adds nothing to the entry of its library
+        doc(areas=[area(effects=["read", "write"]), area(folder=FOLDER, effects=["read"])]),
+        doc(areas=[area(effects=["read"]), area(folder=FOLDER, effects=["read"])]),
+        doc(areas=[area(effects=["write"]), area(folder=FOLDER, effects=["write"])]),
     ],
 )
 def test_what_does_not_fit_is_refused_with_connect_invalid(text: str) -> None:
@@ -181,6 +204,28 @@ def test_a_detail_never_names_the_value() -> None:
     with pytest.raises(RegistryError) as exc:
         canonical_resources(doc(mailboxes=["secret-name@*.example.test"]))
     assert "secret-name" not in str(exc.value)
+
+
+def test_a_folder_that_adds_an_effect_or_stands_in_another_library_is_accepted() -> None:
+    both = [area(effects=["read"]), area(folder=FOLDER, effects=["write"])]
+    assert len(json.loads(canonical_resources(doc(areas=both)))["areas"]) == 2
+    other = [area(effects=["read", "write"]), area(drive=DRIVE2, folder=FOLDER, effects=["read"])]
+    assert len(json.loads(canonical_resources(doc(areas=other)))["areas"]) == 2
+    only_folders = [area(folder=FOLDER, effects=["read"])]
+    assert len(json.loads(canonical_resources(doc(areas=only_folders)))["areas"]) == 1
+
+
+def test_the_host_follows_the_cloud_and_a_cloud_without_a_known_host_is_refused() -> None:
+    assert canonical_resources(RESOURCES, "worldwide") == RESOURCES
+    refused_cloud = doc(areas=[area(site=SITE.replace("sharepoint.com", "sharepoint.us"))])
+    with pytest.raises(RegistryError):
+        canonical_resources(refused_cloud, "worldwide")
+    for cloud in ("usgov", "china", ""):
+        with pytest.raises(RegistryError):
+            canonical_resources(RESOURCES, cloud)
+    # No area, no host: the check of the cloud still stands, so nothing slips through.
+    with pytest.raises(RegistryError):
+        canonical_resources(doc(areas=[]), "usgov")
 
 
 # --- the older text -----------------------------------------------------------------
@@ -415,3 +460,48 @@ def test_journal_and_audit_hold_counts_and_no_identifier(
     )
     for identifier in ("team@example.test", SITE, SITE.split(",")[1], DRIVE, FOLDER, "sharepoint"):
         assert identifier not in everything, identifier
+
+
+# --- an account whose text cannot be read (R4) -----------------------------------
+
+
+def break_resources(w: World, text: str) -> None:
+    [stored] = asyncio.run(w.store.accounts())
+    asyncio.run(w.store.put_account(replace(stored, resources=text), None))
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["not json", '{"mailboxes": ["a@example.test"], "sites": ["x"]}', '{"version": 2}', '"x"'],
+)
+def test_the_hand_over_of_an_unreadable_account_is_refused_not_answered_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    w, _, app, account = make_world(tmp_path, monkeypatch)
+    break_resources(w, text)
+    signed = len(w.assertions())
+    with caplog.at_level(logging.WARNING):
+        for nonce in ("n-1", "n-2", "n-3"):
+            r, _ = w.use_own(account, nonce=nonce)
+            assert r.status_code == 409, r.text
+            assert r.json()["code"] == "CONNECT-STATE" and r.json()["retryable"] is False
+    assert len(w.assertions()) == signed  # nothing was signed
+    # The warning of the log: once for the account, not for every call.
+    assert len([m for m in caplog.messages if account in m and "cannot be read" in m]) <= 1
+    assert "sites" not in caplog.text and "a@example.test" not in caplog.text
+    [entry, *_] = w.journal("m365.assertion.refused")
+    assert entry.facts["code"] == "CONNECT-STATE" and entry.facts["account"] == account
+    metrics = w.call("GET", "/metrics", "m365").text
+    assert "connect_m365_unreadable_resources_total 3" in metrics
+    assert 'connect_m365_refusals_total{code="CONNECT-STATE"} 3' in metrics
+    # The operator mends it with a change of the resources; the next hand-over works.
+    r = w.call(
+        "PATCH", f"/api/v1/service-owned/accounts/{account}", "dora", json={"resources": RESOURCES}
+    )
+    assert r.status_code == 200
+    assert handed(w, account, "n-9")["resources"] == RESOURCES
+
+
+def test_the_metric_has_no_label_and_the_alert_rule_names_it() -> None:
+    rules = (Path(__file__).parent.parent / "deploy" / "alerts" / "m365.rules.yaml").read_text()
+    assert "connect_m365_unreadable_resources_total" in rules

@@ -65,7 +65,12 @@ from papaia_connect.m365 import (
 from papaia_connect.m365 import (
     SERVICE as M365_SERVICE,
 )
-from papaia_connect.m365_resources import handover_resources, resource_counts
+from papaia_connect.m365_resources import (
+    handover_resources,
+    read_resources,
+    resource_counts,
+    warn_once,
+)
 from papaia_connect.model import (
     ASSERTION_FORMATS,
     CONSENT_MISSING,
@@ -839,7 +844,7 @@ class Registry:
             by.subject,
             "",
             found.id,
-            valid_resources(resources),
+            valid_resources(resources, found.cloud),
         )
         refer("account", account.id)
         await self.store.put_account(account, None)
@@ -882,7 +887,10 @@ class Registry:
             account = replace(account, label=label)
             changed.append("label")
         if resources is not None:
-            account = replace(account, resources=valid_resources(resources))
+            application = await self.store.application(account.application)
+            if application is None:
+                raise RegistryError("CONNECT-INVALID", "application")
+            account = replace(account, resources=valid_resources(resources, application.cloud))
             changed.append("resources")
         refer("account", account.id)
         await self.store.put_account(account, None)
@@ -1207,6 +1215,14 @@ class Registry:
             raise RegistryError("CONNECT-INVALID", "client nonce")
         if call.target.state != "approved":
             raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
+        if read_resources(call.account.resources, call.account.id) is None:
+            # Nothing is signed for an account whose released resources cannot be read: an
+            # empty answer would look like a working account that may reach nothing. The
+            # operator changes `resources` (docs/betrieb/microsoft-365-anwendungen.md).
+            if self.signing is not None:
+                self.signing.unreadable += 1
+            warn_once(call.account.id, "resources cannot be read: the hand-over is refused")
+            raise RegistryError("CONNECT-STATE", "resources")
         signing = await self._signing()
         if signing is None:
             raise RegistryError("CONNECT-KEYS", "the signing keys of m365 are not set up")

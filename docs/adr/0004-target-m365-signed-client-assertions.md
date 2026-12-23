@@ -636,7 +636,11 @@ unchanged.
   Graph v1.0 and immutable ones, not paths or display names: the site id
   `{hostname},{site collection GUID},{site GUID}` (resource `site`, property
   `id`), the `id` of a `drive` (`b!...`) and the `id` of a `driveItem`.
-  The host is exact (`<tenant>.sharepoint.com`, also `.us` and `.cn`); no
+  The host is exact (`<tenant>.sharepoint.com`, no `-my` and no `-admin`
+  host) and must fit the `cloud` of the application of the account: only
+  `worldwide` is known, so only `sharepoint.com`; a further cloud is one row of a
+  table in the code (`sharepoint.us`, `sharepoint-mil.us`, `sharepoint.cn`). No
+  non-ASCII character is folded or stripped, it is refused. No
   wildcard, so a later step can derive the egress hosts from the
   site ids. A mailbox is a lower-case SMTP address or the object id of the
   user. Unknown keys, duplicates, wildcards, malformed or overlong values and
@@ -659,4 +663,15 @@ unchanged.
 - **What stays with the add-on:** the refusal of a site, library or folder that
   is not listed, including the check that an item lies below a released
   `folder` (the registry knows ids, not the tree).
-
+- **Several entries add up.** The effects of the entries that apply to an item
+  are united; `write` does not imply `read`, so a write-only entry releases no
+  reading. An entry for a folder that adds no effect to the entry of its
+  library is refused when it is written (it has no effect, and is most likely a
+  slip). Two entries with the same site, library and folder are a duplicate.
+- **An account whose text cannot be read is refused, not emptied.** The
+  hand-over answers 409 `CONNECT-STATE` (kit class `conflict`, not retryable):
+  the state of the account conflicts with the use, while `CONNECT-INVALID`
+  would blame the caller's input and `CONNECT-KEYS` is a failure of the
+  service that is retried. Nothing is signed and no quota is used. A counter
+  without label and an alert rule make such accounts visible; the log warns
+  once an hour for each account. The operator mends it by changing `resources`.

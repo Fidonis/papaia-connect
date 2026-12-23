@@ -33,3 +33,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: Calls are refused by the rate; a caller that ignores Retry-After is looping.
+      - alert: ConnectM365UnreadableResources
+        expr: increase(connect_m365_unreadable_resources_total[1h]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: An account has resources that cannot be read; its hand-over is refused (409). Set them in version 1.

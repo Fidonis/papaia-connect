@@ -74,7 +74,7 @@ Wert.
 | `version` | immer `1` |
 | `mailboxes` | SMTP-Adresse (klein geschrieben) oder Objekt-ID des Benutzers; höchstens 100 |
 | `areas` | höchstens 50 Bereiche |
-| `areas[].site` | Site-ID von Microsoft Graph: `<Host>,<GUID der Sammlung>,<GUID der Site>`; der Host ist genau `<Mandant>.sharepoint.com` (auch `.us`, `.cn`), kein Platzhalter, kein Port, kein `-my` (OneDrive) |
+| `areas[].site` | Site-ID von Microsoft Graph: `<Host>,<GUID der Sammlung>,<GUID der Site>`; der Host ist genau `<Mandant>.sharepoint.com`, kein Platzhalter, kein Port, kein `-my` (OneDrive) und kein `-admin` (Admin-Center); er muss zur `cloud` der Anwendung des Kontos passen (heute nur `worldwide`, also `sharepoint.com`) |
 | `areas[].drive` | ID der Bibliothek (`drive`), `b!…`; Groß- und Kleinschreibung zählt |
 | `areas[].folder` | optional, ID des Ordners (`driveItem`) in dieser Bibliothek, kein Pfad; fehlt er, gilt die ganze Bibliothek |
 | `areas[].effects` | `read`, `write` oder beide; `write` schließt `read` nicht ein |
@@ -93,23 +93,44 @@ abgelehnt, nicht erraten.
 Abgelehnt werden: unbekannte Schlüssel, doppelte Schlüssel im JSON, doppelte
 Postfächer (nach dem Kleinschreiben) und doppelte Bereiche (gleiche Site,
 Bibliothek und gleicher Ordner), Platzhalter (`*`, `?`, `%`), falsch geformte
-Kennungen, mehr als 100 Postfächer oder 50 Bereiche, mehr als 15 KiB, eine
+Kennungen, jedes Zeichen außerhalb von ASCII und Leerraum um einen Wert (wird
+abgelehnt, nicht gefaltet oder entfernt), mehr als 100 Postfächer oder 50 Bereiche, mehr als 15 KiB, eine
 unbekannte `version`, ein Text ohne `version`. Ein Bereich der ganzen Bibliothek
 und ein Bereich eines Ordners darin sind verschiedene Einträge; wo beide gelten,
-gilt die Vereinigung ihrer Wirkungen.
+gilt die Vereinigung ihrer Wirkungen. Ein Ordner-Eintrag, dessen Wirkungen
+die Bibliothek schon hat (Bibliothek `read` und `write`, Ordner `read`), ändert
+nichts und wird abgelehnt: vermutlich ein Irrtum. Ordner `write` unter Bibliothek
+`read` ist zulässig.
+
+Die Hosts anderer Clouds (US Government GCC High `sharepoint.us`, DoD
+`sharepoint-mil.us`, China `sharepoint.cn`) nimmt das Register erst an, wenn eine
+Anwendung diese Cloud kennt; bis dahin lehnt es sie ab.
 
 **Der ältere Text** (`{"mailboxes": [...]}` oder eine Liste von Postfächern, ohne
 `version`) bleibt gespeichert, wie er ist, und wird beim Lesen als Version 1 ohne
 Bereiche gedeutet: Die Übergabe und die Listen zeigen dessen kanonische Form.
-Was darin kein Postfach ist, entfällt; was sich nicht lesen lässt, gibt nichts frei
-(Warnung im Log mit der Konto-ID). Der ältere Text gibt nie mehr frei, als er
-nennt. Neu geschrieben wird nur Version 1: Wer `resources` ändert, ersetzt den
+Was darin kein Postfach ist, entfällt (Warnung im Log mit der Konto-ID, höchstens
+einmal je Stunde und Konto). Der ältere Text gibt nie mehr frei, als er nennt. Neu geschrieben wird nur Version 1: Wer `resources` ändert, ersetzt den
 älteren Text durch Version 1; `PATCH` mit nur `label` lässt ihn unberührt.
 
 Journal und Audit bekommen keine Kennungen, nur die Anzahl: `account.added` und
 `account.changed` (bei geänderten `resources`) tragen `mailboxes` und `areas` als Zahlen.
 Eine Änderung wirkt bei der nächsten Übergabe; bereits ausgegebene Zusicherungen
 und Zugriffstoken ruft sie nicht zurück.
+
+### Konto mit unlesbarem Text beheben
+
+Lässt sich der gespeicherte Text eines Kontos nicht lesen (zusätzlicher Schlüssel,
+kein JSON, unbekannte `version`), antwortet die Übergabe **nicht** mit leeren
+Ressourcen, sondern mit 409 `CONNECT-STATE` (Klasse `conflict`, nicht
+wiederholbar): Der Zustand des Kontos verträgt sich nicht mit der Übergabe, die
+Eingabe des Aufrufers ist nicht falsch. Es wird nichts signiert und nichts auf das
+Kontingent gezählt. Erkennen: Zähler `connect_m365_unreadable_resources_total`
+(ohne Label), Alarmregel `ConnectM365UnreadableResources`, Journal-Eintrag
+`m365.assertion.refused` mit `code` `CONNECT-STATE` und der Konto-ID. Beheben:
+`PATCH /api/v1/service-owned/accounts/{id}` mit `resources` in Version 1; die
+nächste Übergabe geht durch. Die Liste `GET`/`use/own/accounts` zeigt solche
+Konten mit leeren Ressourcen.
 
 ## Wer eine Zusicherung bekommt
 
@@ -140,6 +161,7 @@ Aufruf ein frischer Empfängerschlüssel und eine frische Nonce. Antwort 200:
 | `CONNECT-FORBIDDEN` | 403 | nein | eine Person oder falsche Rolle ruft auf: Konfigurationsfehler |
 | `CONNECT-NOT-ALLOWED` | 403 | nein | Konto fremd oder unbekannt (gleiche Antwort): nicht wiederholen |
 | `CONNECT-INVALID` | 422 | nein | unbekanntes oder doppeltes Feld, unbrauchbarer Empfängerschlüssel |
+| `CONNECT-STATE` | 409 | nein | die gespeicherten `resources` des Kontos sind unlesbar: der Betreiber ändert sie (siehe „Konto mit unlesbarem Text beheben“) |
 | `CONNECT-RATE` | 429 | ja | **`Retry-After` (60 s) abwarten**; eine abgelehnte Anfrage zählt nicht gegen die Obergrenze, wird aber gemeldet |
 | `CONNECT-SERVICE-HELD` | 429 | nein | gesperrt, bis eine Person freigibt; nicht wiederholen. Beide 429 am `code` unterscheiden, nicht am Status |
 | `CONNECT-KEYS` | 503 | ja | kein aktiver Schlüssel, Zertifikat abgelaufen, Schlüsseldienst oder Datenbank nicht erreichbar, Aufbau der Zusicherung gescheitert; kein `Retry-After`, eigener Backoff |

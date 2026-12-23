@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import Any
 
 from papaia_connect.model import RegistryError
@@ -39,12 +40,31 @@ _GUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 GUID = re.compile(_GUID)
 # An SMTP address (lower case) or the object id of the user, which never changes.
 MAILBOX = re.compile(r"[a-z0-9._+'-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
-# `<tenant>.sharepoint.com` and the sovereign clouds: exactly three labels, no wildcard, no
-# port. The OneDrive hosts (`<tenant>-my`) are no team resources and stay out.
-SITE = re.compile(
-    rf"(?![a-z0-9-]*-my\.)[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?\.sharepoint\.(?:com|us|cn),"
-    rf"{_GUID},{_GUID}"
-)
+# The host of a site depends on the cloud of the application of the account. Only the
+# worldwide cloud is known to an application today; another cloud is one row here once
+# an application can name it. The suffixes of the others, from the endpoint lists of
+# Microsoft 365 (SharePoint Online and OneDrive for Business) and the national clouds of
+# https://learn.microsoft.com/en-us/graph/deployments:
+#   US Government GCC High   `*.sharepoint.us`
+#   US Government DoD        `*.sharepoint-mil.us`
+#   China (21Vianet)         `*.sharepoint.cn`
+# (learn.microsoft.com/en-us/microsoft-365/enterprise/: the pages
+# microsoft-365-u-s-government-gcc-high-endpoints, microsoft-365-u-s-government-dod-endpoints
+# and urls-and-ip-address-ranges-21vianet, section "SharePoint Online and OneDrive")
+# GCC (the US Government cloud that shares the global endpoints) uses `sharepoint.com`.
+SITE_SUFFIX = {"worldwide": "sharepoint.com"}
+# `<tenant>.<suffix>`: exactly three labels, no wildcard, no port. The hosts of OneDrive
+# (`<tenant>-my`) and of the admin centre (`<tenant>-admin`) are no team resources.
+_TENANT = r"(?![a-z0-9-]*-(?:my|admin)\.)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+
+
+def site_pattern(cloud: str) -> re.Pattern[str]:
+    suffix = SITE_SUFFIX.get(cloud)
+    if suffix is None:
+        raise _bad("the cloud of the application has no known SharePoint host")
+    return re.compile(rf"{_TENANT}\.{re.escape(suffix)},{_GUID},{_GUID}")
+
+
 # Drive ids are opaque and case sensitive; Graph writes them `b!` + base64url.
 DRIVE = re.compile(r"b![A-Za-z0-9_-]{16,128}")
 # Item ids are opaque and case sensitive; SharePoint writes 34 upper-case letters and digits.
@@ -83,14 +103,20 @@ def _parse(value: object) -> Any:
         raise _bad("not JSON") from None
 
 
+def _folded(value: object) -> str:
+    """Lower case of an ASCII text. Anything else is refused, not folded: U+212A (Kelvin)
+    would otherwise become `k`, and white space around a value would vanish unseen."""
+    return value.lower() if isinstance(value, str) and value.isascii() else ""
+
+
 def _mailbox(value: object) -> str | None:
-    text = value.strip().lower() if isinstance(value, str) else ""
+    text = _folded(value)
     return text if MAILBOX.fullmatch(text) or GUID.fullmatch(text) else None
 
 
-def _site(value: object) -> str | None:
-    text = value.strip().lower() if isinstance(value, str) else ""
-    return text if SITE.fullmatch(text) else None
+def _site(value: object, pattern: re.Pattern[str]) -> str | None:
+    text = _folded(value)
+    return text if pattern.fullmatch(text) else None
 
 
 def _dump(mailboxes: list[str], areas: list[dict[str, Any]]) -> str:
@@ -98,12 +124,12 @@ def _dump(mailboxes: list[str], areas: list[dict[str, Any]]) -> str:
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
-def _area(item: object, index: int) -> dict[str, Any]:
+def _area(item: object, index: int, pattern: re.Pattern[str]) -> dict[str, Any]:
     if not isinstance(item, dict) or not {"site", "drive", "effects"} <= item.keys():
         raise _bad(f"areas[{index}] needs site, drive and effects")
     if item.keys() - _AREA_KEYS:
         raise _bad(f"areas[{index}] has an unknown key")
-    site = _site(item["site"])
+    site = _site(item["site"], pattern)
     drive, folder = item["drive"], item.get("folder")
     if site is None:
         raise _bad(f"areas[{index}].site is not a site id of Microsoft Graph")
@@ -125,12 +151,14 @@ def _area(item: object, index: int) -> dict[str, Any]:
     return out
 
 
-def canonical_resources(value: object) -> str:
+def canonical_resources(value: object, cloud: str = "worldwide") -> str:
     """Check version 1 and return its canonical text; raises `CONNECT-INVALID` otherwise.
 
     Sorted, lower case where Microsoft does not care (addresses, hosts, GUIDs), compact,
     ASCII. A second pass changes nothing, and nothing is added: no effect implies another.
+    The hosts of the sites must be those of `cloud`, the cloud of the application.
     """
+    pattern = site_pattern(cloud)
     parsed = _parse(value)
     if not isinstance(parsed, dict) or parsed.keys() - _KEYS or "version" not in parsed:
         raise _bad("an object with version, mailboxes and areas is needed")
@@ -150,10 +178,16 @@ def canonical_resources(value: object) -> str:
         mailboxes.append(mailbox)
     if len(set(mailboxes)) != len(mailboxes):
         raise _bad("duplicate mailbox")
-    areas = [_area(item, i) for i, item in enumerate(raw_areas)]
+    areas = [_area(item, i, pattern) for i, item in enumerate(raw_areas)]
     keys = [(a["site"], a["drive"], a.get("folder", "")) for a in areas]
     if len(set(keys)) != len(keys):
         raise _bad("duplicate area")
+    whole = {(a["site"], a["drive"]): set(a["effects"]) for a in areas if "folder" not in a}
+    for i, a in enumerate(areas):
+        # What the whole library already allows, a folder in it adds nothing to: the entries
+        # add up, so this one has no effect and is most likely a slip of the operator.
+        if "folder" in a and set(a["effects"]) <= whole.get((a["site"], a["drive"]), set()):
+            raise _bad(f"areas[{i}] adds nothing to the entry of its library")
     areas.sort(key=lambda a: (a["site"], a["drive"], a.get("folder", "")))
     text = _dump(sorted(mailboxes), areas)
     if len(text.encode()) > RESOURCES_MAX:
@@ -161,35 +195,73 @@ def canonical_resources(value: object) -> str:
     return text
 
 
-def _legacy_mailboxes(parsed: Any) -> list[str] | None:
+def _legacy_mailboxes(parsed: Any, account: str) -> list[str] | None:
     if isinstance(parsed, dict) and set(parsed) == {"mailboxes"}:
         parsed = parsed["mailboxes"]
     if not isinstance(parsed, list):
         return None
     found = {m for m in map(_mailbox, parsed) if m is not None}
     if len(found) != len(parsed):
-        log.warning("resources of the older form: %d entries dropped", len(parsed) - len(found))
+        warn_once(
+            account, f"resources of the older form: {len(parsed) - len(found)} entries dropped"
+        )
     return sorted(found)
 
 
-def handover_resources(stored: str, account: str = "") -> str:
-    """The canonical text of what a stored `resources` releases, for the hand-over and the lists.
+WARN_EVERY_S = 3600.0
+WARNED_MAX = 1024
+_warned: dict[str, float] = {}
 
-    Version 1 is checked again; the older form is mapped to version 1 with its mailboxes
-    and no areas. Whatever cannot be read releases nothing: this function never raises
-    and never returns more than the stored text names.
+
+def warn_once(account: str, message: str) -> None:
+    """A warning with the id of the account, at most once an hour for each account."""
+    now = time.monotonic()
+    if now - _warned.get(account, -WARN_EVERY_S) < WARN_EVERY_S:
+        return
+    if len(_warned) >= WARNED_MAX:
+        _warned.clear()
+    _warned[account] = now
+    log.warning("account %s: %s", account, message)
+
+
+def read_resources(stored: str, account: str = "") -> str | None:
+    """The canonical text of what a stored `resources` releases; None when it cannot be read.
+
+    Version 1 is checked again, with the hosts of any known cloud (the cloud of the
+    application was checked when the text was written). The older form is mapped to
+    version 1 with its valid mailboxes and no areas. Never more than the text names.
     """
     try:
         parsed = _parse(stored)
         if isinstance(parsed, dict) and "version" in parsed:
-            return canonical_resources(stored)
-        mailboxes = _legacy_mailboxes(parsed)
+            return _dump_checked(stored)
+        mailboxes = _legacy_mailboxes(parsed, account)
     except RegistryError:
-        mailboxes = None
-    if mailboxes is None:
-        log.warning("resources of account %s cannot be read: nothing is released", account)
-        mailboxes = []
-    return _dump(mailboxes, [])
+        return None
+    return None if mailboxes is None else _dump(mailboxes, [])
+
+
+def _dump_checked(stored: str) -> str:
+    # The host belongs to a cloud that is not known here; every known one is allowed.
+    last: RegistryError | None = None
+    for cloud in SITE_SUFFIX:
+        try:
+            return canonical_resources(stored, cloud)
+        except RegistryError as exc:
+            last = exc
+    raise last or _bad("no cloud")
+
+
+def handover_resources(stored: str, account: str = "") -> str:
+    """What a stored `resources` releases, for the lists; nothing when it cannot be read.
+
+    Never raises. The hand-over itself does not use this: it refuses an unreadable text.
+    """
+    text = read_resources(stored, account)
+    if text is None:
+        warn_once(account, "resources cannot be read: nothing is released")
+        return _dump([], [])
+    return text
 
 
 def resource_counts(text: str) -> dict[str, int]:

@@ -383,6 +383,113 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     and time of the signatures of its own account, and nothing else, through a
     new read operation (`POST /api/v1/use/own/signatures`, effect `read`).
 
+13. **The manager can mint an assertion, for every application.** The
+    manager's token may sign (it signs the certificate), and Entra checks an
+    assertion against the certificate it has, not against who asked the key
+    service. So whoever holds the manager's token or its PKCS#11 PIN can sign
+    an assertion of any application whose key it can reach, with a claim set of
+    its own choosing, and the registry does not see it. This is true for
+    `RS256` and `PS256` alike: the manager is restricted to `pkcs1v15`
+    (`RS256`) only to keep it from forging the PSS form the service signs, and
+    that narrows nothing about what Entra accepts. It is not a gap of one
+    format. What stands against it: the manager's token is short-lived and
+    issued for a ceremony, not kept in the service or on the host; the
+    ceremony steps are journalled with the operator's name; and the audit
+    device of the key service, which has to be on, records every signature the
+    manager makes directly. The journal of the registry does **not** record such
+    a direct signature, only the steps of the ceremony. The operator guide says
+    both. Removing the gap is open question 4.
+
+14. **Key generations and a lost key.** The label of a key in the key service
+    is `m365-<application>` for the first generation and `m365-<application>-g2`
+    and so on afterwards. A version of an application has two numbers: `version`
+    (the number of the application, never reused) and `key_version` (the number
+    inside the key service, which restarts with a new generation). When the key
+    service itself says that versions are gone (a new or reset instance, a
+    removed key), the step `m365-key lost APPLICATION` marks them `lost`
+    (never used, never reused), writes `m365.key.lost` to the journal, and the
+    next `create` makes a key under the next generation; the customer uploads
+    a new certificate. A step refuses to call a version lost when the key service
+    is merely unreachable, or when the active version still exists. A new label
+    needs its own lines in the policies of the key service. There is no foreign
+    key from `assertion_keys` to the application, so the ceremony can run before
+    the application exists in a test installation; the label and the application
+    id are validated by pattern.
+
+15. **How the quota is counted, as built.** Every attempt to sign adds a row to
+    `m365_signatures` (service, application, caller, time) in a transaction of
+    its own, committed **before** the key service is asked, under an advisory
+    lock, with the hold checked again inside. This amends decision 8 ("in the
+    transaction of the hand-over"): a count in the transaction of the hand-over
+    would be rolled back with a failed call, and the failed call is the one that
+    has to count. The cost is that a call that fails after the count (key
+    service down) uses quota, which is what is meant. The rate is per
+    application and per calling service account (defaults 30 and 60 in 60
+    seconds), the ceiling per application and per caller in an hour (defaults
+    600 and 1200); `kritis` has 10, 20, 200 and 400 as defaults and maximum. A
+    release deletes the counted rows of the service, so the window starts again
+    (journal fact `quota_reset`). A call refused before the key service is asked
+    (not the owner, held, halted, no active key, invalid recipient key) counts
+    nothing. A reading error of the key service is refused without a signature
+    and also counts nothing.
+
+16. **Every refusal of the hand-over is journalled.** The entry
+    `m365.assertion.refused` carries the code, the account, the calling service
+    account and, where known, the application, the `jti`, the key label and
+    version. It carries no free text and no assertion. A request that names an
+    account the registry does not know is not journalled. This writes one
+    journal entry for each refused call, bounded only by the API rate limit of
+    the service (100 burst, 50 per second); that is the same order as the audit
+    rows and a conscious choice for a security-critical path. The journal grows
+    with a looping caller; the retention of `journal-aufbewahrung.md` applies.
+
+17. **The platform halt.** While the platform halt of the core is on, the
+    registry hands out no assertion: the call is refused with `PK-HALT-001`
+    (503) and journalled. A missing or unreadable halt folder counts as a halt.
+    The state folder (`PAPAIA_HALT_DIR`) is read only on the `m365` path, so a
+    standard installation does not need it. A halt does not recall an assertion
+    already handed over.
+
+18. **Only the active version signs, and the database decides.** The registry
+    takes the version to sign with from its own table: the active one, whose
+    provider is the provider of the service and whose certificate has not
+    expired. A version retired only in the database is never used even though
+    the key service would still sign with it. The key is checked before use and
+    the answer is kept for five minutes (a failure for ten seconds). A key that
+    fails the check is refused; the failure is counted.
+
+19. **Start, renewal and alarm.** The service builds the signing part only when
+    an application exists in the database (an installation without the target
+    does not read its variables and does not call the provider factory). At
+    start it refuses the manager's credentials and the provider `file`, and
+    exits; a key that fails its check does not stop the start, it is refused at
+    every use and checked again every five minutes. An application made at run
+    time gets its signing on the first use. The token of the service is renewed
+    at the key service (`auth/token/renew-self`, allowed by the service policy,
+    at half its lifetime, at most every six hours; a failure is counted and tried
+    again after a minute), which needs a periodic token. Metrics:
+    `connect_m365_signing_configured`, `_assertions_handed_total`,
+    `_refusals_total{code}`, `_key_service_failures_total`,
+    `_key_check_failures_total`, `_key_check_ok`, `_token_renew_failures_total`,
+    `_token_ttl_seconds`, `_certificate_days_left{application}`. A certificate with
+    thirty days left or fewer is logged as a warning every five minutes.
+    `deploy/alerts/m365.rules.yaml` holds example alert rules.
+
+20. **Hold route and caller.** The hold route is as in decision 9: role
+    `connect-admin`, a person. The logic is separate from the authorization of the
+    route, so another kind of caller can be allowed when open question 3 is
+    answered. A release is a person's act; it clears the quota window.
+
+21. **What the handover returns.** `POST /api/v1/use/own` with the token of the
+    service account: body `account`, `public_key`, `client_nonce` and nothing
+    else (any other field, for instance `aud`, `exp`, `alg`, is refused with
+    422). The answer is the sealed handover of ADR 0003. The refusals and their
+    status codes are pinned by `test_the_table_of_refusals_codes_and_statuses`:
+    401 `CONNECT-UNAUTHENTICATED`, 403 `CONNECT-FORBIDDEN` (a person),
+    403 `CONNECT-NOT-ALLOWED` (not the owner, unknown account), 422
+    `CONNECT-INVALID`, 429 `CONNECT-RATE` (with `Retry-After`), 429
+    `CONNECT-SERVICE-HELD`, 503 `CONNECT-KEYS`, 503 `PK-HALT-001`.
+
 ## Open questions
 
 1. **Does Entra redeem the assertions as built?** PS256 with `x5t#S256`,
@@ -400,6 +507,13 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
    caller, is not decided here. The add-on's ADR 0001 (decision on the lock)
    leaves the same question open and
    points here.
+4. **Manager only with a CSR endpoint?** Decision 13 shows that the manager's
+   ability to sign is a gap for every application. A way to close it is a
+   manager that can only produce a certificate request, with the certificate
+   made from an issuer key that is then discarded, so that the manager token
+   holds no signing right at all. Whether Entra accepts such a certificate, and
+   what the ceremony then looks like on both providers, is for the test against
+   a test tenant. Nothing is built for it; the code keeps both answers open.
 
 ## Alternatives considered
 

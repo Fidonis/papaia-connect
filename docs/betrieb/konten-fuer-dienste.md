@@ -82,5 +82,8 @@ verschlüsselt diese Konten wie alle anderen neu; dafür ist nichts weiter zu tu
 - `CONNECT-SERVICE-HELD`: Der Dienst ist angehalten; `connect-admin` gibt ihn
   frei.
 
+Konten für das Ziel `m365` haben keine Zugangsdaten und liefern eine signierte
+Zusicherung; sie sind in `microsoft-365-anwendungen.md` beschrieben.
+
 Eine Vollmacht wie bei den Konten von Personen gibt es hier nicht, weil keine
 Person beteiligt ist. `remove-person` lässt diese Konten unberührt.

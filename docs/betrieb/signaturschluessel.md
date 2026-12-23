@@ -16,8 +16,8 @@ selbst; Entscheidung und Begründung: `docs/adr/0004-target-m365-signed-client-a
   `EXTRACTABLE=false`, `NEVER_EXTRACTABLE`, `ALWAYS_SENSITIVE` und `LOCAL`.
   Der Anbieter lehnt einen Schlüssel ab, der diese Merkmale nicht hat
   (Hardwaremodul: vor jeder Signatur; OpenBao: bei der Prüfung `check`, die der
-  Dienst mit dem Ziel `m365` vor der Nutzung eines Schlüssels aufruft; bis dahin
-  ist sie nicht im Start verdrahtet).
+  Dienst vor der Nutzung eines Schlüssels aufruft, beim Start und danach alle
+  fünf Minuten).
 - **Bei OpenBao schützt die Policy, nicht das Merkmal.** `exportable` lässt
   sich von `false` auf `true` umstellen, wenn jemand die Konfiguration des
   Schlüssels schreiben darf, und nie zurück (die Rückstellung antwortet mit 200
@@ -46,9 +46,9 @@ Das Dienst-Token ist nicht das des AES- und HMAC-Pfades
 Die Fabrik der Schlüsselanbieter (`assertion_keys_from_env`) lehnt eine
 Umgebung des Dienstes ab, in der `CONNECT_M365_MANAGER_TOKEN_FILE` oder
 `CONNECT_M365_MANAGER_PKCS11_PIN_FILE` gesetzt ist. Der Start des Dienstes ruft
-sie erst mit dem Ziel `m365` selbst auf; bis dahin ist diese Sperre nicht im
-Start verdrahtet. Die
-Token-Dateien sind für Gruppe und andere nicht lesbar (Modus 0600).
+sie beim Start auf, sobald es eine Microsoft-Anwendung gibt; dann endet der
+Start mit Fehler (Exit 1), wenn ein Verwalter-Zugang gesetzt ist. Ohne
+Anwendung liest der Dienst diese Variablen nicht. Die Token-Dateien sind für Gruppe und andere nicht lesbar (Modus 0600).
 
 ## OpenBao: Policies und Token
 
@@ -91,11 +91,17 @@ nur `pkcs1v15` sein; ohne Angabe signierte Transit mit `pss`, deshalb genügt
 das Weglassen nicht. `salt_length`, `prehashed`, `context`, `marshaling_algorithm`
 und `batch_input` sind nicht erlaubt. Eine PS256-Zusicherung (das Standardformat)
 kann das Verwalter-Token damit nicht signieren; ein Test gegen einen echten
-OpenBao zeigt das. **Verbleibende Lücke:** Eine RS256-Zusicherung (der Rückfall)
-ist dieselbe Operation wie die Signatur des Zertifikats; mit dem Verwalter-Token
-lässt sie sich technisch nicht ausschließen. Deshalb ist das Verwalter-Token kurz
-gültig (`-ttl=1h`), liegt nur während der Zeremonie auf dem Betriebsrechner und
-ist nie im Dienst. Auf dem Schlüssel und auf
+OpenBao zeigt das. **Verbleibende Lücke, für jede Anwendung:** Eine
+RS256-Zusicherung ist dieselbe Operation wie die Signatur des Zertifikats; mit
+dem Verwalter-Token lässt sie sich technisch nicht ausschließen. Das betrifft
+nicht nur Anwendungen im Format RS256: Entra prüft gegen das hochgeladene
+Zertifikat, nicht gegen das Format, das das Register für die Anwendung
+eingestellt hat. Auch das Journal sieht eine solche Signatur nicht (es hält nur
+die Schritte der Zeremonie fest); das Audit-Gerät von OpenBao sieht sie.
+Dagegen stehen ein kurz gültiges Verwalter-Token (`-ttl=1h`), das nur während
+der Zeremonie auf dem Betriebsrechner liegt und nie im Dienst, und das
+eingeschaltete Audit-Gerät (siehe unten, „Was das Register nicht verhindert“).
+Auf dem Schlüssel und auf
 `config` lehnt `denied_parameters` die Parameter `exportable` und
 `allow_plaintext_backup` mit **leerer Liste** ab, also in jedem Wert; eine Liste
 wie `["true"]` ließe sich mit JSON `true` oder `"1"` umgehen. Deshalb wird der
@@ -152,6 +158,7 @@ python -m papaia_connect.main m365-key activate ANWENDUNG VERSION
 python -m papaia_connect.main m365-key retire ANWENDUNG VERSION
 python -m papaia_connect.main m365-key csr ANWENDUNG VERSION
 python -m papaia_connect.main m365-key resume ANWENDUNG adopt|retire
+python -m papaia_connect.main m365-key lost ANWENDUNG
 ```
 
 `create`, `activate`, `retire`, `csr` und `resume` sind ein **Probelauf**, solange
@@ -256,27 +263,81 @@ Signatur oder einen Schlüsselwert. Zwischengespeichert wird nur Öffentliches
 (der öffentliche Schlüssel). Fehlgeschlagene Aufrufe werden gezählt und mit dem
 Vorgang im Log vermerkt (`papaia_connect.keys`).
 
-## Sicherung
+## Sicherung und Verlust des Schlüssels
 
 Ein privater Schlüssel wird weder gesichert noch exportiert, auch nicht über
 den Austrittsexport. Die Datenbank enthält nur Zustand und öffentliche
-Zertifikate. Nach einer Wiederherstellung braucht das Register denselben
-Schlüsseldienst mit seinen Schlüsseln; sonst legt die Zeremonie eine neue
-Version an und der Kunde lädt ein neues Zertifikat hoch.
+Zertifikate. Nach einer Wiederherstellung der Datenbank braucht das Register
+denselben Schlüsseldienst mit seinen Schlüsseln.
 
-## Noch nicht umgesetzt
+**Hat der Schlüsseldienst den Schlüssel verloren** (neue oder zurückgesetzte
+Instanz, gelöschter Schlüssel), gilt: Eine neue Version desselben Schlüssels
+gibt es nicht mehr, und `create` sagt das auch: Es meldet einen Verlust („fewer
+versions … prüfen Sie mit `m365-key lost`“) und legt **keinen** Schlüssel
+still unter dem alten Namen an. Der Weg ist:
 
-Das Register verspricht hier nur, was der Code tut. Folgendes fehlt noch:
+1. `m365-key lost ANWENDUNG` ohne `--confirm` zeigt, welche Versionen der
+   Schlüsseldienst selbst als verschwunden meldet. Das Register markiert nur,
+   was der Schlüsseldienst bestätigt (Version fehlt oder der öffentliche
+   Schlüssel passt nicht zum Zertifikat). Ist der Schlüsseldienst nur nicht
+   erreichbar, bricht der Befehl ab und markiert nichts. Die aktive Version
+   muss verschwunden sein, sonst ist es kein Verlust.
+2. Mit `--confirm --operator NAME --reason TEXT` werden die Versionen als
+   `lost` markiert (nie wieder benutzt, nie wieder vergeben) und der Journal-
+   eintrag `m365.key.lost` geschrieben.
+3. `m365-key create ANWENDUNG` legt dann einen Schlüssel unter einem neuen
+   Namen an (`m365-<Anwendung>-g2`, danach `-g3`). **Der neue Name braucht
+   eigene Zeilen in den Policies des Schlüsseldienstes** (Dienst und
+   Verwalter); die Dateien in `deploy/openbao` nennen nur einen Namen.
+4. Das Zertifikat der neuen Version beim Kunden hochladen, dann `activate`.
+   Bis dahin gibt das Register keine Zusicherung aus (`CONNECT-KEYS`).
 
-- **Erneuerung des Dienst-Tokens.** Das Register erneuert sein Token von
-  OpenBao nicht; es liest es aus der Datei. Die Erneuerung vor Ablauf liegt beim
-  Betrieb.
-- **Warnung vor dem Ablauf des Zertifikats.** `activate` lehnt ein abgelaufenes
-  Zertifikat ab, aber nichts meldet ein bald ablaufendes (12 Monate).
-- **`check` beim Start des Dienstes.** Der Dienst prüft den Schlüssel erst bei
-  der Nutzung, nicht beim Start; die Fabrik der Schlüsselanbieter ist nicht in
-  den Start verdrahtet.
-- **Alarm** bei fehlgeschlagenen Aufrufen an den Schlüsseldienst: sie werden
-  gezählt und geloggt, ein Alarm hängt nicht daran.
-- **Kontingent je Signatur**: Jeder Aufruf erzeugt höchstens
-  eine Signatur; die Zählung selbst folgt dort.
+Die Spalte `version` ist die Nummer der Anwendung und wird nie wiederverwendet;
+`key_version` ist die Nummer im Schlüsseldienst und beginnt mit einer neuen
+Erzeugung wieder bei 1. `list` zeigt beide.
+
+## Was das Register nicht verhindert: der Verwalter kann signieren
+
+Das Token des Verwalters darf signieren (es signiert das Zertifikat), und
+Entra prüft eine Zusicherung gegen das Zertifikat, nicht gegen den Aufrufer
+des Schlüsseldienstes. Wer das Verwalter-Token oder die PIN hat, kann deshalb
+eine Zusicherung **jeder** Anwendung signieren, deren Schlüssel er erreicht,
+mit Behauptungen nach eigener Wahl. Das gilt für `RS256` und `PS256` gleich;
+dass der Verwalter nur `pkcs1v15` darf, schmälert nur, was er im Namen des
+Dienstes signiert, nicht, was Entra annimmt. Das Register sieht eine solche
+Signatur nicht.
+
+Dagegen stehen: ein kurzlebiges Verwalter-Token, das nur für eine Zeremonie
+ausgestellt wird und weder im Dienst noch auf dem Betriebsrechner liegt; das
+Journal, das jeden Schritt der Zeremonie mit dem Namen des Verantwortlichen
+festhält (nicht aber eine einzelne Signatur des Verwalters); und das
+**Audit-Gerät von OpenBao**, das jede Signatur aufzeichnet und deshalb
+eingeschaltet sein muss (ohne `log_raw`). Ob ein Verwalter, der nur eine
+Zertifikatsanfrage stellen darf, die Lücke schließt, ist eine offene Frage
+(ADR 0004, Offene Frage 4) und wird im Test mit einem Testmandanten geklärt.
+
+## Betrieb des laufenden Dienstes
+
+- **Start.** Gibt es eine Microsoft-Anwendung, baut der Dienst den
+  Schlüsselzugang auf. Verwalter-Zugang in der Umgebung oder der Anbieter
+  `file` beenden den Start mit Fehler. Ein Schlüssel, der seine Prüfung nicht
+  besteht, beendet den Start nicht: Er wird bei jeder Nutzung abgelehnt, gezählt
+  und alle fünf Minuten neu geprüft. Gibt es noch keine Anwendung, ändert sich
+  nichts am Start. Wird die erste Anwendung im Betrieb angelegt, baut der
+  Dienst den Zugang bei der ersten Nutzung auf; ist die Umgebung nicht
+  vorbereitet, antwortet er mit `CONNECT-KEYS`, bis sie es ist.
+- **Welche Version signiert.** Nur die aktive, und nur nach dem Stand der
+  Datenbank. Eine Version, die nur in der Datenbank gesperrt ist, wird nie
+  benutzt, auch wenn der Schlüsseldienst mit ihr noch signieren würde.
+- **Dienst-Token erneuern.** Das Register erneuert sein Token selbst
+  (`auth/token/renew-self`, in der Policy des Dienstes erlaubt) nach der halben
+  Laufzeit, höchstens alle sechs Stunden. Das Token muss dafür **periodisch**
+  ausgestellt sein (`-period`). Scheitert die Erneuerung, wird sie nach einer
+  Minute wiederholt und gezählt (`connect_m365_token_renew_failures_total`).
+- **Ablauf des Zertifikats.** 30 Tage vorher steht eine Warnung im Log (alle
+  fünf Minuten), und `connect_m365_certificate_days_left{application=…}` zeigt
+  die Resttage. Neues Zertifikat anlegen, hochladen, aktivieren.
+- **Alarm.** Beispielregeln stehen in `deploy/alerts/m365.rules.yaml`
+  (Schlüsseldienst gestört, Schlüsselprüfung scheitert, Erneuerung scheitert,
+  Zertifikat läuft ab, Aufrufe durch die Rate abgelehnt). Es sind Beispiele ohne
+  abgestimmte Schwellen.

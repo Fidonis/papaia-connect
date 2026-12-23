@@ -358,10 +358,12 @@ The steps for whoever cuts a release; the tag itself is pushed by hand.
 5. Pin the published digest in the core and attach `cosign.pub` to the
    release.
 
-Every release is gated by the joint test of the platform core, papaia Me and
-papaia Connect on their release candidates. [Traceability](docs/traceability.md)
-lists the requirements the registry answers for with the test that proves each
-and cites the passing joint run (run id, date, result, the sha256 of its
+A release is gated by the joint test of the platform core, papaia Me and
+papaia Connect on their release candidates. Release 0.2.0 is an exception: it
+was published without that run, which is still outstanding.
+[Traceability](docs/traceability.md) covers release 0.1.0; it lists the
+requirements the registry answers for with the test that proves each and cites
+the passing joint run (run id, date, result, the sha256 of its
 report and the candidate commits); `make check-traceability` checks it.
 
 ## Four-eyes rule

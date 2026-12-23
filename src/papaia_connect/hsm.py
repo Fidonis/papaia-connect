@@ -23,8 +23,10 @@ older keys.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
+import struct
 import threading
 from collections.abc import Callable
 from typing import Any, TypeVar, cast
@@ -32,15 +34,24 @@ from typing import Any, TypeVar, cast
 import pkcs11
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.keywrap import aes_key_wrap_with_padding
+from pkcs11 import attributes as pkcs11_attributes
 from pkcs11.constants import Attribute, MechanismFlag, ObjectClass
 from pkcs11.exceptions import MultipleObjectsReturned, NoSuchKey, PKCS11Error
 from pkcs11.mechanisms import MGF, GCMParams, KeyType, Mechanism
 from pkcs11.types import Key, Session
 
-from papaia_connect.assertion_keys import PS256, RSA_BITS, SALT_BYTES, KeyRef, check_algorithm
+from papaia_connect.assertion_keys import (
+    PS256,
+    RSA_BITS,
+    SALT_BYTES,
+    KeyRef,
+    check_algorithm,
+    valid_label,
+)
 from papaia_connect.model import RegistryError
 
 PREFIX = "pkcs11:"
+log = logging.getLogger("papaia_connect.keys")
 KWP, GCM = b"kwp1:", b"gcm1:"
 NONCE_BYTES = 12
 AES_BYTES = 32
@@ -51,6 +62,13 @@ GCM_AAD = b"papaia-connect/data-key/v1\x00"
 KWP_CANDIDATES = (Mechanism.AES_KEY_WRAP_KWP, Mechanism.AES_KEY_WRAP_PAD)
 
 T = TypeVar("T")
+
+_ULONG = struct.Struct("L")
+# CKA_ALLOWED_MECHANISMS is a list of mechanism numbers; the library has no converter.
+pkcs11_attributes.ATTRIBUTE_TYPES[Attribute.ALLOWED_MECHANISMS] = (
+    lambda mechanisms: b"".join(_ULONG.pack(int(m)) for m in mechanisms),
+    lambda raw: [Mechanism(_ULONG.unpack_from(raw, i)[0]) for i in range(0, len(raw), _ULONG.size)],
+)
 
 
 def _error(detail: str) -> RegistryError:
@@ -406,25 +424,30 @@ class Pkcs11Rsa:
     TIMEOUT_S = 10.0
     NEEDED = (Mechanism.SHA256_RSA_PKCS, Mechanism.SHA256_RSA_PKCS_PSS)
 
-    def __init__(self, token: Pkcs11Token) -> None:
+    def __init__(self, token: Pkcs11Token, *, strict: bool = False) -> None:
         self.token = token
+        # Under `kritis` a key that the module does not limit to the two mechanisms is
+        # refused; in other profiles it is used with a warning.
+        self.strict = strict
         self.failures = 0
+        self.calls = 0  # signatures asked for
         self._public: dict[KeyRef, rsa.RSAPublicKey] = {}
 
     @classmethod
-    async def open(cls, token: Pkcs11Token, *, ceremony: bool = False) -> Pkcs11Rsa:
+    async def open(
+        cls, token: Pkcs11Token, *, ceremony: bool = False, strict: bool = False
+    ) -> Pkcs11Rsa:
         needed = (*cls.NEEDED, Mechanism.RSA_PKCS_KEY_PAIR_GEN) if ceremony else cls.NEEDED
         missing = [m.name for m in needed if m not in token.mechanisms]
         if missing:
             raise _error(f"the token offers no {', '.join(missing)} for the signing keys")
-        return cls(token)
+        return cls(token, strict=strict)
 
     @staticmethod
     def _object(ref: KeyRef) -> str:
         return f"{ref.label}.v{ref.version}"
 
-    @staticmethod
-    def _held_rsa(key: Any, label: str) -> None:
+    def _held_rsa(self, key: Any, label: str) -> None:
         a = key.get_attributes(
             [
                 Attribute.SENSITIVE,
@@ -442,6 +465,22 @@ class Pkcs11Rsa:
             and a[Attribute.LOCAL]
         ):
             raise _error(f"key {label} could leave the token")
+        self._limited(key, label)
+
+    def _limited(self, key: Any, label: str) -> None:
+        """The key signs with the two mechanisms only, where the module can say so."""
+        try:
+            allowed = set(
+                key.get_attributes([Attribute.ALLOWED_MECHANISMS])[Attribute.ALLOWED_MECHANISMS]
+            )
+            recover = key.get_attributes([Attribute.SIGN_RECOVER])[Attribute.SIGN_RECOVER]
+        except (PKCS11Error, NotImplementedError, KeyError):
+            allowed, recover = set(), True
+        if allowed == set(self.NEEDED) and not recover:
+            return
+        if self.strict:
+            raise _error(f"key {label} is not limited to its two signing mechanisms")
+        log.warning("key %s is not limited to its two signing mechanisms by the module", label)
 
     def _pair(self, session: Session, ref: KeyRef) -> tuple[Any, Any]:
         label = self._object(ref)
@@ -487,6 +526,7 @@ class Pkcs11Rsa:
 
     async def sign(self, ref: KeyRef, algorithm: str, message: bytes) -> bytes:
         check_algorithm(algorithm)
+        self.calls += 1
 
         def go(s: Session) -> bytes:
             private, _ = self._pair(s, ref)
@@ -507,6 +547,20 @@ class Pkcs11Rsa:
 
     # --- the ceremony -------------------------------------------------------
 
+    async def latest(self, label: str) -> int:
+        """The highest version of `label` in the token; 0 when there is none."""
+        pattern = re.compile(rf"^{re.escape(valid_label(label))}\.v(\d+)$")
+
+        def go(s: Session) -> int:
+            found = [
+                int(m.group(1))
+                for obj in s.get_objects({Attribute.CLASS: ObjectClass.PRIVATE_KEY})
+                if (m := pattern.match(str(obj[Attribute.LABEL])))
+            ]
+            return max(found, default=0)
+
+        return await self._run(go)
+
     async def create_version(self, label: str, version: int) -> KeyRef:
         """Generate the pair in the token; an object of that label is never replaced."""
         ref = KeyRef(label, version)
@@ -515,21 +569,39 @@ class Pkcs11Rsa:
         def go(s: Session) -> None:
             if list(s.get_objects({Attribute.LABEL: name})):
                 raise _error(f"a key {name} exists already in the token, nothing created")
-            s.generate_keypair(
-                KeyType.RSA,
-                RSA_BITS,
-                label=name,
-                store=True,
-                public_template={Attribute.TOKEN: True},
-                private_template={
-                    Attribute.TOKEN: True,
-                    Attribute.PRIVATE: True,
-                    Attribute.SENSITIVE: True,
-                    Attribute.EXTRACTABLE: False,
-                    Attribute.SIGN: True,
-                },
-                capabilities=MechanismFlag.SIGN | MechanismFlag.VERIFY,
-            )
+            private_template: dict[Any, Any] = {
+                Attribute.TOKEN: True,
+                Attribute.PRIVATE: True,
+                Attribute.SENSITIVE: True,
+                Attribute.EXTRACTABLE: False,
+                Attribute.SIGN: True,
+                Attribute.SIGN_RECOVER: False,
+            }
+            try:  # a module that cannot limit the mechanisms is not asked twice
+                s.generate_keypair(
+                    KeyType.RSA,
+                    RSA_BITS,
+                    label=name,
+                    store=True,
+                    public_template={Attribute.TOKEN: True},
+                    private_template={
+                        **private_template,
+                        Attribute.ALLOWED_MECHANISMS: list(self.NEEDED),
+                    },
+                    capabilities=MechanismFlag.SIGN | MechanismFlag.VERIFY,
+                )
+            except PKCS11Error:
+                if list(s.get_objects({Attribute.LABEL: name})):
+                    raise
+                s.generate_keypair(
+                    KeyType.RSA,
+                    RSA_BITS,
+                    label=name,
+                    store=True,
+                    public_template={Attribute.TOKEN: True},
+                    private_template=private_template,
+                    capabilities=MechanismFlag.SIGN | MechanismFlag.VERIFY,
+                )
             try:
                 self._held_rsa(self._pair(s, ref)[0], name)
             except RegistryError:
@@ -540,6 +612,9 @@ class Pkcs11Rsa:
         await self._run(go)
         await self.public(ref)
         return ref
+
+    def can_retire(self, ref: KeyRef, *, keep_from: int | None) -> bool:  # noqa: ARG002
+        return True
 
     async def retire(self, ref: KeyRef, *, keep_from: int | None) -> bool:
         """Destroy the pair in the token; the certificate of it is useless afterwards."""

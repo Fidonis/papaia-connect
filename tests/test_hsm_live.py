@@ -384,10 +384,10 @@ def _rsa_label() -> str:
     return f"m365-t{uuid.uuid4().hex[:8]}"
 
 
-def _rsa(softhsm: Path, *, ceremony: bool = True) -> Any:
+def _rsa(softhsm: Path, *, ceremony: bool = True, strict: bool = False) -> Any:
     from papaia_connect.hsm import Pkcs11Rsa  # noqa: PLC0415
 
-    return asyncio.run(Pkcs11Rsa.open(_token(softhsm), ceremony=ceremony))
+    return asyncio.run(Pkcs11Rsa.open(_token(softhsm), ceremony=ceremony, strict=strict))
 
 
 def test_an_rsa_key_is_made_in_the_token_signs_both_formats_and_cannot_leave_it(
@@ -559,6 +559,64 @@ def test_an_rsa_key_that_was_extractable_once_or_was_imported_is_refused(softhsm
         asyncio.run(keys.check(KeyRef(_rsa_label(), 1)))
 
 
+def test_an_rsa_key_is_limited_to_its_two_mechanisms_and_a_key_that_is_not_is_refused_under_kritis(
+    softhsm: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging  # noqa: PLC0415
+
+    from pkcs11.constants import Attribute, MechanismFlag, ObjectClass  # noqa: PLC0415
+    from pkcs11.mechanisms import KeyType, Mechanism  # noqa: PLC0415
+
+    from papaia_connect.assertion_keys import KeyRef  # noqa: PLC0415
+
+    token = _token(softhsm)
+    needed = {Mechanism.SHA256_RSA_PKCS, Mechanism.SHA256_RSA_PKCS_PSS}
+    # made by the ceremony: limited to the two mechanisms, no recovery
+    label = _rsa_label()
+    ref = asyncio.run(_rsa(softhsm).create_version(label, 1))
+
+    def limits(s: Any) -> tuple[set[Any], bool]:
+        private = s.get_key(ObjectClass.PRIVATE_KEY, KeyType.RSA, label=f"{label}.v1")
+        got = private.get_attributes([Attribute.ALLOWED_MECHANISMS, Attribute.SIGN_RECOVER])
+        return set(got[Attribute.ALLOWED_MECHANISMS]), bool(got[Attribute.SIGN_RECOVER])
+
+    assert asyncio.run(token.run(limits)) == (needed, False)
+    asyncio.run(_rsa(softhsm, ceremony=False, strict=True).check(ref))
+
+    def make(name: str, extra: dict[Any, Any] | None = None) -> None:
+        def go(s: Any) -> None:
+            s.generate_keypair(
+                KeyType.RSA,
+                2048,
+                label=f"{name}.v1",
+                store=True,
+                public_template={Attribute.TOKEN: True},
+                private_template={
+                    Attribute.TOKEN: True,
+                    Attribute.PRIVATE: True,
+                    Attribute.SENSITIVE: True,
+                    Attribute.EXTRACTABLE: False,
+                    Attribute.SIGN: True,
+                    **(extra or {}),
+                },
+                capabilities=MechanismFlag.SIGN | MechanismFlag.VERIFY,
+            )
+
+        asyncio.run(token.run(go))
+
+    unlimited, too_wide = _rsa_label(), _rsa_label()
+    make(unlimited)  # the module's default: every mechanism of the key type
+    make(too_wide, {Attribute.ALLOWED_MECHANISMS: [Mechanism.SHA256_RSA_PKCS]})
+    for name in (unlimited, too_wide):
+        strict = _rsa(softhsm, ceremony=False, strict=True)
+        with pytest.raises(RegistryError, match="not limited to its two"):
+            asyncio.run(strict.check(KeyRef(name, 1)))
+    # other profiles use it and say so
+    with caplog.at_level(logging.WARNING, logger="papaia_connect.keys"):
+        asyncio.run(_rsa(softhsm, ceremony=False).check(KeyRef(unlimited, 1)))
+    assert "not limited to its two signing mechanisms" in caplog.text
+
+
 def test_a_token_without_the_signing_mechanisms_is_refused_at_the_start() -> None:
     from pkcs11.mechanisms import Mechanism  # noqa: PLC0415
 
@@ -606,7 +664,12 @@ def test_the_ceremony_runs_in_the_token_with_a_pin_file_of_its_own(softhsm: Path
     from memory_store import ephemeral_signer  # noqa: PLC0415
 
     from papaia_connect.assertion import build_assertion  # noqa: PLC0415
-    from papaia_connect.keyceremony import Ceremony, key_in_use, ref_of  # noqa: PLC0415
+    from papaia_connect.keyceremony import (  # noqa: PLC0415
+        Ceremony,
+        key_in_use,
+        label_of,
+        ref_of,
+    )
     from papaia_connect.main import assertion_keys_from_env  # noqa: PLC0415
 
     manager_pin = softhsm.parent / "pin-manager"
@@ -615,7 +678,9 @@ def test_the_ceremony_runs_in_the_token_with_a_pin_file_of_its_own(softhsm: Path
     env = _env(softhsm, CONNECT_M365_MANAGER_PKCS11_PIN_FILE=str(manager_pin))
     manager, provider = asyncio.run(assertion_keys_from_env(env, manager=True))
     service, _ = asyncio.run(assertion_keys_from_env(_env(softhsm)))
-    assert provider == "pkcs11"
+    assert provider == "pkcs11" and getattr(manager, "strict", None) is False
+    kritis, _ = asyncio.run(assertion_keys_from_env(_env(softhsm, CONNECT_PROFILE="kritis")))
+    assert getattr(kritis, "strict", None) is True  # kritis: refused without the limit
     with pytest.raises(RegistryError, match="belong to the ceremony command"):
         asyncio.run(assertion_keys_from_env(env))  # a service that holds the manager's PIN file
 
@@ -646,5 +711,14 @@ def test_the_ceremony_runs_in_the_token_with_a_pin_file_of_its_own(softhsm: Path
             "m365.key.retired",
         ]
         assert PIN not in repr([e.facts for e in journal])
+        # a pair that exists in the token and that nobody recorded: found, then destroyed
+        label = label_of(application)
+        assert await manager.latest(label) == 2
+        await manager.create_version(label, 3)
+        assert await manager.latest(label) == 3
+        await ceremony.resume(application, action="retire", **who)
+        assert await manager.latest(label) == 2
+        assert {k.version: k.state for k in await store.assertion_keys(application)}[3] == "retired"
+        assert (await store.journal())[-1].facts["removed"] is True
 
     asyncio.run(go())

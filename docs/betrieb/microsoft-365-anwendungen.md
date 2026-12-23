@@ -6,6 +6,14 @@ Passworts. Das Register hält keinen Zugangscode des Kunden und spricht nie mit
 Microsoft: Die Zusicherung löst der Dienst selbst bei Entra ein. Die Schlüssel
 und die Zeremonie stehen in `signaturschluessel.md`.
 
+## Voraussetzung: das Kit kennt das Dienstkonto
+
+Der Client `svc-m365-graph` darf erst in `CONNECT_SERVICE_CLIENTS` eingetragen
+werden, wenn das Kit ihn im Namensregister führt (Eigentümer `papaia-m365`).
+Vorher weist das Register den Eintrag ab und **der ganze Dienst startet nicht**;
+trägt man ihn nicht ein, bekommt das Add-on 401. Die Tests ersetzen den
+Registereintrag, eine echte Installation kann das nicht.
+
 ## Einrichten, in dieser Reihenfolge
 
 1. **Ziel anlegen und freigeben** (Protokoll `m365`, Host
@@ -47,31 +55,56 @@ Zielgruppe (`aud`), Aussteller, Betreff, Laufzeit noch Format, sondern nur,
 Die Zusicherung gilt zwei Minuten, die versiegelten Angaben eine. Jede
 Wiederholung signiert neu und zählt.
 
-## Ablehnungen
+## Schnittstelle der Übergabe und Ablehnungen
 
-| Code | HTTP | Bedeutung |
-|---|---|---|
-| `CONNECT-UNAUTHENTICATED` | 401 | kein oder ungültiges Dienst-Token |
-| `CONNECT-FORBIDDEN` | 403 | eine Person ruft auf |
-| `CONNECT-NOT-ALLOWED` | 403 | das Konto gehört nicht dem Aufrufer oder es gibt es nicht |
-| `CONNECT-INVALID` | 422 | unbekanntes Feld im Aufruf, unbrauchbarer Empfängerschlüssel |
-| `CONNECT-RATE` | 429 | Rate überschritten; `Retry-After` nennt die Wartezeit |
-| `CONNECT-SERVICE-HELD` | 429 | der Dienst ist gesperrt (von Hand oder durch die Obergrenze) |
-| `CONNECT-KEYS` | 503 | kein aktiver Schlüssel, Zertifikat abgelaufen, Schlüsseldienst gestört oder Schlüsselprüfung gescheitert, Signierung nicht aufgebaut |
-| `PK-HALT-001` | 503 | der Plattform-Halt ist eingeschaltet (oder der Halt-Ordner fehlt) |
+`POST /api/v1/use/own`, Header `Authorization: Bearer <Dienst-Token>`. Das Token
+kommt aus dem Identitätsdienst für den Client `svc-m365-graph` und nennt das
+Register als **einzige** Zielgruppe (`aud`); ein Token mit weiteren Zielgruppen
+wird für `m365` nicht angenommen. Body genau `{"account", "public_key",
+"client_nonce"}` (jedes weitere Feld und jeder doppelte Schlüssel: 422); pro
+Aufruf ein frischer Empfängerschlüssel und eine frische Nonce. Antwort 200:
+`reference`, `sealed` und die Kontoangaben; geöffnet ergibt `sealed` die Werte
+`client_assertion`, `client_id`, `tenant_id`, `cloud`, `resources`.
 
-Jede Ablehnung zu einem bekannten Konto steht als Eintrag `m365.assertion.refused`
+| Code | HTTP | `retryable` | Verhalten des Aufrufers |
+|---|---|---|---|
+| `CONNECT-UNAUTHENTICATED` | 401 | nein | Token erneuern, nicht in Schleife wiederholen |
+| `CONNECT-FORBIDDEN` | 403 | nein | eine Person oder falsche Rolle ruft auf: Konfigurationsfehler |
+| `CONNECT-NOT-ALLOWED` | 403 | nein | Konto fremd oder unbekannt (gleiche Antwort): nicht wiederholen |
+| `CONNECT-INVALID` | 422 | nein | unbekanntes oder doppeltes Feld, unbrauchbarer Empfängerschlüssel |
+| `CONNECT-RATE` | 429 | ja | **`Retry-After` (60 s) abwarten**; eine abgelehnte Anfrage zählt nicht gegen die Obergrenze, wird aber gemeldet |
+| `CONNECT-SERVICE-HELD` | 429 | nein | gesperrt, bis eine Person freigibt; nicht wiederholen. Beide 429 am `code` unterscheiden, nicht am Status |
+| `CONNECT-KEYS` | 503 | ja | kein aktiver Schlüssel, Zertifikat abgelaufen, Schlüsseldienst oder Datenbank nicht erreichbar, Aufbau der Zusicherung gescheitert; kein `Retry-After`, eigener Backoff |
+| `PK-HALT-001` | 503 | ja | Plattform-Halt; kein `Retry-After`, eigener Backoff |
+
+Es gibt auf diesem Pfad kein 500: auch eine nicht erreichbare Datenbank und jeder
+Fehler beim Aufbau der Zusicherung antworten mit 503 `CONNECT-KEYS` (das Kit hat
+keinen eigenen Code für den Speicher). Ein Aufruf zu einem unbekannten und zu
+einem fremden Konto antworten gleich, auch wenn der Dienst des Aufrufers gesperrt
+ist. Jede Wiederholung signiert neu.
+
+Ablehnungen zu einem bekannten Konto stehen als Eintrag `m365.assertion.refused`
 im Journal (Code, Konto, Dienstkonto, soweit bekannt Anwendung, `jti`, Schlüssel
-und Version; kein Freitext, keine Zusicherung). Das ist eine Zeile je
-abgelehnten Aufruf; die Menge begrenzt nur die Rate der API (100 Stoß, 50 je
-Sekunde). Ein Aufruf zu einem unbekannten Konto wird nicht festgehalten.
+und Version; kein Freitext, keine Zusicherung), aber **je Konto, Aufrufer und
+Code höchstens einmal in 60 Sekunden**. Der nächste Eintrag nennt in `suppressed`,
+wie viele dazwischen nicht eingetragen wurden; dazwischen zählt nur die Metrik
+`connect_m365_refusals_total{code}`. Eine Ablehnung nach einer Signatur (Sperre
+während des Signierens) steht immer im Journal, mit `jti`. Ein Aufruf zu einem
+unbekannten Konto wird nicht festgehalten. Die Fenster liegen im Speicher je
+Instanz.
 
 ## Kontingent
 
-Jeder Versuch zu signieren zählt, auch ein fehlgeschlagener (Schlüsseldienst
-gestört): Der Zähler wird festgeschrieben, bevor der Schlüsseldienst gefragt
-wird. Abgelehnte Aufrufe vor der Signatur (falscher Aufrufer, gesperrt, Halt,
-kein Schlüssel) zählen nicht.
+Gezählt wird jeder Versuch, der den Schlüsseldienst erreicht, auch ein
+fehlgeschlagener (Schlüsseldienst gestört): Der Zähler wird festgeschrieben,
+bevor der Schlüsseldienst gefragt wird. **Eine wegen der Rate abgelehnte Anfrage
+zählt nicht** (Arbeitsannahme des Auftraggebers, ADR 0004, Entscheidung 15): Ein
+Aufrufer, der `Retry-After` missachtet, bekommt `CONNECT-RATE`, sperrt aber nicht
+den ganzen Dienst. Ebenso zählen Ablehnungen vor der Signatur nicht (falscher
+Aufrufer, gesperrt, Halt, kein Schlüssel). Sehen Sie die Schleife an
+`connect_m365_rate_refusals_total` und der Alarmregel `ConnectM365RateRefusals`.
+Eine Sperre, die inzwischen gesetzt wurde, wird unmittelbar vor dem Signieren
+nochmals geprüft; es wird keine Zusicherung erzeugt, die dann verworfen würde.
 
 | Grenze | Fenster | Standard | `kritis` |
 |---|---|---|---|
@@ -85,7 +118,7 @@ Variablen: `CONNECT_M365_RATE_APPLICATION`, `CONNECT_M365_RATE_CALLER`,
 sind die Werte zugleich das Maximum; ein höherer Wert verhindert den Start (sobald es eine Anwendung gibt).
 
 Die Rate lehnt ab (`CONNECT-RATE`). Die **Obergrenze sperrt den Dienst von
-selbst**: Eintrag `service.held` im Journal, danach `CONNECT-SERVICE-HELD`. Die
+selbst**: genau ein Eintrag `service.held` im Journal, danach `CONNECT-SERVICE-HELD`. Die
 Sperre trifft den Dienst `m365` für **alle** Anwendungen der Installation, also
 die ganze Verbindung zu Microsoft 365 des Kunden. Der Dienst bekommt dann keinen
 neuen Zugriffstoken; Lesen und Entwürfe enden, sobald seine zwischengespeicherten
@@ -99,8 +132,12 @@ Neustarts.
 
 ## Sperre von Hand
 
-`POST /api/v1/services/m365/hold` (`connect-admin`, nur eine Person) sperrt den
-Dienst mit dem Grund `operator`. Die Sperre hält über Neustarts und gilt auf jeder
+`POST /api/v1/services/m365/hold` sperrt den Dienst mit dem Grund `operator`. Wer
+das darf, steht in `CONNECT_HOLD_CALLERS` (Komma-Liste; `admin` ist eine Person
+mit der Rolle `connect-admin`, `service:<Dienstkonto>` ein Dienstkonto; Vorgabe
+`admin`). So lässt sich später ein Dienstkonto zulassen, ohne Route oder Logik zu
+ändern; das Journal nennt dann das Dienstkonto. **Aufheben darf immer nur eine
+Person** mit `connect-admin`. Die Sperre hält über Neustarts und gilt auf jeder
 Instanz. Sie ruft eine schon ausgegebene Zusicherung nicht zurück und ist kein
 Widerruf bei Microsoft: Dazu muss der Kunde das Zertifikat entfernen. Wer den
 Befehl `papaia-ctl m365 lock` an diese Route bindet, ist offen (ADR 0004,
@@ -121,7 +158,7 @@ als Halt. Der Ordner wird nur gelesen, wenn das Ziel `m365` benutzt wird.
 - Der Dienst `m365` liest `jti` und Zeit seiner eigenen Signaturen über
   `POST /api/v1/use/own/signatures` und vergleicht sie mit seinen Entscheidungen.
 - Metriken unter `/metrics`: `connect_m365_signing_configured`,
-  `connect_m365_assertions_handed_total`, `connect_m365_refusals_total{code}`,
+  `connect_m365_assertions_handed_total`, `connect_m365_refusals_total{code}`, `connect_m365_rate_refusals_total`,
   `connect_m365_key_service_failures_total`, `connect_m365_key_check_failures_total`,
   `connect_m365_key_check_ok`, `connect_m365_token_renew_failures_total`,
   `connect_m365_token_ttl_seconds`, `connect_m365_certificate_days_left{application}`.

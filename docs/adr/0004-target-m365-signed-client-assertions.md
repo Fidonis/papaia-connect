@@ -416,32 +416,51 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     the application exists in a test installation; the label and the application
     id are validated by pattern.
 
-15. **How the quota is counted, as built.** Every attempt to sign adds a row to
-    `m365_signatures` (service, application, caller, time) in a transaction of
-    its own, committed **before** the key service is asked, under an advisory
-    lock, with the hold checked again inside. This amends decision 8 ("in the
-    transaction of the hand-over"): a count in the transaction of the hand-over
-    would be rolled back with a failed call, and the failed call is the one that
-    has to count. The cost is that a call that fails after the count (key
-    service down) uses quota, which is what is meant. The rate is per
-    application and per calling service account (defaults 30 and 60 in 60
-    seconds), the ceiling per application and per caller in an hour (defaults
-    600 and 1200); `kritis` has 10, 20, 200 and 400 as defaults and maximum. A
-    release deletes the counted rows of the service, so the window starts again
-    (journal fact `quota_reset`). A call refused before the key service is asked
-    (not the owner, held, halted, no active key, invalid recipient key) counts
-    nothing. A reading error of the key service is refused without a signature
-    and also counts nothing.
+15. **How the quota is counted, as built.** Every attempt that reaches the key
+    service adds a row to `m365_signatures` (service, application, caller, time)
+    in a transaction of its own, committed **before** the key service is asked,
+    under an advisory lock, with the hold checked again inside. This amends
+    decision 8 ("in the transaction of the hand-over"): a count in the
+    transaction of the hand-over would be rolled back with a failed call, and
+    the failed call is the one that has to count. A call that fails after the
+    count (key service down) uses quota, which is what is meant.
+    **Working assumption (not yet confirmed by the
+    customer): a call refused by the rate is not counted.** The rate is checked
+    inside the same lock before the row is written; a refused call writes no
+    row, so it does not count against the hourly ceiling. Only attempts that
+    reach the key service count against the ceiling that holds the service. A
+    caller that ignores `Retry-After` and loops gets `CONNECT-RATE` without
+    holding the whole connection of the customer; the refusals are visible in
+    their own metric (`connect_m365_rate_refusals_total`) and an alert rule. The
+    consequence is accepted: the registry no longer counts how often a looping
+    caller asked, only how often it was let through; the metric and the
+    journal entry of decision 16 show the rest. The rate is per application
+    and per calling service account (defaults 30 and 60 in 60 seconds), the
+    ceiling per application and per caller in an hour (defaults 600 and 1200);
+    `kritis` has 10, 20, 200 and 400 as defaults and maximum. A release deletes
+    the counted rows of the service, so the window starts again (journal fact
+    `quota_reset`). A call refused before the key service is asked (not the
+    owner, held, halted, no active key, invalid recipient key) counts nothing.
+    A reading error of the key service is refused without a signature and also
+    counts nothing. No signature is made that a hold would discard afterwards,
+    as far as that can be avoided: the hold is read again immediately before
+    the signature. A hold set during the signature itself is caught after it;
+    that assertion is discarded and the journal entry names its `jti`. A hold
+    made by the ceiling writes one `service.held` entry, also when calls race.
 
-16. **Every refusal of the hand-over is journalled.** The entry
-    `m365.assertion.refused` carries the code, the account, the calling service
-    account and, where known, the application, the `jti`, the key label and
-    version. It carries no free text and no assertion. A request that names an
-    account the registry does not know is not journalled. This writes one
-    journal entry for each refused call, bounded only by the API rate limit of
-    the service (100 burst, 50 per second); that is the same order as the audit
-    rows and a conscious choice for a security-critical path. The journal grows
-    with a looping caller; the retention of `journal-aufbewahrung.md` applies.
+16. **Refusals of the hand-over are journalled once for each window.** The
+    entry `m365.assertion.refused` carries the code, the account, the calling
+    service account and, where known, the application, the `jti`, the key label
+    and version. It carries no free text and no assertion. A request that names
+    an account the registry does not know is not journalled. For an account, a
+    caller and a code the entry is written **once in each window of 60 seconds**;
+    the refusals left out are counted in the `suppressed` fact of the next entry
+    for that account, caller and code, and in between only the metric counts
+    them. A foreign service that knows an account id therefore writes one entry
+    for each window, not one for each call. A refusal after a signature (a hold
+    set while it signed) is always written, because it names a `jti`. The
+    windows are kept in the memory of each process, so with several replicas
+    each writes at most one entry in a window, and a restart starts them anew.
 
 17. **The platform halt.** While the platform halt of the core is on, the
     registry hands out no assertion: the call is refused with `PK-HALT-001`
@@ -475,10 +494,15 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     thirty days left or fewer is logged as a warning every five minutes.
     `deploy/alerts/m365.rules.yaml` holds example alert rules.
 
-20. **Hold route and caller.** The hold route is as in decision 9: role
-    `connect-admin`, a person. The logic is separate from the authorization of the
-    route, so another kind of caller can be allowed when open question 3 is
-    answered. A release is a person's act; it clears the quota window.
+20. **Hold route and caller.** The route is as in decision 9. The method does
+    not fix who calls it: the route decides from a list of permitted callers,
+    `CONNECT_HOLD_CALLERS` (comma separated, entries `admin` for a person with
+    the role `connect-admin` and `service:<service account>` for a service
+    account). The default is `admin`, as before. A service account can be
+    allowed later by configuration, without a change of route or logic; the
+    journal names it as the actor. A release stays a person's act with the role
+    `connect-admin`. Which identity `papaia-ctl m365 lock` uses is still open
+    question 3.
 
 21. **What the handover returns.** `POST /api/v1/use/own` with the token of the
     service account: body `account`, `public_key`, `client_nonce` and nothing

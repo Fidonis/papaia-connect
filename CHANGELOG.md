@@ -8,7 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release notes are generated automatically by [release-drafter](https://github.com/release-drafter/release-drafter)
 based on merged pull requests; this file mirrors the published releases.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-23
+
+The registry takes the sources of a document ingester: further protocols and
+accounts owned by a service account. Built with papaia-kit 0.5.0, whose naming
+register knows the service account `svc-rag-ingest` of the RAG ingester, so the
+platform core moves the kit and this image together.
 
 ### Added
 
@@ -28,13 +33,14 @@ based on merged pull requests; this file mirrors the published releases.
 
 - The path of an account is refused when a percent escape hides a `..` segment,
   a backslash or a control character.
+- The image is built on Python 3.15.
 
-### Security
+### Known limitations
 
-- **Debian fixes in the image.** The final stage also takes glibc
-  2.41-12+deb13u6 (CVE-2026-136270), openssl 3.5.10 (CVE-2026-107494,
-  CVE-2026-124709) and the shadow packages `passwd` and `login.defs`
-  1:4.17.5-0+deb13u1 (CVE-2026-150246) from the Debian security archive.
+- The joint test of the platform core, papaia Me and papaia Connect that the
+  README describes for every release has not been run for this version yet. It
+  follows after the release; `docs/traceability.md` cites the run of 0.1.0.
+- The known limitations of 0.1.0 still apply.
 
 ## [0.1.1] - 2026-12-16
 
@@ -194,5 +200,6 @@ First release of the connection registry of the papaia platform.
   later version, within 90 days after this release. Until then nothing is
   removed from the journal automatically.
 
+[0.2.0]: https://github.com/Fidonis/papaia-connect/releases/tag/v0.2.0
 [0.1.1]: https://github.com/Fidonis/papaia-connect/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Fidonis/papaia-connect/releases/tag/v0.1.0

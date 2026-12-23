@@ -146,7 +146,7 @@ messages name the setting, never a URL or a password.
 **1. Pick the image by digest** and check its signature first (see
 [Verifying the image](#verifying-the-image)). `CONNECT_IMAGE` names version
 and digest, never a tag alone:
-`ghcr.io/fidonis/papaia-connect:0.1.0@sha256:<digest of the release>`.
+`ghcr.io/fidonis/papaia-connect:0.2.0@sha256:<digest of the release>`.
 
 **2. Passwords** of the two logins go into two files in a directory only the
 operator can enter; the files stay readable for the database user inside the

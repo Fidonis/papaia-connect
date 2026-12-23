@@ -22,7 +22,7 @@ RUN uv sync --locked --no-dev --no-editable --extra hsm \
     && python -I /tmp/reproducible_build.py /app/.venv /app/sbom.cdx.json "${REVISION}" "${CREATED}"
 
 FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
-ARG VERSION=0.1.0
+ARG VERSION=0.2.0
 ARG REVISION=unknown
 ARG CREATED=1970-01-01T00:00:00Z
 # The kit version equals kit.lock; the tests compare both.
@@ -33,7 +33,7 @@ LABEL org.opencontainers.image.title="papaia-connect" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}" \
-      org.opencontainers.image.papaia-kit="0.1.0"
+      org.opencontainers.image.papaia-kit="0.5.0"
 # Security fixes from the Debian security archive that the base digest does
 # not carry yet (deploy/fixed-packages.json, checked by `make image-packages`):
 # libzstd1 1.5.7+dfsg-1+deb13u1 (CVE-2026-124851), libc6 and libc-bin

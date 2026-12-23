@@ -135,14 +135,14 @@ def test_the_vendored_kit_matches_kit_lock_and_uv_lock() -> None:
 
 # Release build record of the kit this repository binds: version, commit,
 # SOURCE_DATE_EPOCH and the SHA-256 of the wheel of that build: the release
-# v0.1.0 of the kit (its kit.lock).
+# v0.5.0 of the kit (its kit.lock).
 KIT_RELEASE = {
-    "version": "0.1.0",
-    "commit": "b0d9d819b7eef89ad3efd3c9916d604c776663dc",
-    "source_date_epoch": 1795884962,
+    "version": "0.5.0",
+    "commit": "6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a",
+    "source_date_epoch": 1797984482,
     "files": {
-        "papaia_kit-0.1.0-py3-none-any.whl": (
-            "e95ed57af96e1514b4cc3e5f773aa5b0ffb00478c741c2237833a1b55689a7e2"
+        "papaia_kit-0.5.0-py3-none-any.whl": (
+            "8b812f9b704752923124ad444800136f05f9de0a88ea20ed743c5a3552ce09ef"
         ),
     },
 }
@@ -190,7 +190,7 @@ def test_the_conformance_job_checks_the_error_codes_against_the_kit() -> None:
 
 
 def test_the_kit_is_listed_under_its_license_without_a_notice_duty() -> None:
-    """Kit 0.1.0 is MIT licensed and ships no NOTICE file; the list follows the lock."""
+    """The kit is MIT licensed and ships no NOTICE file; the list follows the lock."""
     version = kit_lock()["version"]
     third = (ROOT / "THIRD_PARTY_LICENSES.md").read_text(encoding="utf-8")
     [row] = [line for line in third.splitlines() if line.startswith("| papaia-kit |")]

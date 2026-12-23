@@ -141,8 +141,12 @@ exposes:
         version: 1
         title: {de: "Microsoft-Anwendungen", en: "Microsoft applications"}
         description:
-          de: "Listet die Anwendungen des Ziels m365 mit Fingerabdrücken, Schlüsselversionen und ihren Zuständen. Nur öffentliche Daten."
-          en: "Lists the applications of the target m365 with thumbprints, key versions and their states. Public data only."
+          de: >-
+            Listet die Anwendungen des Ziels m365 mit Fingerabdrücken, Schlüsselversionen und ihren
+            Zuständen. Nur öffentliche Daten.
+          en: >-
+            Lists the applications of the target m365 with thumbprints, key versions and their states.
+            Public data only.
         via: rest
         method: GET
         path: /api/v1/m365/applications
@@ -481,8 +485,12 @@ exposes:
         version: 1
         title: {de: "Konto eines Dienstes ändern", en: "Change an account of a service"}
         description:
-          de: "Ändert Bezeichnung und freigegebene Postfächer eines Kontos des Ziels m365 an Ort und Stelle; Schlüssel und Zertifikat bleiben."
-          en: "Changes the label and the released mailboxes of an account of the target m365 in place; key and certificate stay."
+          de: >-
+            Ändert Bezeichnung und freigegebene Postfächer eines Kontos des Ziels m365 an Ort und
+            Stelle; Schlüssel und Zertifikat bleiben.
+          en: >-
+            Changes the label and the released mailboxes of an account of the target m365 in place;
+            key and certificate stay.
         via: rest
         method: PATCH
         path: /api/v1/service-owned/accounts/{account_id}

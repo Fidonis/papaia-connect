@@ -27,8 +27,8 @@ yet unless it says it does.** What the code has today:
   for one call (`hand-over/v3`, `sealing.py`). The values are a
   `dict[str, str]`; a new account takes at most 8 fields of 4 KiB (`api.py`),
   from a closed list of names (`SECRET_FIELDS`, `registry.py`). The sealed
-  claims live 60 seconds (`LIFETIME_S`) and may be 64 KiB
-  (`SEALED_MAX_BYTES`).
+  claims live 60 seconds (`LIFETIME_S`); a sealed answer is refused when it is
+  larger than 64 KiB (`SEALED_MAX_BYTES`, checked on opening, `sealing.py`).
 - The three key providers (`CONNECT_KEY_PROVIDER` = `file`, `openbao`,
   `pkcs11`; `keys_from_env`, `main.py`) do two jobs. They wrap the data keys
   of the accounts with an AES key (`KeyProvider`: `active`, `wrap`, `unwrap`
@@ -91,7 +91,7 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 
 2. **The application is the unit of the key.** A new record, the Microsoft
    application, holds `tenant_id`, `client_id`, `cloud` and the assertion
-   format (decision 5). They are not secret and are stored as plain columns,
+   assertion format (decision 5). They are not secret and are stored as plain columns,
    so an administrator can read them. The key pairs belong to the
    application, not to an account (decision 3). An application is unique by
    tenant and client id; another client id or tenant is another application
@@ -105,13 +105,31 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
    this target the account has no secret fields and no envelope: `client_secret`
    and `private_key` are refused. This amends ADR 0003 section 2: the fields
    of an account depend on the protocol.
+   - **Creating the account.** Today the creation of a service-owned
+     account takes a secret with at least one field (`_secret`, `api.py`).
+     For this target `POST /api/v1/service-owned/accounts` takes instead the
+     id of an application, `resources` and the label, and no `secret`;
+     a secret is refused. The target must be an approved `m365` target.
+   - **Creating the application.** `POST /api/v1/m365/applications`
+     (`connect-admin`, effect `write`, journalled and audited) takes
+     `tenant_id`, `client_id`, the target and the assertion format and
+     creates the record without a key. A key comes only from the ceremony
+     (decision 4). The same route family lists applications with their
+     public data: thumbprints, key versions and their states.
+   - **Getting the certificate to upload.** The ceremony command prints the
+     public certificate (PEM) and its thumbprints; the list route returns the
+     same public data. Nothing secret is in either.
    - **Changing non-secret fields.** Today a change of a service-owned
      account is a new account. For `m365` there is a route to change
-     `resources`, the format and the label of an account in place
+     `resources` and the label of an account in place
      (`PATCH /api/v1/service-owned/accounts/{id}`, role `connect-admin`,
-     effect `write`, journalled and audited). The id and the key stay, so the
-     customer uploads no new certificate. Changing tenant or client id is not
-     a change but a new application.
+     effect `write`, journalled and audited). The assertion format belongs to
+     the application, because the thumbprint header belongs to its
+     certificate; it is changed on the application
+     (`PATCH /api/v1/m365/applications/{id}`), not on the account. In both
+     cases the id and the key stay, so the customer uploads no new
+     certificate. Changing tenant or client id is not a change but a new
+     application.
 
 4. **The key: RSA, in the key provider, protected by who may do what.**
    New. A second interface next to `KeyProvider` (called `AssertionKeys`)
@@ -123,12 +141,20 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
    - **The ceremony part** (create a key pair, create the certificate,
      activate, retire, delete) is not part of the running service. It is a
      command of the operator (`python -m papaia_connect.main m365-key ...`),
-     run like `remove-person` and `rotate-keys` with the owner's database
-     login, and with a manager's credentials for the provider that the
-     service never holds. Each step writes a journal entry with account-free
-     facts: application id, key label, version and the SHA-256 thumbprint of
-     the certificate, which is public. The command, not a route, is the only
-     place keys are made or removed.
+     with the arguments `--operator NAME` and `--reason TEXT` and a dry run
+     without `--confirm`, as `remove-person` has them (`REMOVE_USAGE`,
+     `main.py`). Which database login it takes is decided by what it
+     writes: the two existing commands differ (`remove-person` uses the
+     owner's login `CONNECT_MIGRATE_DB_URL`, `rotate-keys` uses
+     `CONNECT_DB_URL`), and this command follows `remove-person`, because it
+     writes journal entries and key tables the service may not change. It
+     needs a manager's credentials for the provider that the service never
+     holds. A command on a host has no signed-in person, so the actor of its
+     journal entries is the operator name it was given. Each step writes a
+     journal entry with facts that name no account: application id, key
+     label, version and the SHA-256 thumbprint of the certificate, which is
+     public. The command, not a route, is the only place keys are made or
+     removed.
    - **OpenBao.** The service uses its own token, not the one of the AES and
      HMAC path (`CONNECT_OPENBAO_TOKEN_FILE`), set in a new variable. Its
      policy allows `update` on `transit/sign/<key>` and `read` on
@@ -173,6 +199,11 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
      key with the provider signing, one per key version, valid for 12
      months. A certificate request is possible through the ceremony. The
      certificate is public and is kept in the database.
+   - **Retiring a version.** A Transit key version is retired with
+     `min_decryption_version` and then removed with `trim`. The test showed
+     `trim` answering 400 for a reason not found; that it works as needed is
+     an assumption until tested. If it does not, a retired version stays in
+     the key, blocked, and a new key replaces the whole.
    - **Rotation** uses two keys at once: a new version is made and its
      certificate uploaded by the customer; then the ceremony activates it and
      later retires the old one. The overlap has to outlast the time a new
@@ -263,8 +294,11 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
      holds the service **by itself** (`service.held` in the journal, the
      reason names the ceiling), and only a `connect-admin` releases it.
    Security goes before availability here, and the consequence is this: a hold
-   of the service `m365` stops signatures for every customer application of
-   the installation. The add-on can get no new access token, so reading and
+   of the service `m365` stops signatures for every application of the
+   installation. One installation serves one customer, so that is the whole
+   Microsoft 365 connection of that customer, and it stays down until a person
+   releases it by hand. If personal accounts are later fetched through the
+   same service, the same hold stops those too. The add-on can get no new access token, so reading and
    drafting stop when its cached tokens run out, events stop, and delta state
    keeps and catches up after the release. A fault in the add-on that asks in
    a loop causes the outage until a person releases it. The ceiling is
@@ -302,8 +336,8 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     after their retention (`docs/betrieb/journal-aufbewahrung.md`), so an
     entry cannot be erased on request; what is in it must not identify a
     person. Here that holds by construction: the request has no field that
-    could carry one. The ceremony's entries name the administrator's subject
-    as the actor, as every other administrative action does.
+    could carry one. The ceremony's entries name the operator name given to
+    the command as the actor.
     The registry also tests that an assertion appears in no log line, error
     envelope, audit row or metric.
 
@@ -350,7 +384,9 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 3. **How does `papaia-ctl m365 lock` call the hold route?** The route needs
    the role `connect-admin`, which a person has; a tool on the host has no
    person's token. Which identity it uses, and whether that is a new kind of
-   caller, is not decided here.
+   caller, is not decided here. The add-on's ADR 0001 (decision on the lock)
+   leaves the same question open and
+   points here.
 
 ## Alternatives considered
 
@@ -395,7 +431,10 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
   for OpenBao and PKCS#11, with the policies above; the ceremony command; the
   assertion and the certificate; the quota and the automatic hold; the
   operations of decisions 3, 9 and 12 in the catalog entry (which the tests
-  compare with the routes) and the four enums; the German operator pages next
+  compare with the routes), that is: creating and listing applications, the
+  two `PATCH` operations, the changed creation of an `m365` account (an
+  application reference and `resources` instead of a secret, which today is
+  required), and the four enums; the German operator pages next
   to `konten-fuer-dienste.md`, including who releases a held service.
 - **Before this ADR is accepted:** the answers to Open questions 1 and 2.
 - **Outside this repository:** the register entry and the declaring module in

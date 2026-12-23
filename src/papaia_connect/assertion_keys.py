@@ -170,10 +170,17 @@ class OpenBaoRsa:
         raise key_error(f"key service unavailable ({op})")
 
     async def _ok(
-        self, op: str, method: str, path: str, body: dict[str, Any] | None = None
+        self,
+        op: str,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        answer: bool = True,
     ) -> dict[str, Any]:
+        """The data of a 200 answer; with `answer=False` a write that may answer 204 as well."""
         status, data = await self._call(op, method, path, body)
-        if status != 200 or not data:  # noqa: PLR2004
+        if status not in ((200,) if answer else (200, 204)) or (answer and not data):
             self.failures += 1
             log.warning("key service refused op=%s status=%d", op, status)
             raise key_error(f"key service refused {op}")
@@ -240,11 +247,13 @@ class OpenBaoRsa:
                 raise key_error(f"key {label} exists already, nothing created")
             # `exportable` and `allow_plaintext_backup` are not sent: the manager's
             # policy forbids the parameters in any value, and false is the default.
-            await self._ok("create key", "POST", f"keys/{label}", {"type": f"rsa-{RSA_BITS}"})
+            await self._ok(
+                "create key", "POST", f"keys/{label}", {"type": f"rsa-{RSA_BITS}"}, answer=False
+            )
         else:
             if status != 200 or int(data.get("latest_version", 0)) != version - 1:  # noqa: PLR2004
                 raise key_error(f"key {label} is not at version {version - 1}")
-            await self._ok("rotate key", "POST", f"keys/{label}/rotate")
+            await self._ok("rotate key", "POST", f"keys/{label}/rotate", answer=False)
         ref = KeyRef(label, version)
         data = await self._key("read key", label)
         if int(data.get("latest_version", 0)) != version:
@@ -259,8 +268,13 @@ class OpenBaoRsa:
         """
         if keep_from is None or keep_from <= ref.version:
             raise key_error("a Transit key retires its lowest version, the next one stays")
+        # `trim` needs the floor of encryption set as well.
         await self._ok(
-            "retire key", "POST", f"keys/{ref.label}/config", {"min_decryption_version": keep_from}
+            "retire key",
+            "POST",
+            f"keys/{ref.label}/config",
+            {"min_decryption_version": keep_from, "min_encryption_version": keep_from},
+            answer=False,
         )
         self._public.pop(ref, None)
         # `trim` is not known to work on every server; a version that stays is blocked.

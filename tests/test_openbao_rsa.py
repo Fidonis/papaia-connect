@@ -210,3 +210,32 @@ def test_labels_are_checked() -> None:
     assert valid_label("m365-acme") == "m365-acme"
     with pytest.raises(RegistryError):
         KeyRef("m365-acme", 0)
+
+
+def test_retiring_blocks_below_the_floor_then_trims_and_says_when_trim_failed() -> None:
+    bao = Bao()
+    removed = run(bao.provider().retire(KeyRef("m365-acme", 1), keep_from=2))
+    assert removed is True
+    assert [(r.method, r.url.path) for r in bao.requests] == [
+        ("POST", "/v1/transit/keys/m365-acme/config"),
+        ("POST", "/v1/transit/keys/m365-acme/trim"),
+    ]
+    assert json.loads(bao.requests[0].content) == {
+        "min_decryption_version": 2,
+        "min_encryption_version": 2,
+    }
+    assert json.loads(bao.requests[1].content) == {"min_available_version": 2}
+
+    def trim_refused(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/trim"):
+            return httpx.Response(400, json={"errors": ["no"]})
+        return httpx.Response(204)
+
+    http = httpx.AsyncClient(
+        base_url="http://bao.invalid", transport=httpx.MockTransport(trim_refused)
+    )
+    assert run(OpenBaoRsa(http, token=SECRET_TOKEN).retire(REF, keep_from=3)) is False
+    # only the lowest version can be retired: the floor must lie above it
+    for keep in (None, 2, 1):
+        with pytest.raises(RegistryError, match="lowest version"):
+            run(Bao().provider().retire(REF, keep_from=keep))

@@ -371,3 +371,280 @@ def test_the_key_ceremony_creates_nothing_if_one_key_exists(
     assert "exists already" in capsys.readouterr().out
     found = asyncio.run(token.run(lambda s: list(s.get_objects({Attribute.LABEL: label}))))
     assert found == []
+
+
+# --- RSA keys of the client assertions (target m365) ------------------------
+
+TENANT = "00000000-0000-4000-8000-000000000001"
+CLIENT = "11111111-2222-4333-8444-555555555555"
+RSA_FLAGS = ("SENSITIVE", "EXTRACTABLE", "NEVER_EXTRACTABLE", "ALWAYS_SENSITIVE", "LOCAL")
+
+
+def _rsa_label() -> str:
+    return f"m365-t{uuid.uuid4().hex[:8]}"
+
+
+def _rsa(softhsm: Path, *, ceremony: bool = True) -> Any:
+    from papaia_connect.hsm import Pkcs11Rsa  # noqa: PLC0415
+
+    return asyncio.run(Pkcs11Rsa.open(_token(softhsm), ceremony=ceremony))
+
+
+def test_an_rsa_key_is_made_in_the_token_signs_both_formats_and_cannot_leave_it(
+    softhsm: Path,
+) -> None:
+    from cryptography.exceptions import InvalidSignature  # noqa: PLC0415
+    from cryptography.hazmat.primitives import hashes  # noqa: PLC0415
+    from cryptography.hazmat.primitives.asymmetric import padding  # noqa: PLC0415
+    from pkcs11.constants import Attribute, ObjectClass  # noqa: PLC0415
+    from pkcs11.exceptions import PKCS11Error  # noqa: PLC0415
+    from pkcs11.mechanisms import KeyType  # noqa: PLC0415
+
+    from papaia_connect.assertion import verify_signature  # noqa: PLC0415
+    from papaia_connect.assertion_keys import PS256, RS256  # noqa: PLC0415
+
+    keys, label = _rsa(softhsm), _rsa_label()
+    ref = asyncio.run(keys.create_version(label, 1))
+    token = _token(softhsm)
+
+    def attributes(s: Any) -> dict[str, bool]:
+        private = s.get_key(ObjectClass.PRIVATE_KEY, KeyType.RSA, label=f"{label}.v1")
+        got = private.get_attributes([getattr(Attribute, name) for name in RSA_FLAGS])
+        with pytest.raises(PKCS11Error):
+            private[Attribute.PRIVATE_EXPONENT]  # noqa: B018 - reading it must fail
+        with pytest.raises(PKCS11Error):
+            private[Attribute.PRIME_1]  # noqa: B018
+        wrapper = s.generate_key(KeyType.AES, 256, label=f"{label}-w", store=False)
+        with pytest.raises(PKCS11Error):
+            wrapper.wrap_key(private)  # the private key cannot be wrapped out
+        return {Attribute(k).name: v for k, v in got.items()}
+
+    assert asyncio.run(token.run(attributes)) == {
+        "SENSITIVE": True,
+        "EXTRACTABLE": False,
+        "NEVER_EXTRACTABLE": True,
+        "ALWAYS_SENSITIVE": True,
+        "LOCAL": True,
+    }
+    service = _rsa(softhsm, ceremony=False)
+    public = asyncio.run(service.public(ref))
+    for alg in (PS256, RS256):
+        signature = asyncio.run(service.sign(ref, alg, b"header.payload"))
+        assert verify_signature(public, alg, signature, b"header.payload")
+    pss = asyncio.run(service.sign(ref, PS256, b"m"))  # the salt is the hash length, and only that
+    with pytest.raises(InvalidSignature):
+        public.verify(pss, b"m", padding.PSS(padding.MGF1(hashes.SHA256()), 222), hashes.SHA256())
+    asyncio.run(service.check(ref))
+    # a second make of the same version replaces nothing
+    with pytest.raises(RegistryError, match="exists already"):
+        asyncio.run(keys.create_version(label, 1))
+
+
+def test_an_assertion_and_a_certificate_come_from_the_token_without_a_value_in_the_log(
+    softhsm: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging  # noqa: PLC0415
+
+    from papaia_connect.assertion import build_assertion  # noqa: PLC0415
+    from papaia_connect.assertion_keys import PS256, RS256  # noqa: PLC0415
+    from papaia_connect.certificate import self_signed_certificate  # noqa: PLC0415
+
+    keys, label = _rsa(softhsm), _rsa_label()
+    ref = asyncio.run(keys.create_version(label, 1))
+    cert = asyncio.run(self_signed_certificate(keys, ref, "papaia-m365-hsm"))
+    with caplog.at_level(logging.DEBUG):
+        for fmt in (PS256, RS256):
+            a = asyncio.run(
+                build_assertion(keys, ref, cert.der, tenant_id=TENANT, client_id=CLIENT, fmt=fmt)
+            )
+            assert a.token not in caplog.text and a.token.rsplit(".", 1)[1] not in caplog.text
+    assert PIN not in caplog.text
+
+
+def test_two_versions_overlap_and_a_retired_one_is_gone_from_the_token(softhsm: Path) -> None:
+    from pkcs11.constants import Attribute  # noqa: PLC0415
+
+    from papaia_connect.assertion_keys import PS256  # noqa: PLC0415
+
+    keys, label = _rsa(softhsm), _rsa_label()
+    one = asyncio.run(keys.create_version(label, 1))
+    two = asyncio.run(keys.create_version(label, 2))
+    first, second = (asyncio.run(keys.public(r)) for r in (one, two))
+    assert first.public_numbers() != second.public_numbers()
+    for ref in (one, two):
+        asyncio.run(keys.sign(ref, PS256, b"m"))
+    assert asyncio.run(keys.retire(one, keep_from=2)) is True
+    assert asyncio.run(keys.retire(one, keep_from=2)) is True  # repeated: nothing left to do
+    with pytest.raises(RegistryError, match="not available"):
+        asyncio.run(_rsa(softhsm, ceremony=False).sign(one, PS256, b"m"))
+    left = asyncio.run(
+        _token(softhsm).run(
+            lambda s: [o[Attribute.LABEL] for o in s.get_objects({Attribute.LABEL: f"{label}.v1"})]
+        )
+    )
+    assert left == []
+    asyncio.run(keys.sign(two, PS256, b"m"))
+
+
+def test_an_rsa_key_that_was_extractable_once_or_was_imported_is_refused(softhsm: Path) -> None:
+    from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: PLC0415
+    from pkcs11.constants import Attribute, MechanismFlag, ObjectClass  # noqa: PLC0415
+    from pkcs11.mechanisms import KeyType  # noqa: PLC0415
+
+    from papaia_connect.assertion_keys import KeyRef  # noqa: PLC0415
+
+    keys, token = _rsa(softhsm), _token(softhsm)
+    # made extractable, then switched off: EXTRACTABLE shows false, NEVER_EXTRACTABLE shows it
+    once = _rsa_label()
+
+    def make_once(s: Any) -> None:
+        _, private = s.generate_keypair(
+            KeyType.RSA,
+            2048,
+            label=f"{once}.v1",
+            store=True,
+            private_template={Attribute.EXTRACTABLE: True, Attribute.SENSITIVE: True},
+            capabilities=MechanismFlag.SIGN | MechanismFlag.VERIFY,
+        )
+        private[Attribute.EXTRACTABLE] = False
+
+    asyncio.run(token.run(make_once))
+    with pytest.raises(RegistryError, match="could leave the token"):
+        asyncio.run(keys.check(KeyRef(once, 1)))
+    # imported: not LOCAL, and never ALWAYS_SENSITIVE
+    imported = _rsa_label()
+    numbers = rsa.generate_private_key(65537, 2048).private_numbers()
+    pub = numbers.public_numbers
+
+    def be(n: int) -> bytes:
+        return n.to_bytes((n.bit_length() + 7) // 8, "big")
+
+    def make_imported(s: Any) -> None:
+        s.create_object(
+            {
+                Attribute.CLASS: ObjectClass.PRIVATE_KEY,
+                Attribute.KEY_TYPE: KeyType.RSA,
+                Attribute.LABEL: f"{imported}.v1",
+                Attribute.TOKEN: True,
+                Attribute.PRIVATE: True,
+                Attribute.SENSITIVE: True,
+                Attribute.EXTRACTABLE: False,
+                Attribute.SIGN: True,
+                Attribute.MODULUS: be(pub.n),
+                Attribute.PUBLIC_EXPONENT: be(pub.e),
+                Attribute.PRIVATE_EXPONENT: be(numbers.d),
+                Attribute.PRIME_1: be(numbers.p),
+                Attribute.PRIME_2: be(numbers.q),
+                Attribute.EXPONENT_1: be(numbers.dmp1),
+                Attribute.EXPONENT_2: be(numbers.dmq1),
+                Attribute.COEFFICIENT: be(numbers.iqmp),
+            }
+        )
+        s.create_object(
+            {
+                Attribute.CLASS: ObjectClass.PUBLIC_KEY,
+                Attribute.KEY_TYPE: KeyType.RSA,
+                Attribute.LABEL: f"{imported}.v1",
+                Attribute.TOKEN: True,
+                Attribute.VERIFY: True,
+                Attribute.MODULUS: be(pub.n),
+                Attribute.PUBLIC_EXPONENT: be(pub.e),
+            }
+        )
+
+    asyncio.run(token.run(make_imported))
+    with pytest.raises(RegistryError, match="could leave the token"):
+        asyncio.run(keys.check(KeyRef(imported, 1)))
+    with pytest.raises(RegistryError, match="not available"):
+        asyncio.run(keys.check(KeyRef(_rsa_label(), 1)))
+
+
+def test_a_token_without_the_signing_mechanisms_is_refused_at_the_start() -> None:
+    from pkcs11.mechanisms import Mechanism  # noqa: PLC0415
+
+    from papaia_connect.hsm import Pkcs11Rsa  # noqa: PLC0415
+
+    class Bare:
+        mechanisms = frozenset({Mechanism.SHA256_RSA_PKCS})
+
+    with pytest.raises(RegistryError, match="SHA256_RSA_PKCS_PSS"):
+        asyncio.run(Pkcs11Rsa.open(Bare()))  # type: ignore[arg-type]
+
+    class NoPairs:
+        mechanisms = frozenset({Mechanism.SHA256_RSA_PKCS, Mechanism.SHA256_RSA_PKCS_PSS})
+
+    asyncio.run(Pkcs11Rsa.open(NoPairs()))  # type: ignore[arg-type]  # the service needs no generation
+    with pytest.raises(RegistryError, match="RSA_PKCS_KEY_PAIR_GEN"):
+        asyncio.run(Pkcs11Rsa.open(NoPairs(), ceremony=True))  # type: ignore[arg-type]
+
+
+def test_a_token_that_does_not_answer_in_time_fails_closed_without_the_pin(
+    softhsm: Path,
+) -> None:
+    import time  # noqa: PLC0415
+
+    from papaia_connect.assertion_keys import PS256, KeyRef  # noqa: PLC0415
+    from papaia_connect.hsm import Pkcs11Rsa  # noqa: PLC0415
+
+    class Slow:
+        mechanisms = _token(softhsm).mechanisms
+
+        async def run(self, fn: Any) -> Any:
+            await asyncio.sleep(1)
+            return fn(None)
+
+    keys = Pkcs11Rsa(Slow())  # type: ignore[arg-type]
+    keys.TIMEOUT_S = 0.05
+    started = time.monotonic()
+    with pytest.raises(RegistryError) as e:
+        asyncio.run(keys.sign(KeyRef("m365-slow", 1), PS256, b"m"))
+    assert e.value.code == "CONNECT-KEYS" and "did not answer in time" in str(e.value)
+    assert time.monotonic() - started < 0.9 and keys.failures == 1 and PIN not in str(e.value)
+
+
+def test_the_ceremony_runs_in_the_token_with_a_pin_file_of_its_own(softhsm: Path) -> None:
+    from memory_store import ephemeral_signer  # noqa: PLC0415
+
+    from papaia_connect.assertion import build_assertion  # noqa: PLC0415
+    from papaia_connect.keyceremony import Ceremony, key_in_use, ref_of  # noqa: PLC0415
+    from papaia_connect.main import assertion_keys_from_env  # noqa: PLC0415
+
+    manager_pin = softhsm.parent / "pin-manager"
+    manager_pin.write_text(PIN + "\n")
+    manager_pin.chmod(0o600)
+    env = _env(softhsm, CONNECT_M365_MANAGER_PKCS11_PIN_FILE=str(manager_pin))
+    manager, provider = asyncio.run(assertion_keys_from_env(env, manager=True))
+    service, _ = asyncio.run(assertion_keys_from_env(_env(softhsm)))
+    assert provider == "pkcs11"
+    with pytest.raises(RegistryError, match="belong to the ceremony command"):
+        asyncio.run(assertion_keys_from_env(env))  # a service that holds the manager's PIN file
+
+    application = f"t{uuid.uuid4().hex[:8]}"
+    store, signer = MemoryStore(), ephemeral_signer()
+    ceremony = Ceremony(store, manager, provider, signer)
+    who: dict[str, Any] = {"operator": "ops-anna", "reason": "hsm test", "confirm": True}
+
+    async def go() -> None:
+        _, cert1 = await ceremony.create_version(application, **who)
+        await ceremony.activate(application, 1, **who)
+        _, cert2 = await ceremony.create_version(application, **who)
+        assert cert1 is not None and cert2 is not None
+        rows = await store.assertion_keys(application)
+        for row, cert in zip(rows, (cert1, cert2), strict=True):
+            await build_assertion(
+                service, ref_of(row), cert.der, tenant_id=TENANT, client_id=CLIENT
+            )
+        await ceremony.activate(application, 2, **who)
+        assert key_in_use(await store.assertion_keys(application)).version == 2
+        await ceremony.retire(application, 1, **who)
+        journal = [e for e in await store.journal() if e.kind.startswith("m365.")]
+        assert [e.kind for e in journal] == [
+            "m365.key.created",
+            "m365.key.activated",
+            "m365.key.created",
+            "m365.key.activated",
+            "m365.key.retired",
+        ]
+        assert PIN not in repr([e.facts for e in journal])
+
+    asyncio.run(go())

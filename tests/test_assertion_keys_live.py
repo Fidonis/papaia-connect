@@ -268,6 +268,51 @@ def test_the_service_policy_allows_one_signature_with_sha256_and_nothing_else() 
     del ref
 
 
+def test_the_manager_token_signs_pkcs1v15_only_so_it_cannot_sign_a_ps256_assertion() -> None:
+    bao, ref = _made()
+    path = f"transit/sign/{bao.label}"
+    ok = {"input": base64.b64encode(b"m").decode(), "key_version": 1, "hash_algorithm": "sha2-256"}
+    manage = bao.manage_token
+    assert bao.call("POST", path, {**ok, "signature_algorithm": "pkcs1v15"}, manage)[0] == 200
+    # the Transit default is pss: leaving the parameter out must not get a PSS signature
+    assert bao.call("POST", path, ok, manage)[0] == 403
+    assert bao.call("POST", path, {**ok, "signature_algorithm": "pss"}, manage)[0] == 403
+    assert (
+        bao.call("POST", path, {**ok, "signature_algorithm": "pss", "salt_length": "hash"}, manage)[
+            0
+        ]
+        == 403
+    )
+    assert (
+        bao.call(
+            "POST", path, {**ok, "signature_algorithm": "pkcs1v15", "prehashed": True}, manage
+        )[0]
+        == 403
+    )
+    # the whole assertion: the service signs PS256, the manager's token cannot
+    service_keys, manager_keys = bao.keys(bao.sign_token), bao.keys(bao.manage_token)
+    cert = run(self_signed_certificate(manager_keys, ref, "papaia-m365-live"))
+    assert run(build_assertion(service_keys, ref, cert.der, tenant_id=TENANT, client_id=CLIENT))
+    with pytest.raises(RegistryError):
+        run(build_assertion(manager_keys, ref, cert.der, tenant_id=TENANT, client_id=CLIENT))
+    # the remaining gap, stated: a RS256 assertion (PKCS#1 v1.5) is possible with this token
+    rs = run(
+        build_assertion(manager_keys, ref, cert.der, tenant_id=TENANT, client_id=CLIENT, fmt=RS256)
+    )
+    assert rs.alg == RS256
+
+
+def test_the_configuration_with_the_flag_in_the_query_and_an_empty_body_changes_nothing() -> None:
+    bao, _ = _made()
+    key = f"transit/keys/{bao.label}"
+    for token in (bao.sign_token, bao.manage_token):
+        for flag in ("exportable", "allow_plaintext_backup"):
+            bao.call("POST", f"{key}/config?{flag}=true", {}, token)
+            bao.call("POST", f"{key}/config?{flag}=true", None, token)
+    state = bao.state()
+    assert state["exportable"] is False and state["allow_plaintext_backup"] is False
+
+
 def test_another_key_is_out_of_reach_of_both_tokens() -> None:
     bao, _ = _made()
     other = f"m365-other-{uuid.uuid4().hex[:6]}"
@@ -374,6 +419,102 @@ def test_the_ceremony_in_the_database_with_the_key_service(
     run(go())
     out = capsys.readouterr().out
     assert "-----BEGIN CERTIFICATE-----" in out and bao.manage_token not in out
+
+
+class FailingOnce(DbStore):
+    """The database refuses the first write of a key version (case a)."""
+
+    fail = True
+
+    async def put_assertion_key(self, key: Any) -> None:
+        if self.fail:
+            self.fail = False
+            raise RuntimeError("database refused")
+        await super().put_assertion_key(key)
+
+
+def test_an_interrupted_and_a_concurrent_ceremony_in_the_database_with_transit() -> None:
+    bao = Bao()
+    application = f"t{uuid.uuid4().hex[:8]}"
+    label = f"m365-{application}"
+    for policy, name in (
+        (bao.sign_policy, "connect-m365-sign.hcl"),
+        (bao.manage_policy, "connect-m365-manage.hcl"),
+    ):
+        text = (POLICIES / name).read_text().replace(EXAMPLE, label)
+        assert bao.call("PUT", f"sys/policies/acl/{policy}", {"policy": text}, ROOT)[0] == 204
+
+    def latest() -> int:
+        return int(
+            bao.call("GET", f"transit/keys/{label}", None, ROOT)[1]["data"]["latest_version"]
+        )
+
+    async def go() -> None:
+        await migrate(DSN)
+        flaky, store = FailingOnce((await DbStore.connect(DSN)).pool), await DbStore.connect(DSN)
+        signer = ephemeral_signer()
+        manager = bao.keys(bao.manage_token)
+        who: dict[str, Any] = {"operator": "ops-anna", "reason": "live test", "confirm": True}
+        try:
+            # case a: the database refuses after the key exists; nothing is rotated again
+            with pytest.raises(RegistryError, match="resume"):
+                await Ceremony(flaky, manager, "openbao", signer).create_version(application, **who)
+            assert latest() == 1 and await store.assertion_keys(application) == []
+            ceremony = Ceremony(store, manager, "openbao", signer)
+            with pytest.raises(RegistryError, match="does not know"):
+                await ceremony.create_version(application, **who)
+            assert latest() == 1
+            await ceremony.resume(application, action="adopt", **who)
+            await ceremony.activate(application, 1, **who)
+            # case c: two creates at once, from two connections: one version
+            other = Ceremony(
+                await DbStore.connect(DSN), bao.keys(bao.manage_token), "openbao", signer
+            )
+            results: list[Any] = list(
+                await asyncio.gather(
+                    ceremony.create_version(application, **who),
+                    other.create_version(application, **who),
+                    return_exceptions=True,
+                )
+            )
+            await other.store.pool.close()  # type: ignore[attr-defined]
+            assert sum(isinstance(r, RegistryError) for r in results) == 1, results
+            assert latest() == 2
+            assert {k.version: k.state for k in await store.assertion_keys(application)} == {
+                1: "active",
+                2: "successor",
+            }
+            # activate and retire of the successor at once: one wins, one active version stays
+            results = list(
+                await asyncio.gather(
+                    ceremony.activate(application, 2, **who),
+                    ceremony.retire(application, 2, db_only=True, **who),
+                    return_exceptions=True,
+                )
+            )
+            assert sum(isinstance(r, RegistryError) for r in results) == 1, results
+            states = [k.state for k in await store.assertion_keys(application)]
+            assert states.count("active") == 1 and "successor" not in states
+            if (
+                "previous" in states
+            ):  # the switch won: the old version goes (the lowest, so trimmed)
+                await ceremony.retire(application, 1, **who)
+            # case b: a version that exists in Transit and that nobody recorded
+            await manager.create_version(label, 3)
+            with pytest.raises(RegistryError, match="does not know"):
+                await ceremony.create_version(application, **who)
+            await ceremony.resume(application, action="retire", **who)
+            last = [e for e in await store.journal() if e.facts.get("application") == application][
+                -1
+            ]
+            assert last.kind == "m365.key.retired" and last.facts["version"] == 3
+            assert last.facts["removed"] is False  # Transit keeps the highest version signable
+            assert latest() == 3
+        finally:
+            await flaky.pool.close()
+            await store.pool.close()
+
+    run(go())
 
 
 def test_the_service_login_reads_the_key_versions_and_writes_none() -> None:

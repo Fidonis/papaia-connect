@@ -866,7 +866,9 @@ async def assertion_keys_from_env(
             if (manager and env.get(MANAGER_PKCS11_ENV))
             else env
         )
-        return await Pkcs11Rsa.open(_pkcs11_token(own), ceremony=manager), kind
+        # Under `kritis` a key the module does not limit to the two mechanisms is refused.
+        strict = profile_of(env) == "kritis"
+        return await Pkcs11Rsa.open(_pkcs11_token(own), ceremony=manager, strict=strict), kind
     raise RegistryError("CONNECT-KEYS", f"unknown key provider {kind}")
 
 
@@ -877,14 +879,17 @@ KEY_USAGE = (
     "       m365-key activate APPLICATION VERSION\n"
     "       m365-key retire APPLICATION VERSION\n"
     "       m365-key csr APPLICATION VERSION\n"
-    "  create, activate, retire and csr are a dry run; to carry one out add\n"
+    "       m365-key resume APPLICATION adopt|retire\n"
+    "  retire takes --db-only for a version the key service cannot retire (remove its\n"
+    "  certificate at Microsoft first). create, activate, retire, csr and resume are a\n"
+    "  dry run; to carry one out add\n"
     "  --confirm --operator NAME --reason TEXT"
 )
 # Positional arguments of each subcommand (the last of `list` is optional).
-KEY_COMMANDS = {"list": (0, 1), "certificate": (2, 2), "create": (1, 1)} | {
+KEY_COMMANDS = {"list": (0, 1), "certificate": (2, 2), "create": (1, 1), "resume": (2, 2)} | {
     name: (2, 2) for name in ("activate", "retire", "csr")
 }
-KEY_STEPS = ("create", "activate", "retire", "csr")
+KEY_STEPS = ("create", "activate", "retire", "csr", "resume")
 
 
 def key_args(args: list[str]) -> tuple[str, list[str], dict[str, str]] | None:
@@ -903,6 +908,8 @@ def key_args(args: list[str]) -> tuple[str, list[str], dict[str, str]] | None:
         item = rest.pop(0)
         if not item.startswith("--"):
             positional.append(item)
+        elif sub == "retire" and item == "--db-only" and item not in options:
+            options[item] = ""
         elif sub in KEY_STEPS and item in REMOVE_FLAGS and item not in options:
             if REMOVE_FLAGS[item]:
                 if not rest:
@@ -922,7 +929,10 @@ def key_args(args: list[str]) -> tuple[str, list[str], dict[str, str]] | None:
     try:
         if positional and not APPLICATION.fullmatch(positional[0]):
             return None
-        if len(positional) == 2 and not (positional[1].isdecimal() and int(positional[1]) > 0):  # noqa: PLR2004
+        if sub == "resume":
+            if len(positional) == 2 and positional[1] not in ("adopt", "retire"):  # noqa: PLR2004
+                return None
+        elif len(positional) == 2 and not (positional[1].isdecimal() and int(positional[1]) > 0):  # noqa: PLR2004
             return None
         if "--operator" in options:
             valid_operator(options["--operator"])
@@ -981,6 +991,11 @@ async def m365_key(
             print(f"thumbprint SHA-1 (hex): {cert.sha1_hex}\nx5t#S256: {cert.sha256}")  # noqa: T201
             print(f"valid until {cert.not_after:%Y-%m-%d}\n{cert.pem}", end="")  # noqa: T201
         return 0
+    if sub == "resume":
+        _print_step(
+            await ceremony.resume(positional[0], action=positional[1], **who), done=bool(done)
+        )
+        return 0
     version = int(positional[1])
     if sub == "csr":
         step, pem = await ceremony.request(positional[0], version, **who)
@@ -988,8 +1003,11 @@ async def m365_key(
         if pem is not None:
             print(pem, end="")  # noqa: T201
         return 0
-    action = ceremony.activate if sub == "activate" else ceremony.retire
-    _print_step(await action(positional[0], version, **who), done=bool(done))
+    if sub == "retire":
+        step = await ceremony.retire(positional[0], version, **who, db_only="--db-only" in options)
+    else:
+        step = await ceremony.activate(positional[0], version, **who)
+    _print_step(step, done=bool(done))
     return 0
 
 
@@ -1020,6 +1038,9 @@ async def m365_key_command(env: Mapping[str, str], args: list[str]) -> int:
         return await m365_key(store, signer, keys, provider, parsed)
     except RegistryError as exc:
         print(f"not done: {exc}")  # noqa: T201
+        return 1
+    except (OSError, KeyError) as exc:  # a token or PIN file that is missing or unreadable
+        print(f"not done: a credential of the key service cannot be read ({type(exc).__name__})")  # noqa: T201
         return 1
     finally:
         await store.pool.close()

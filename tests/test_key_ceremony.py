@@ -172,7 +172,7 @@ def test_every_step_writes_one_entry_with_registry_facts_and_no_key_material() -
     assert "PRIVATE" not in text and "BEGIN" not in text
     allowed = {
         "application", "label", "version", "thumbprint_sha256", "provider",
-        "not_after", "reason", "previous_version", "removed",
+        "not_after", "reason", "previous_version", "removed", "db_only",
     }  # fmt: skip
     for e in w.journal():
         assert set(e.facts) <= allowed
@@ -462,3 +462,137 @@ def test_a_token_file_that_others_can_read_is_refused(tmp_path: Path) -> None:
     Path(env["CONNECT_M365_MANAGER_TOKEN_FILE"]).chmod(0o644)
     with pytest.raises(RegistryError, match="readable by others"):
         run(assertion_keys_from_env(env, manager=True))
+
+
+# --- an interrupted ceremony, and steps that overlap ------------------------
+
+
+class DbFails(MemoryStore):
+    """A store whose write of a new key version fails once (the database refuses)."""
+
+    fail = True
+
+    async def put_assertion_key(self, key: Any) -> None:
+        if self.fail:
+            self.fail = False
+            raise RuntimeError("database refused")
+        await super().put_assertion_key(key)
+
+
+def test_case_a_a_database_error_after_the_key_exists_is_resumed_by_adopting_it() -> None:
+    w = World()
+    w.store = DbFails()
+    w.ceremony = Ceremony(w.store, w.keys, "openbao", w.signer)
+    with pytest.raises(RegistryError, match="resume"):
+        w.go("create_version", APP)
+    assert list(w.keys.keys) == [KeyRef("m365-acme", 1)] and w.states() == {}
+    # a new create refuses, it never rotates a second time
+    with pytest.raises(RegistryError, match="does not know"):
+        w.go("create_version", APP)
+    assert len(w.keys.keys) == 1
+    dry = run(w.ceremony.resume(APP, action="adopt"))
+    assert "would adopt version 1" in dry.lines[0] and w.states() == {}
+    step = w.go("resume", APP, action="adopt")
+    assert step.version == 1 and w.states() == {1: "successor"}
+    (entry,) = w.journal()
+    assert entry.kind == "m365.key.adopted" and entry.facts["version"] == 1
+    w.go("activate", APP, 1)
+    assert w.states() == {1: "active"}
+    with pytest.raises(RegistryError, match="nothing to resume"):
+        w.go("resume", APP, action="adopt")
+
+
+def test_case_b_a_lost_answer_leaves_a_version_that_resume_retires_for_good() -> None:
+    w = World()
+    w.keys.transit_like = True
+    w.go("create_version", APP)
+    w.go("activate", APP, 1)
+    run(w.keys.create_version("m365-acme", 2))  # the version exists, nobody recorded it
+    with pytest.raises(RegistryError, match="does not know"):
+        w.go("create_version", APP)
+    step = w.go("resume", APP, action="retire")
+    assert step.version == 2 and w.states() == {1: "active", 2: "retired"}
+    kinds = [e.kind for e in w.journal()]
+    expected = (
+        "m365.key.created",
+        "m365.key.activated",
+        "m365.key.retired",
+    )
+    assert tuple(kinds) == expected
+    assert w.journal()[-1].facts["removed"] is False  # Transit cannot retire the highest version
+    # the numbering goes on after the retired orphan
+    step, _ = w.go("create_version", APP)
+    assert step.version == 3 and w.states()[3] == "successor"
+
+
+def test_case_c_two_creates_at_once_make_one_version() -> None:
+    w = World()
+
+    async def both() -> list[Any]:
+        return list(
+            await asyncio.gather(
+                w.ceremony.create_version(APP, **WHO),
+                w.ceremony.create_version(APP, **WHO),
+                return_exceptions=True,
+            )
+        )
+
+    results = run(both())
+    assert sum(isinstance(r, RegistryError) for r in results) == 1
+    assert len(w.keys.keys) == 1 and w.states() == {1: "successor"}
+    assert len(w.journal()) == 1
+
+
+def test_activate_and_retire_at_once_never_leave_a_state_without_an_active_version() -> None:
+    for first, second in (("activate", "retire"), ("retire", "activate")):
+        w = World()
+        w.go("create_version", APP)
+        w.go("activate", APP, 1)
+        w.go("create_version", APP)
+
+        async def both(first: str = first, second: str = second, w: World = w) -> list[Any]:
+            return list(
+                await asyncio.gather(
+                    getattr(w.ceremony, first)(APP, 2, **WHO),
+                    getattr(w.ceremony, second)(APP, 2, **WHO),
+                    return_exceptions=True,
+                )
+            )
+
+        results = run(both())
+        assert sum(isinstance(r, RegistryError) for r in results) == 1, results
+        states = w.states()
+        assert list(states.values()).count("active") == 1
+        assert states[1] in ("active", "previous") and states[2] in ("active", "retired")
+
+
+def test_a_retired_version_cannot_be_activated_by_a_step_that_read_before() -> None:
+    # the second step re-reads under the lock: activate on a version that was retired meanwhile
+    w = World()
+    w.go("create_version", APP)
+    w.go("activate", APP, 1)
+    w.go("create_version", APP)
+    w.go("retire", APP, 2)
+    with pytest.raises(RegistryError, match="retired"):
+        w.go("activate", APP, 2)
+    assert list(w.states().values()).count("active") == 1
+
+
+def test_db_only_retire_keeps_the_key_in_the_service_and_says_so_in_the_journal() -> None:
+    w = World()
+    w.keys.transit_like = True
+    w.go("create_version", APP)
+    w.go("activate", APP, 1)
+    w.go("create_version", APP)  # successor 2; version 1 is active
+    with pytest.raises(RegistryError, match="--db-only"):
+        w.go("retire", APP, 2)
+    dry = run(w.ceremony.retire(APP, 2, db_only=True))
+    assert "database only" in dry.lines[0] and w.states() == {1: "active", 2: "successor"}
+    w.go("retire", APP, 2, db_only=True)
+    assert w.states() == {1: "active", 2: "retired"}
+    assert KeyRef("m365-acme", 2) in w.keys.keys  # still held, still able to sign
+    last = w.journal()[-1]
+    assert last.kind == "m365.key.retired"
+    assert last.facts["db_only"] is True and last.facts["removed"] is False
+    with pytest.raises(RegistryError, match="retired"):
+        w.go("activate", APP, 2)

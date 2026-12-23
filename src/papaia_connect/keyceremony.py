@@ -43,11 +43,12 @@ from papaia_connect.store import Store
 log = logging.getLogger("papaia_connect.journal")
 APPLICATION = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 MAX_SIGNING_VERSIONS = 2
-CREATED, ACTIVATED, RETIRED, CSR = (
+CREATED, ACTIVATED, RETIRED, CSR, ADOPTED = (
     "m365.key.created",
     "m365.key.activated",
     "m365.key.retired",
     "m365.csr.issued",
+    "m365.key.adopted",
 )
 
 
@@ -151,14 +152,49 @@ class Ceremony:
         confirm: bool = False,
     ) -> tuple[Step, IssuedCertificate | None]:
         """Make the next version with its certificate, as `successor`. A dry run changes nothing."""
-        versions = await self._versions(application)
+        step = self._plan_create(application, await self._versions(application))
+        if not confirm:
+            return step, None
+        operator, reason, signer = self._confirmed(operator, reason)
+        async with self.store.application_lock(application):
+            # State is read again under the lock: another step may have run until now.
+            versions = await self._versions(application)
+            step = self._plan_create(application, versions)
+            label = label_of(application)
+            if await self.keys.latest(label) != step.version - 1:
+                raise key_error(
+                    f"the key service holds a version of {label} that the database does not"
+                    " know: run `m365-key resume` (adopt or retire it) first"
+                )
+            # A write to the key service is never repeated; if its answer is lost the
+            # version may exist, and `resume` finds it.
+            ref = await self.keys.create_version(label, step.version)
+            try:
+                cert = await self_signed_certificate(self.keys, ref, common_name(application))
+                await self._store_new(
+                    application,
+                    ref,
+                    cert,
+                    state="successor",
+                    signer=signer,
+                    who=(operator, reason),
+                    kind=CREATED,
+                )
+            except Exception as exc:
+                raise key_error(
+                    f"key {label} version {step.version} exists in the key service but was not"
+                    f" recorded ({type(exc).__name__}); run `m365-key resume` for it"
+                ) from None
+        return step, cert
+
+    def _plan_create(self, application: str, versions: list[KeyVersion]) -> Step:
         version = max((k.version for k in versions), default=0) + 1
         label = label_of(application)
         if len(signing_versions(versions)) >= MAX_SIGNING_VERSIONS:
             raise key_error("two versions sign already: retire one before a new one is made")
         if any(k.state == "successor" for k in versions):
             raise key_error("a successor exists: activate or retire it first")
-        step = Step(
+        return Step(
             CREATED,
             application,
             version,
@@ -168,42 +204,114 @@ class Ceremony:
                 "a self-signed certificate for it (12 months) and record it as successor",
             ),
         )
-        if not confirm:
-            return step, None
-        operator, reason, signer = self._confirmed(operator, reason)
-        ref = await self.keys.create_version(label, version)
-        try:
-            cert = await self_signed_certificate(self.keys, ref, common_name(application))
-            key = KeyVersion(
-                application,
-                version,
-                label,
-                self.provider,
-                "successor",
-                cert.pem,
-                cert.sha256,
-                cert.sha1,
-                cert.not_after,
+
+    async def _store_new(
+        self,
+        application: str,
+        ref: KeyRef,
+        cert: IssuedCertificate,
+        *,
+        state: str,
+        signer: Signer,
+        who: tuple[str, str],
+        kind: str,
+        extra: dict[str, object] | None = None,
+    ) -> None:
+        key = KeyVersion(
+            application,
+            ref.version,
+            ref.label,
+            self.provider,
+            state,
+            cert.pem,
+            cert.sha256,
+            cert.sha1,
+            cert.not_after,
+        )
+        async with self.store.atomic():
+            await self.store.put_assertion_key(key)
+            await self._record(
+                signer,
+                kind,
+                who,
+                {
+                    **_facts(key),
+                    "provider": self.provider,
+                    "not_after": cert.not_after.date().isoformat(),
+                    **(extra or {}),
+                },
             )
-            async with self.store.atomic():
-                await self.store.put_assertion_key(key)
-                await self._record(
-                    signer,
-                    CREATED,
-                    (operator, reason),
-                    {
-                        **_facts(key),
-                        "provider": self.provider,
-                        "not_after": cert.not_after.date().isoformat(),
-                    },
+
+    async def resume(
+        self,
+        application: str,
+        *,
+        action: str,
+        operator: str = "",
+        reason: str = "",
+        confirm: bool = False,
+    ) -> Step:
+        """Take up a version the key service holds and the database does not know.
+
+        It arises when a step stopped after the key service made the version (the
+        database refused, the answer was lost, the command was killed). `adopt`
+        records it as successor; `retire` records it as retired, and makes it
+        unusable where the key service can (a token); Transit cannot retire the
+        highest version, which then only the database retires: no certificate
+        of it was ever handed out, so nothing at Microsoft accepts it.
+        """
+        if action not in ("adopt", "retire"):
+            raise key_error("resume takes adopt or retire")
+        label = label_of(application)
+        versions = await self._versions(application)
+        step = await self._plan_resume(application, action, versions)
+        if not confirm:
+            return step
+        operator, reason, signer = self._confirmed(operator, reason)
+        async with self.store.application_lock(application):
+            versions = await self._versions(application)
+            step = await self._plan_resume(application, action, versions)
+            ref = KeyRef(label, step.version)
+            await self.keys.check(ref)
+            cert = await self_signed_certificate(self.keys, ref, common_name(application))
+            who = (operator, reason)
+            if action == "adopt":
+                await self._store_new(
+                    application, ref, cert, state="successor", signer=signer, who=who, kind=ADOPTED
                 )
-        except Exception as exc:
-            # The key exists in the key service but is not recorded: say so, with no value.
-            raise key_error(
-                f"key {label} version {version} exists in the key service but was not recorded"
-                f" ({type(exc).__name__}); retire it there before a new one is made"
-            ) from None
-        return step, cert
+                return step
+            removed = False
+            if self.keys.can_retire(ref, keep_from=None):
+                removed = await self.keys.retire(ref, keep_from=None)
+            await self._store_new(
+                application,
+                ref,
+                cert,
+                state="retired",
+                signer=signer,
+                who=who,
+                kind=RETIRED,
+                extra={"removed": removed, "db_only": not removed},
+            )
+            log.info("orphan version %d of %s retired removed=%s", ref.version, label, removed)
+        return step
+
+    async def _plan_resume(self, application: str, action: str, versions: list[KeyVersion]) -> Step:
+        label = label_of(application)
+        version = max((k.version for k in versions), default=0) + 1
+        if await self.keys.latest(label) < version:
+            raise key_error("nothing to resume: the key service holds no version unknown here")
+        if action == "adopt":
+            if len(signing_versions(versions)) >= MAX_SIGNING_VERSIONS:
+                raise key_error("two versions sign already: retire one before one is adopted")
+            if any(k.state == "successor" for k in versions):
+                raise key_error("a successor exists: activate or retire it first")
+        line = (
+            f"would adopt version {version} of key {label} as successor"
+            if action == "adopt"
+            else f"would retire version {version} of key {label} (never in use)"
+        )
+        return Step(ADOPTED if action == "adopt" else RETIRED, application, version, (line,))
 
     async def activate(
         self,
@@ -215,14 +323,37 @@ class Ceremony:
         confirm: bool = False,
     ) -> Step:
         """Make `version` the one in use; the one in use until now keeps signing as `previous`."""
-        versions = await self._versions(application)
+        step = self._plan_activate(application, version, await self._versions(application))
+        if not confirm:
+            return step
+        operator, reason, signer = self._confirmed(operator, reason)
+        async with self.store.application_lock(application):
+            versions = await self._versions(application)  # again, under the lock
+            step = self._plan_activate(application, version, versions)
+            target = _find(versions, version)
+            await self.keys.check(ref_of(target))  # it still exists, held in the key service
+            async with self.store.atomic():
+                previous = [k.version for k in versions if k.state == "active"]
+                for number in previous:
+                    await self.store.set_assertion_key_state(application, number, "previous")
+                await self.store.set_assertion_key_state(application, version, "active")
+                await self._record(
+                    signer,
+                    ACTIVATED,
+                    (operator, reason),
+                    {**_facts(target), "previous_version": previous[0] if previous else 0},
+                )
+        return step
+
+    @staticmethod
+    def _plan_activate(application: str, version: int, versions: list[KeyVersion]) -> Step:
         target = _find(versions, version)
         if target.state not in ("successor", "previous"):
             raise key_error(f"version {version} is {target.state}, it cannot be activated")
         if target.not_after <= dt.datetime.now(dt.UTC):
             raise key_error(f"the certificate of version {version} has expired")
         old = [k for k in versions if k.state == "active"]
-        step = Step(
+        return Step(
             ACTIVATED,
             application,
             version,
@@ -231,29 +362,8 @@ class Ceremony:
                 + (f"; version {old[0].version} keeps signing as previous" if old else ""),
             ),
         )
-        if not confirm:
-            return step
-        operator, reason, signer = self._confirmed(operator, reason)
-        await self.keys.check(ref_of(target))  # it still exists and is held in the key service
-        async with self.store.atomic():
-            # Read again inside the transaction: a second ceremony at once must not slip in.
-            versions = await self._versions(application)
-            target = _find(versions, version)
-            if target.state not in ("successor", "previous"):
-                raise key_error(f"version {version} is {target.state}, it cannot be activated")
-            previous = [k.version for k in versions if k.state == "active"]
-            for number in previous:
-                await self.store.set_assertion_key_state(application, number, "previous")
-            await self.store.set_assertion_key_state(application, version, "active")
-            await self._record(
-                signer,
-                ACTIVATED,
-                (operator, reason),
-                {**_facts(target), "previous_version": previous[0] if previous else 0},
-            )
-        return step
 
-    async def retire(
+    async def retire(  # noqa: PLR0913
         self,
         application: str,
         version: int,
@@ -261,33 +371,66 @@ class Ceremony:
         operator: str = "",
         reason: str = "",
         confirm: bool = False,
+        db_only: bool = False,
     ) -> Step:
         """Make a version unusable in the key service and record it as retired (not the active one).
 
-        The key service decides how: Transit blocks the version (and tries to
-        trim it away), a token destroys the pair.
+        The key service decides how: Transit blocks the lowest version (and tries
+        to trim it away), a token destroys the pair. For a version Transit cannot
+        block, `db_only` records it as retired in the database alone: the key stays
+        usable for signing in the key service, the service never uses it again,
+        and only the removal of its certificate at Microsoft invalidates it.
         """
-        versions = await self._versions(application)
-        target = _find(versions, version)
-        if target.state not in ("successor", "previous"):
-            raise key_error(f"version {version} is {target.state}, it cannot be retired")
-        step = Step(
-            RETIRED,
-            application,
-            version,
-            (f"would retire version {version}: it signs no more and cannot be activated again",),
-        )
+        step = self._plan_retire(application, version, await self._versions(application), db_only)
         if not confirm:
             return step
         operator, reason, signer = self._confirmed(operator, reason)
-        higher = [k.version for k in signing_versions(versions) if k.version > version]
-        removed = await self.keys.retire(ref_of(target), keep_from=min(higher, default=None))
-        async with self.store.atomic():
-            await self.store.set_assertion_key_state(application, version, "retired")
-            await self._record(
-                signer, RETIRED, (operator, reason), {**_facts(target), "removed": removed}
-            )
+        async with self.store.application_lock(application):
+            versions = await self._versions(application)  # again, under the lock
+            step = self._plan_retire(application, version, versions, db_only)
+            target = _find(versions, version)
+            higher = [k.version for k in signing_versions(versions) if k.version > version]
+            keep_from = min(higher, default=None)
+            removed = False
+            if not db_only:
+                if not self.keys.can_retire(ref_of(target), keep_from=keep_from):
+                    raise key_error(
+                        f"the key service cannot retire version {version} (Transit: only the"
+                        " lowest); remove its certificate at Microsoft, then retire it with"
+                        " --db-only"
+                    )
+                removed = await self.keys.retire(ref_of(target), keep_from=keep_from)
+            async with self.store.atomic():
+                # `_plan_retire` ran on the state read under the lock: the active version
+                # is never retired, so a state without one cannot arise here.
+                await self.store.set_assertion_key_state(application, version, "retired")
+                await self._record(
+                    signer,
+                    RETIRED,
+                    (operator, reason),
+                    {**_facts(target), "removed": removed, "db_only": db_only},
+                )
         return step
+
+    @staticmethod
+    def _plan_retire(
+        application: str, version: int, versions: list[KeyVersion], db_only: bool
+    ) -> Step:
+        target = _find(versions, version)
+        if target.state not in ("successor", "previous"):
+            raise key_error(f"version {version} is {target.state}, it cannot be retired")
+        text = (
+            (
+                f"would retire version {version} in the database only: it stays usable in the key"
+                " service until its certificate is removed at Microsoft",
+                "the service never uses it again",
+            )
+            if db_only
+            else (
+                f"would retire version {version}: it signs no more and cannot be activated again",
+            )
+        )
+        return Step(RETIRED, application, version, text)
 
     async def request(
         self,

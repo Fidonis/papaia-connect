@@ -39,6 +39,8 @@ MIGRATIONS = "papaia_connect.migrations"
 MIGRATE_LOCK = 0x7061_7061_6961_0001
 JOURNAL_LOCK = 0x7061_7061_6961_0002
 EXPORT_LOCK = 0x7061_7061_6961_0003
+# First key of the advisory locks of the ceremony of one application (second: its hash).
+CEREMONY_LOCK = 0x7061_7061
 SESSION = {
     "statement_timeout": "5000",
     "lock_timeout": "2000",
@@ -268,6 +270,25 @@ class DbStore:
 
     async def ping(self) -> None:
         await self.pool.fetchval("SELECT 1")
+
+    @asynccontextmanager
+    async def application_lock(self, application: str) -> AsyncIterator[None]:
+        # A session lock on a connection of its own: the step spans calls to the key
+        # service, which no transaction may wait for (idle timeout).
+        async with self.pool.acquire() as con:
+            got = await con.fetchval(
+                "SELECT pg_try_advisory_lock($1::int, hashtext($2))", CEREMONY_LOCK, application
+            )
+            if not got:
+                raise RegistryError(
+                    "CONNECT-KEYS", "another step of the ceremony runs for this application"
+                )
+            try:
+                yield
+            finally:
+                await con.execute(
+                    "SELECT pg_advisory_unlock($1::int, hashtext($2))", CEREMONY_LOCK, application
+                )
 
     async def put_assertion_key(self, key: KeyVersion) -> None:
         await self._db().execute(

@@ -124,6 +124,14 @@ class Store(Protocol):
 
     async def drop_hold(self, service: str) -> None: ...
 
+    def application_lock(self, application: str) -> AbstractAsyncContextManager[None]:
+        """Held while one ceremony step of `application` runs, key service included.
+
+        A second step on the same application is refused at once (`CONNECT-KEYS`)
+        instead of waiting; the lock ends with the step or with the connection.
+        """
+        ...
+
     async def put_assertion_key(self, key: KeyVersion) -> None:
         """A new key version of an application; the ceremony only."""
         ...

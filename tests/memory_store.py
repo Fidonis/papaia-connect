@@ -47,6 +47,7 @@ class MemoryStore:
     _persons: dict[str, frozenset[str]] = field(default_factory=dict)
     _holds: dict[str, str] = field(default_factory=dict)
     _keys: dict[tuple[str, int], KeyVersion] = field(default_factory=dict)
+    _locked: set[str] = field(default_factory=set)
     _mandates: dict[tuple[str, str], float | None] = field(default_factory=dict)
     _ended: set[tuple[str, str]] = field(default_factory=set)
     _exports: dict[str, tuple[int, str, str]] = field(default_factory=dict)
@@ -92,6 +93,18 @@ class MemoryStore:
                 raise
             finally:
                 self._inside.reset(token)
+
+    @asynccontextmanager
+    async def application_lock(self, application: str) -> AsyncIterator[None]:
+        if application in self._locked:
+            raise RegistryError(
+                "CONNECT-KEYS", "another step of the ceremony runs for this application"
+            )
+        self._locked.add(application)
+        try:
+            yield
+        finally:
+            self._locked.discard(application)
 
     async def put_assertion_key(self, key: KeyVersion) -> None:
         if (key.application, key.version) in self._keys:

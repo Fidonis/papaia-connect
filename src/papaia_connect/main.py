@@ -21,7 +21,7 @@ import uvicorn
 from papaia_kit.audit.transport import ThreadedIngestTransport
 from papaia_kit.halt import HaltGuard
 
-from papaia_connect.api import create_app
+from papaia_connect.api import create_app, parse_hold_callers
 from papaia_connect.approvals import CATALOG_PATH, FourEyes, SettingsFollower
 from papaia_connect.assertion_keys import CeremonyKeys, OpenBaoRsa
 from papaia_connect.audit import transport_from_env
@@ -928,6 +928,11 @@ async def start_signing(
     except RegistryError as exc:
         start_log.error("not started: %s", exc)
         raise SystemExit(1) from None
+    except (OSError, ValueError) as exc:  # a token file that is missing or unreadable
+        start_log.error(
+            "not started: the signing keys of m365 cannot be set up: %s", type(exc).__name__
+        )
+        raise SystemExit(1) from None
     failed = await registry.signing.verify_all(await store.assertion_keys())
     if failed:
         start_log.error("%d signing key(s) failed their check at the start", failed)
@@ -1261,7 +1266,12 @@ def main() -> None:  # noqa: PLR0915
         )
         await start_signing(registry, store, build_signing)
         config = uvicorn.Config(
-            create_app(registry, verifier, audience=audience),
+            create_app(
+                registry,
+                verifier,
+                audience=audience,
+                hold_callers=parse_hold_callers(env.get("CONNECT_HOLD_CALLERS", "")),
+            ),
             host="0.0.0.0",  # noqa: S104 - inside its container network
             port=int(env.get("CONNECT_PORT", "8080")),
             log_level="info",

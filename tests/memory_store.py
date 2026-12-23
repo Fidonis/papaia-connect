@@ -155,18 +155,30 @@ class MemoryStore:
         self._applications[application_id] = replace(found, assertion_format=assertion_format)
 
     async def record_attempt(
-        self, service: str, application: str, caller: str, *, rate_s: int, ceiling_s: int
+        self,
+        service: str,
+        application: str,
+        caller: str,
+        *,
+        rate_s: int,
+        ceiling_s: int,
+        rate_application: int,
+        rate_caller: int,
     ) -> Attempts:
         await asyncio.sleep(0)
         if service in self._holds:
             return Attempts(held=True)
         at = self.attempt_clock()
         self.attempts = [x for x in self.attempts if x[2] > at - 2 * ceiling_s]
-        self.attempts.append((application, caller, at))
 
         def count(index: int, who: str, window: int) -> int:
             return sum(1 for x in self.attempts if x[index] == who and x[2] > at - window)
 
+        if count(0, application, rate_s) + 1 > rate_application or (
+            count(1, caller, rate_s) + 1 > rate_caller
+        ):
+            return Attempts(count(0, application, rate_s) + 1, limited=True)
+        self.attempts.append((application, caller, at))
         return Attempts(
             count(0, application, rate_s),
             count(1, caller, rate_s),
@@ -295,8 +307,11 @@ class MemoryStore:
     async def holds(self) -> set[str]:
         return set(self._holds)
 
-    async def put_hold(self, service: str, reason: str) -> None:
+    async def put_hold(self, service: str, reason: str) -> bool:
+        if service in self._holds:
+            return False
         self._holds[service] = reason
+        return True
 
     async def drop_hold(self, service: str) -> None:
         self._holds.pop(service, None)

@@ -89,6 +89,11 @@ from papaia_connect.sealing import SealingError, claims_for, new_reference, seal
 from papaia_connect.service_accounts import PLATFORM_ACCOUNTS, ServiceAccounts
 from papaia_connect.store import Store
 
+# A refusal of the hand-over of m365 is written to the journal once for an account, a caller and
+# a reason within this window; the ones left out are counted in the next entry (decision 16).
+REFUSAL_WINDOW_S = 60.0
+REFUSALS_KEPT = 4096
+
 log = logging.getLogger("papaia_connect.journal")
 NONCE_MAX = 128
 HOUR_S = 3600.0
@@ -254,6 +259,7 @@ class Registry:
         # None while the installation has not set it up; every hand-over then fails closed.
         self.signing = signing
         self._signing_factory = signing_factory
+        self._refusals: dict[tuple[str, str, str], tuple[float, int]] = {}
         # The journal marks need the installation's key; there is no fallback
         # key, so a registry without one cannot mark its journal at random.
         self.signer: Signer = signer
@@ -599,18 +605,19 @@ class Registry:
         )
 
     @_atomic
-    async def hold_service(self, by: Person, service: str) -> None:
-        """An administrator stops a service by hand: it gets nothing until a release.
+    async def hold_service(self, actor: str, service: str) -> None:
+        """Stop a service by hand: it gets nothing until a person releases it.
 
-        Who may call this is decided by the caller of the method (the route); the
-        hold lives in the database and every replica refuses.
+        `actor` is the name the journal records (a person's subject or a service
+        account). Whether the caller may hold is decided by the route from the list
+        of permitted callers (`CONNECT_HOLD_CALLERS`), not here; the release stays a
+        person's act (`release_service`). The hold lives in the database and every
+        replica refuses.
         """
-        if not by.admin:
-            raise RegistryError("CONNECT-FORBIDDEN")
         if service not in self.services:
             raise RegistryError("CONNECT-INVALID", "service")
         await self.store.put_hold(service, "operator")
-        await self._log("service.held", by.subject, {"service": service, "reason": "operator"})
+        await self._log("service.held", actor, {"service": service, "reason": "operator"})
 
     async def uses_of(self, person: Person, limit: int = 100) -> list[dict[str, str]]:
         """When which service used which of the person's accounts, newest first."""
@@ -1036,12 +1043,23 @@ class Registry:
         applies; a held service gets nothing all the same. An account of the target
         m365 is handed over as a signed assertion (`_own_m365`).
         """
-        account = await self.store.account(account_id)
-        target = None if account is None else await self.store.target(account.target_id)
+        try:
+            account = await self.store.account(account_id)
+            target = None if account is None else await self.store.target(account.target_id)
+        except RegistryError:
+            raise
+        except Exception as exc:
+            # The registry cannot read its storage: nothing is signed, nothing is handed
+            # over, and the caller may try again (503), never an unexplained 500.
+            log.error("storage not readable on use_own: %s", type(exc).__name__)
+            raise RegistryError("CONNECT-KEYS", "storage") from None
         if account is not None and target is not None and target.protocol == "m365":
             return await self._own_m365(
                 _Call(service, service_account, account, target, recipient, client_nonce)
             )
+        if account is None or not self._owned_by(service, service_account, account):
+            # An unknown and a foreign account answer alike, whatever the state of the caller.
+            raise RegistryError("CONNECT-NOT-ALLOWED")
         if service in await self.store.holds():
             raise RegistryError("CONNECT-SERVICE-HELD")
         return await self._use_own(service, service_account, account_id, recipient, client_nonce)
@@ -1083,6 +1101,8 @@ class Registry:
                 self.signing = await self._signing_factory()
             except RegistryError as exc:
                 log.error("signing keys of m365 not set up: %s", exc)
+            except Exception as exc:  # noqa: BLE001 - a missing file or a bad value: refused, not a 500
+                log.error("signing keys of m365 not set up: %s", type(exc).__name__)
         return self.signing
 
     async def _own_m365(self, call: _Call) -> Handed:
@@ -1090,10 +1110,38 @@ class Registry:
         try:
             return await self._own_m365_steps(call)
         except RegistryError as exc:
-            if self.signing is not None:
-                self.signing.count_refusal(exc.code)
-            await self._refused(call, exc.code)
-            raise
+            code, failure = exc.code, exc
+        except Exception as exc:  # noqa: BLE001 - every failure on this path is a refusal
+            # An unreachable database, a certificate that does not parse, a key service
+            # answer of an unexpected shape: nothing was handed over, the caller may
+            # retry (503). The text of the failure is not shown, only its type is logged.
+            log.error("hand-over of m365 failed: %s", type(exc).__name__)
+            code, failure = "CONNECT-KEYS", RegistryError("CONNECT-KEYS", "hand-over")
+        if self.signing is not None:
+            self.signing.count_refusal(code)
+        await self._refused(call, code)
+        raise failure
+
+    def _refusal_window(self, call: _Call, code: str) -> int | None:
+        """Whether a refusal goes into the journal: once for an account, a caller and a
+        reason in each window, with the count of those left out since the last entry.
+
+        None: left out, only the metric counts it. A number: write the entry, which names
+        that many refusals it stands in for. Kept in the memory of the process, so every
+        replica writes at most one entry in each window. A restart starts the windows anew.
+        """
+        now = self.wall()
+        key = (call.account.id, call.caller, code)
+        last, left = self._refusals.get(key, (None, 0))
+        if last is not None and now - last < REFUSAL_WINDOW_S:
+            self._refusals[key] = (last, left + 1)
+            return None
+        if len(self._refusals) >= REFUSALS_KEPT:
+            self._refusals = {
+                k: v for k, v in self._refusals.items() if now - v[0] < REFUSAL_WINDOW_S
+            }
+        self._refusals[key] = (now, 0)
+        return left
 
     async def _refused(self, call: _Call, code: str) -> None:
         """The journal entry of a refusal: a code and registry ids, no free text."""
@@ -1102,6 +1150,12 @@ class Registry:
             "account": call.account.id,
             "service_account": call.caller,
         }
+        if not call.jti:  # a refusal after a signature always stays: it names the jti
+            suppressed = self._refusal_window(call, code)
+            if suppressed is None:
+                return
+            if suppressed:
+                facts["suppressed"] = suppressed
         for name, value in (
             ("application", call.account.application),
             ("jti", call.jti),
@@ -1160,10 +1214,20 @@ class Registry:
         service is held by itself, also in a transaction of its own.
         """
         attempts = await self.store.record_attempt(
-            call.service, application, call.caller, rate_s=quota.rate_s, ceiling_s=quota.ceiling_s
+            call.service,
+            application,
+            call.caller,
+            rate_s=quota.rate_s,
+            ceiling_s=quota.ceiling_s,
+            rate_application=quota.rate_application,
+            rate_caller=quota.rate_caller,
         )
         if attempts.held:
             raise RegistryError("CONNECT-SERVICE-HELD")
+        if attempts.limited:
+            # Refused by the rate before it was counted: it never reached the key service,
+            # so it does not count against the ceiling that holds the service.
+            raise RegistryError("CONNECT-RATE")
         if (
             attempts.application_ceiling > quota.ceiling_application
             or attempts.caller_ceiling > quota.ceiling_caller
@@ -1171,17 +1235,12 @@ class Registry:
             reason = f"more than {quota.ceiling_application} signatures for an application or"
             reason += f" {quota.ceiling_caller} for a caller within {quota.ceiling_s} s"
             async with self.store.atomic():
-                await self.store.put_hold(call.service, reason)
-                await self._log(
-                    "service.held", call.caller, {"service": call.service, "reason": reason}
-                )
+                if await self.store.put_hold(call.service, reason):  # one hold, one entry
+                    await self._log(
+                        "service.held", call.caller, {"service": call.service, "reason": reason}
+                    )
             log.warning("service %s held: signing ceiling exceeded", call.service)
             raise RegistryError("CONNECT-SERVICE-HELD")
-        if (
-            attempts.application_rate > quota.rate_application
-            or attempts.caller_rate > quota.rate_caller
-        ):
-            raise RegistryError("CONNECT-RATE")
 
     async def _hand_over_m365(self, call: _Call, application: Application) -> Handed:
         """Sign with the version the database names now, outside any transaction (the key
@@ -1191,6 +1250,10 @@ class Registry:
         # The state is read again: a step of the ceremony may have run since the check.
         key = self._key_in_use(await self.store.assertion_keys(application.id), signing)
         call.key, call.key_version = key.label, key.inner_version
+        if call.service in await self.store.holds():
+            # Held since the count: nothing is signed that would be thrown away (a hold set
+            # during the signature itself is caught after it, with the jti in the journal).
+            raise RegistryError("CONNECT-SERVICE-HELD")
         assertion = await build_assertion(
             signing.keys,
             ref_of(key),

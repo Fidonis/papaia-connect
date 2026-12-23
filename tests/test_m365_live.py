@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from pathlib import Path
 from typing import Any
 
+import asyncpg
 import pytest
+from catalogs import four_eyes as rule
+from m365_world import M365, RESOURCES, SVC, register_m365_account
+from memory_keys import MemoryRsa
 from memory_store import ephemeral_signer
 from test_assertion_keys_live import DSN, EXAMPLE, POLICIES, ROOT, Bao
 
+from papaia_connect.crypto import MasterKeys
 from papaia_connect.db import DbStore, migrate
 from papaia_connect.keyceremony import Ceremony, label_of
-from papaia_connect.model import Application, RegistryError, Target
+from papaia_connect.m365 import Quota, Signing
+from papaia_connect.model import Application, Person, RegistryError, Target
+from papaia_connect.registry import Registry
+from papaia_connect.sealing import recipient_key
 
 pytestmark = pytest.mark.live
 
@@ -67,7 +76,12 @@ def test_the_attempts_are_counted_per_application_and_caller_and_survive_a_new_c
         store, other = await DbStore.connect(DSN), await DbStore.connect(DSN)
         service = f"svc-{uuid.uuid4().hex[:6]}"
         try:
-            kw: dict[str, Any] = {"rate_s": 60, "ceiling_s": 3600}
+            kw: dict[str, Any] = {
+                "rate_s": 60,
+                "ceiling_s": 3600,
+                "rate_application": 1000,
+                "rate_caller": 1000,
+            }
             first = await store.record_attempt(service, "app-1", "svc-a", **kw)
             assert (first.application_rate, first.caller_rate, first.held) == (1, 1, False)
             second = await other.record_attempt(service, "app-1", "svc-a", **kw)  # a replica
@@ -156,5 +170,103 @@ def test_a_key_the_key_service_lost_is_marked_and_a_new_generation_takes_over() 
             assert "m365.key.lost" in kinds and kinds[-1] == "m365.key.activated"
         finally:
             await store.pool.close()
+
+    asyncio.run(go())
+
+
+def test_the_service_role_changes_one_column_of_an_application() -> None:
+    from test_db_live import _service_login  # noqa: PLC0415 - the helper of the database suite
+
+    async def go() -> None:
+        owner = await DbStore.connect(DSN)
+        app = await _application(owner, "c")
+        await owner.pool.close()
+        svc = await asyncpg.connect(await _service_login())
+        try:
+            await svc.execute(
+                "UPDATE m365_applications SET assertion_format = 'RS256' WHERE id = $1", app.id
+            )
+            for column in ("tenant_id", "client_id", "target_id", "cloud", "created_by"):
+                with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                    await svc.execute(
+                        f"UPDATE m365_applications SET {column} = {column} WHERE id = $1",  # noqa: S608
+                        app.id,
+                    )
+        finally:
+            await svc.close()
+
+    asyncio.run(go())
+
+
+def test_sixty_calls_at_once_from_three_stores_do_not_hold_the_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rate 10 and ceiling 25 per application: 10 hand-overs, 50 refusals by the rate, no hold."""
+
+    async def go() -> None:
+        await migrate(DSN)
+        register_m365_account(monkeypatch)
+        stores = [await DbStore.connect(DSN) for _ in range(3)]
+        rsa = MemoryRsa()
+        quota = Quota(
+            rate_application=10, rate_caller=100, ceiling_application=25, ceiling_caller=1000
+        )
+        admin = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
+        try:
+            registries = [
+                Registry(
+                    s,
+                    MasterKeys.create(tmp_path / f"k{i}", kid="k1"),
+                    signer=ephemeral_signer(),
+                    services=["m365"],
+                    four_eyes=rule(tmp_path, "off"),
+                    service_accounts={SVC: "m365"},
+                    person_token_services=frozenset({"m365"}),
+                    signing=Signing(rsa, "openbao", quota),
+                )
+                for i, s in enumerate(stores)
+            ]
+            first = registries[0]
+            target = await first.propose_target(admin, {**M365})
+            if target.state != "approved":
+                await first.approve_target(
+                    Person("erik", frozenset({"staff"}), frozenset({"connect-admin"})), target.id
+                )
+            application = await first.add_application(
+                admin,
+                {
+                    "tenant_id": str(uuid.uuid4()),
+                    "client_id": str(uuid.uuid4()),
+                    "target": target.id,
+                },
+            )
+            ceremony = Ceremony(stores[0], rsa, "openbao", ephemeral_signer())
+            await ceremony.create_version(application.id, **WHO)
+            await ceremony.activate(application.id, 1, **WHO)
+            account = await first.add_service_account(
+                admin,
+                target.id,
+                service_account=SVC,
+                label="Team",
+                application=application.id,
+                resources=RESOURCES,
+            )
+            await first.release_service(admin, "m365")  # no hold from an earlier run
+
+            async def one(i: int) -> str:
+                _, public = recipient_key()
+                try:
+                    await registries[i % 3].use_own("m365", SVC, account.id, public, f"n{i}")
+                except RegistryError as exc:
+                    return exc.code
+                return "ok"
+
+            codes = list(await asyncio.gather(*[one(i) for i in range(60)]))
+            assert (codes.count("ok"), codes.count("CONNECT-RATE")) == (10, 50), codes
+            assert "m365" not in await stores[0].holds()
+        finally:
+            await first.release_service(admin, "m365")
+            for s in stores:
+                await s.pool.close()
 
     asyncio.run(go())

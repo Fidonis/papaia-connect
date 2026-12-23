@@ -206,6 +206,10 @@ class Signing:
         ]
         for code, n in sorted(self.refused.items()):
             out.append(f'connect_m365_refusals_total{{code="{code}"}} {n}')
+        out += [
+            "# TYPE connect_m365_rate_refusals_total counter",
+            f"connect_m365_rate_refusals_total {self.refused.get('CONNECT-RATE', 0)}",
+        ]
         failures = int(getattr(self.keys, "failures", 0))
         renew_failures = int(getattr(self.keys, "renew_failures", 0))
         out += [

@@ -65,6 +65,12 @@ class Jwks:
         return self.keys.get(kid)
 
 
+# Services whose token must name the registry as its only audience. A token with more
+# audiences also works at another recipient; for the target m365, which hands out a
+# signed assertion, that is not taken. The other services keep the rule of the library.
+EXACT_AUDIENCE_SERVICES = frozenset({"m365"})
+
+
 class TokenVerifier:
     def __init__(
         self,
@@ -118,6 +124,10 @@ class TokenVerifier:
                 self.delegate_clients[client], str(claims["sub"]), client=client
             )
         if client in self.service_clients:
+            if self.service_clients[client] in EXACT_AUDIENCE_SERVICES:
+                aud = claims["aud"]
+                if (aud if isinstance(aud, list) else [aud]) != [self.audience]:
+                    return None  # a token also meant for another recipient is not taken here
             caller = Caller.service(
                 self.service_clients[client],
                 client=client,

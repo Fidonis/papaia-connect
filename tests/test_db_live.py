@@ -343,8 +343,8 @@ def test_holds_and_uses_in_the_database() -> None:
         store = await DbStore.connect(DSN)
         try:
             await store.drop_hold("probe-service")
-            await store.put_hold("probe-service", "test")
-            await store.put_hold("probe-service", "again")  # stays one hold
+            assert await store.put_hold("probe-service", "test") is True
+            assert await store.put_hold("probe-service", "again") is False  # stays one hold
             assert "probe-service" in await store.holds()
             await store.drop_hold("probe-service")
             assert "probe-service" not in await store.holds()

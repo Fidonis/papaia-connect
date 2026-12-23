@@ -393,7 +393,15 @@ class DbStore:
             raise RegistryError("CONNECT-NOT-FOUND", "application")
 
     async def record_attempt(
-        self, service: str, application: str, caller: str, *, rate_s: int, ceiling_s: int
+        self,
+        service: str,
+        application: str,
+        caller: str,
+        *,
+        rate_s: int,
+        ceiling_s: int,
+        rate_application: int,
+        rate_caller: int,
     ) -> Attempts:
         async with self.atomic():
             db = self._db()
@@ -404,6 +412,19 @@ class DbStore:
                 "DELETE FROM m365_signatures WHERE at < now() - make_interval(secs => $1)",
                 float(2 * ceiling_s),
             )
+            r = await db.fetchrow(
+                "SELECT"
+                " count(*) FILTER (WHERE application = $1"
+                "   AND at > now() - make_interval(secs => $3)),"
+                " count(*) FILTER (WHERE service_account = $2"
+                "   AND at > now() - make_interval(secs => $3))"
+                " FROM m365_signatures WHERE at > now() - make_interval(secs => $3)",
+                application,
+                caller,
+                float(rate_s),
+            )
+            if int(r[0]) + 1 > rate_application or int(r[1]) + 1 > rate_caller:
+                return Attempts(int(r[0]) + 1, int(r[1]) + 1, limited=True)
             await db.execute(
                 "INSERT INTO m365_signatures (application, service_account) VALUES ($1, $2)",
                 application,
@@ -713,13 +734,14 @@ class DbStore:
     async def holds(self) -> set[str]:
         return {r["service"] for r in await self._db().fetch("SELECT service FROM service_holds")}
 
-    async def put_hold(self, service: str, reason: str) -> None:
-        await self._db().execute(
+    async def put_hold(self, service: str, reason: str) -> bool:
+        made = await self._db().fetchval(
             "INSERT INTO service_holds (service, reason) VALUES ($1, $2)"
-            " ON CONFLICT (service) DO NOTHING",
+            " ON CONFLICT (service) DO NOTHING RETURNING true",
             service,
             reason,
         )
+        return bool(made)
 
     async def drop_hold(self, service: str) -> None:
         await self._db().execute("DELETE FROM service_holds WHERE service = $1", service)

@@ -415,7 +415,7 @@ def test_the_hold_of_the_service_and_the_release(
 # --- quota ----------------------------------------------------------------------------
 
 
-def test_the_rate_refuses_with_a_retry_after_and_every_attempt_counts(
+def test_the_rate_refuses_with_a_retry_after_and_a_refused_call_does_not_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     quota = Quota(
@@ -425,8 +425,9 @@ def test_the_rate_refuses_with_a_retry_after_and_every_attempt_counts(
     codes = [w.use_own(account, nonce=f"n-{i}")[0] for i in range(5)]
     assert [r.status_code for r in codes] == [200, 200, 200, 429, 429]
     assert codes[3].json()["code"] == "CONNECT-RATE" and "retry-after" in codes[3].headers
-    assert len(w.assertions()) == 3 and len(w.store.attempts) == 5
-    assert [e.facts["code"] for e in w.journal("m365.assertion.refused")] == ["CONNECT-RATE"] * 2
+    assert len(w.assertions()) == 3 and len(w.store.attempts) == 3
+    # one entry for the reason in the window; the second refusal is only counted (decision 16)
+    assert [e.facts["code"] for e in w.journal("m365.assertion.refused")] == ["CONNECT-RATE"]
 
 
 def test_the_rate_is_a_window_and_new_calls_pass_after_it(

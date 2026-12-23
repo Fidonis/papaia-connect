@@ -90,6 +90,39 @@ STATUS = {
     "CONNECT-FOUR-EYES": 403,
     "CONNECT-TARGET-NOT-APPROVED": 403,
 }
+# Who may hold a service by hand: `admin` is a person with the role connect-admin;
+# `service:<account>` is the service account of a tool or service. Only a person releases.
+HOLD_CALLERS = frozenset({"admin"})
+HOLD_ADMIN = "admin"
+HOLD_SERVICE_PREFIX = "service:"
+
+
+def parse_hold_callers(text: str) -> frozenset[str]:
+    """`CONNECT_HOLD_CALLERS`: a comma-separated list of `admin` and `service:<account>`."""
+    if not text.strip():
+        return HOLD_CALLERS
+    found = frozenset(part.strip() for part in text.split(",") if part.strip())
+    for entry in found:
+        account = entry.removeprefix(HOLD_SERVICE_PREFIX)
+        if entry != HOLD_ADMIN and not (entry.startswith(HOLD_SERVICE_PREFIX) and account):
+            raise RegistryError("CONNECT-INVALID", "CONNECT_HOLD_CALLERS")
+    return found
+
+
+def allowed_to_hold(caller: Caller, permitted: frozenset[str]) -> str:
+    """The name for the journal when the caller may hold a service, else CONNECT-FORBIDDEN."""
+    if caller.kind == "person":
+        if HOLD_ADMIN in permitted and caller.as_person().admin:
+            return caller.name
+    elif (
+        caller.kind == "service"
+        and caller.account
+        and HOLD_SERVICE_PREFIX + caller.account in permitted
+    ):
+        return caller.account
+    raise RegistryError("CONNECT-FORBIDDEN")
+
+
 # Code of a failure the registry did not expect; its text is never shown.
 GENERIC_CODE = "CONNECT-ERROR"
 # Answers of the framework itself (no route, method not served).
@@ -316,6 +349,16 @@ class Bucket:
         return True
 
 
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A key twice in one object is refused: two readers of the body could take different ones."""
+    found: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in found:
+            raise ValueError("duplicate key")
+        found[key] = value
+    return found
+
+
 async def _json(request: Request, *fields: str) -> dict[str, Any]:
     """The body as an object with fields of `fields` only."""
     declared = request.headers.get("Content-Length", "")
@@ -327,7 +370,7 @@ async def _json(request: Request, *fields: str) -> dict[str, Any]:
         if len(raw) > BODY_MAX:
             raise RegistryError("CONNECT-TOO-LARGE")
     try:
-        body = json.loads(raw)
+        body = json.loads(raw, object_pairs_hook=_no_duplicates)
     except ValueError:
         raise RegistryError("CONNECT-INVALID", "body is not JSON") from None
     if not isinstance(body, dict):
@@ -360,6 +403,7 @@ def create_app(  # noqa: C901, PLR0915
     *,
     use_rate: tuple[int, float] = USE_RATE,
     audience: str = SOURCE,
+    hold_callers: frozenset[str] = HOLD_CALLERS,
 ) -> FastAPI:
     bucket = Bucket(*use_rate)
 
@@ -562,7 +606,9 @@ def create_app(  # noqa: C901, PLR0915
 
     @route("POST", "/api/v1/services/{service}/hold", 204, op="hold_service", effect="write")
     async def hold(request: Request, caller: Caller) -> Response:
-        await registry.hold_service(caller.as_person(), request.path_params["service"])
+        await registry.hold_service(
+            allowed_to_hold(caller, hold_callers), request.path_params["service"]
+        )
         return Response(status_code=204)
 
     @route("GET", "/api/v1/m365/applications", op="list_m365_applications", effect="read")

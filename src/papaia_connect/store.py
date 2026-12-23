@@ -20,6 +20,9 @@ class Attempts:
     """Signing attempts counted for one application and one caller, this one included.
 
     `held`: the service was held when the attempt came; nothing was counted.
+    `limited`: the rate was used up; the attempt was refused and not counted, so a
+    refused call never counts against the ceiling (only calls that reach the key
+    service do).
     """
 
     application_rate: int = 0
@@ -27,6 +30,7 @@ class Attempts:
     application_ceiling: int = 0
     caller_ceiling: int = 0
     held: bool = False
+    limited: bool = False
 
 
 class Store(Protocol):
@@ -135,7 +139,9 @@ class Store(Protocol):
         """
         ...
 
-    async def put_hold(self, service: str, reason: str) -> None: ...
+    async def put_hold(self, service: str, reason: str) -> bool:
+        """Hold a service; True when this call made the hold, False when it was held already."""
+        ...
 
     async def drop_hold(self, service: str) -> None: ...
 
@@ -177,6 +183,8 @@ class Store(Protocol):
         *,
         rate_s: int,
         ceiling_s: int,
+        rate_application: int,
+        rate_caller: int,
     ) -> Attempts:
         """Count one attempt to sign, in a transaction of its own, before the key service is asked.
 

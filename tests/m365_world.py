@@ -20,7 +20,7 @@ from papaia_kit.halt import HaltGuard
 from papaia_kit.names import Entry, Kind
 
 from papaia_connect import service_accounts
-from papaia_connect.api import Caller, create_app
+from papaia_connect.api import HOLD_CALLERS, Caller, create_app
 from papaia_connect.crypto import MasterKeys
 from papaia_connect.keyceremony import Ceremony
 from papaia_connect.m365 import Quota, Signing
@@ -86,6 +86,7 @@ class World:
         quota: Quota | None = None,
         halt: HaltGuard | None = None,
         signing: bool = True,
+        hold_callers: frozenset[str] | None = None,
         store: MemoryStore | None = None,
         rsa: MemoryRsa | None = None,
         **registry: Any,
@@ -107,15 +108,16 @@ class World:
             **registry,
         )
         self.ceremony = Ceremony(self.store, self.rsa, "openbao", self.signer)
-        self.app = create_app(self.registry, callers().get)
+        self.app = create_app(
+            self.registry, callers().get, hold_callers=hold_callers or HOLD_CALLERS
+        )
 
     def call(self, method: str, url: str, who: str, **kw: Any) -> httpx.Response:
         async def go() -> httpx.Response:
             transport = httpx.ASGITransport(app=self.app)
             async with httpx.AsyncClient(transport=transport, base_url="http://r") as c:
-                return await c.request(
-                    method, url, headers={"Authorization": f"Bearer t-{who}"}, **kw
-                )
+                headers = {"Authorization": f"Bearer t-{who}", **kw.pop("headers", {})}
+                return await c.request(method, url, headers=headers, **kw)
 
         return asyncio.run(go())
 

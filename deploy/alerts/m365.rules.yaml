@@ -29,7 +29,7 @@ groups:
         annotations:
           summary: A certificate of a Microsoft application ends within 30 days; make and upload a new one.
       - alert: ConnectM365RateRefusals
-        expr: increase(connect_m365_refusals_total{code="CONNECT-RATE"}[10m]) > 0
+        expr: increase(connect_m365_rate_refusals_total[10m]) > 0
         labels: {severity: warning}
         annotations:
-          summary: Calls are refused by the rate; the ceiling holds the service when it is reached.
+          summary: Calls are refused by the rate; a caller that ignores Retry-After is looping.

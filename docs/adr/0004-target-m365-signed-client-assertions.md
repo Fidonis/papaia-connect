@@ -1,6 +1,6 @@
 # 0004: Target `m365`: signed client assertions for Microsoft 365
 
-Status: proposed
+Status: proposed (amends ADR 0003 sections 2 and 6)
 Date: 2026-12-23
 
 ## Context
@@ -13,31 +13,35 @@ its own, one per customer, with a certificate instead of a secret. At the
 token endpoint the application proves itself with a short-lived signed token,
 a client assertion (RFC 7523). Whoever holds the private key of the
 certificate can sign in as the application, at any time and from anywhere.
-Whoever holds only an assertion can do it until it expires.
+Whoever holds an assertion can do the same, but only for the one sign-in it
+buys, and what that sign-in yields lasts much longer than the assertion
+(decision 11).
 
 The registry is the one place for saved credentials of the platform, and it
-never sees the content a service works on (ADR 0003). The add-on may hold the
-assertion for a moment, the key it must never hold. This ADR says how the
-registry takes that role. **Nothing below exists yet unless it says it does.**
-What the code has today:
+never sees the content a service works on (ADR 0003). This ADR keeps it free
+of content and of outbound connections of this kind: the add-on may hold an
+assertion for a moment, the key it must never hold. **Nothing below exists
+yet unless it says it does.** What the code has today:
 
 - Credentials are stored as encrypted values and handed to a service sealed
   for one call (`hand-over/v3`, `sealing.py`). The values are a
-  `dict[str, str]` of at most 8 fields of 4 KiB (`api.py`), the sealed claims
-  live 60 seconds (`LIFETIME_S`). The fields an account may carry are a
-  closed list (`SECRET_FIELDS`, `registry.py`).
+  `dict[str, str]`; a new account takes at most 8 fields of 4 KiB (`api.py`),
+  from a closed list of names (`SECRET_FIELDS`, `registry.py`). The sealed
+  claims live 60 seconds (`LIFETIME_S`) and may be 64 KiB
+  (`SEALED_MAX_BYTES`).
 - The three key providers (`CONNECT_KEY_PROVIDER` = `file`, `openbao`,
   `pkcs11`; `keys_from_env`, `main.py`) do two jobs. They wrap the data keys
   of the accounts with an AES key (`KeyProvider`: `active`, `wrap`, `unwrap`
-  in `crypto.py`; `OpenBaoTransit`, `Pkcs11Keys` in `hsm.py`), and they
-  compute the HMAC-SHA384 marks of the journal (`Signer`; `OpenBaoSigner`,
-  `Pkcs11Signer`). None of them creates an RSA key, signs with RSA, builds a
-  certificate request or exports a certificate.
+  in `crypto.py`; `OpenBaoTransit` in `crypto.py`, `Pkcs11Keys` in `hsm.py`),
+  and they compute the HMAC-SHA384 marks of the journal (`Signer`;
+  `OpenBaoSigner` in `journal.py`, `Pkcs11Signer` in `hsm.py`). None of them
+  creates an RSA key, signs with RSA, builds a certificate or exports one.
 - `PROTOCOLS` (`model.py`) has no entry for Microsoft 365.
 - A service account owns accounts and fetches them with `POST /api/v1/use/own`
   (ADR 0003). That path has no brake per person (`use_own`, `registry.py`).
   The only limit on it is the rate per service, a token bucket per process
-  (`USE_RATE`, `Bucket`, `api.py`).
+  (`USE_RATE`, `Bucket`, `api.py`). A service-owned account cannot be changed:
+  a change is a new account with a new id (ADR 0003, Consequences).
 - A service is held only by the brake against mass retrieval of persons
   (`_brake`, the one caller of `put_hold`, `registry.py`). An administrator
   can list held services and release one (`release_service`, `api.py`); no
@@ -50,107 +54,174 @@ What the code has today:
   `_SERVICE_ACCOUNTS`, kit 0.5.0). The register lists no account for
   Microsoft 365.
 
-Because the registry does not check on whose behalf the add-on asks (there
-is no person and no mandate, ADR 0003 section 6), the limit has to come from
-elsewhere: from what one call can do, from how long it lasts, from how many
-there may be, and from a stop that works at once.
+What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
+
+- A Transit key created with `exportable=false` can be switched to `true` by
+  anyone who may write its `config`, and never back (the switch back answers
+  200 and changes nothing). Such a key has to be replaced. The protection is
+  the policy of the tokens, not the flag.
+- A policy with `denied_parameters` holds against `exportable=true` only with
+  an empty list of values; a list such as `["true"]` is bypassed with JSON
+  `true` or `"1"`. A glob over key names also covers `.../config`.
+- Without parameters Transit signs PSS with the largest salt (222 bytes for
+  RSA-2048 and SHA-256). Salt equal to the hash length needs `salt_length`
+  set. `batch_input` signs many messages in one call unless a policy with
+  `allowed_parameters` forbids it.
+- A PKCS#11 key made in the token carries `SENSITIVE`, `NEVER_EXTRACTABLE`,
+  `ALWAYS_SENSITIVE` and `LOCAL`. A key that was extractable once shows
+  `EXTRACTABLE=false` after a switch but keeps `NEVER_EXTRACTABLE=false`.
+- Transit can make a certificate request from its key but no self-signed
+  certificate; the registry can build one with the provider signing.
+- Whether Entra redeems an assertion with PS256, `x5t#S256` and that salt has
+  not been tried yet.
 
 ## Decision
 
-1. **Target protocol `m365`.** `m365` joins `PROTOCOLS`. The target names the
-   token endpoint of the cloud the customer uses (host, port 443). TLS is
-   always on for it, in every profile. `max_class` is set by the
-   administrator like for any target; Microsoft 365 holds content, so the
-   operator guide recommends the highest class. Nothing in the request names
-   a host: the audience of an assertion comes from the approved target
-   (decision 4).
+1. **Target protocol `m365`.** `m365` joins `PROTOCOLS`, the three enums of
+   the catalog entry (`deploy/catalog/exposes.yaml`) and the enum of the exit
+   export (`schemas/connect-export-1.json`). The target names the token
+   endpoint host, which is `login.microsoftonline.com` and nothing else in
+   this version; the other clouds are excluded, and so the `cloud` value is
+   `worldwide`. The registry never connects to the target, so its `tls` flag
+   is a record that the add-on has to use TLS; it is true for this protocol
+   in every profile. `max_class` is set by the administrator like for any
+   target, and the operator guide recommends the highest class. No request
+   names a host: the audience of an assertion comes from the approved target
+   (decision 5).
 
-2. **One service-owned account per customer application.** The account is
-   owned by the service account of the add-on (decision 6). Besides its
-   credential fields it stores, encrypted like every value, `tenant_id`,
-   `client_id`, `cloud` and `resources` (a JSON text naming the mailboxes the
-   customer released; a field holds at most 4 KiB, so a long list does not
-   fit and needs a limit or a second field). For this protocol the closed
-   list of fields is these four, plus the choice of assertion format
-   (decision 4), which stays in the registry and is not handed over. No
-   `client_secret` and no `private_key` are accepted: the account holds no
-   secret that could be read.
+2. **The application is the unit of the key.** A new record, the Microsoft
+   application, holds `tenant_id`, `client_id`, `cloud` and the assertion
+   format (decision 5). They are not secret and are stored as plain columns,
+   so an administrator can read them. The key pairs belong to the
+   application, not to an account (decision 3). An application is unique by
+   tenant and client id; another client id or tenant is another application
+   and needs its own key and certificate, as it must.
 
-3. **The key: RSA, generated in the key provider, never exportable.** This is
-   new. A second interface next to `KeyProvider` (called `AssertionKeys`
-   here) offers `create(label)`, `public(label)`, `sign(label, algorithm,
-   message)` and `retire(label)`. It is implemented for OpenBao (Transit key
-   with `exportable=false`) and for PKCS#11 (key pair generated in the token,
-   not extractable, sign-only). The registry builds the token and has the
-   provider sign it; the private key is never in the memory of the registry,
-   never in a file, never in the database, and no route returns it.
-   - A key pair belongs to one account and has a generation number; its label
-     is `m365-<account id>-<n>` (an id is 32 hex characters, `uuid4().hex` in
-     `registry.py`, so the label fits the rule of `hsm.py`: 64 characters).
-     The size is at least 3072 bits; the exact size is fixed in the test
-     named below.
-   - **Provider `file` is refused** for this target (`CONNECT-KEYS`): a key in
-     a file can be read, so it cannot be non-exportable. In the profile
-     `kritis` only `pkcs11` is allowed, and the key is generated in the token
-     (a ceremony like `create_keys` in `hsm.py`, logged in the journal), as
-     `file` is refused there already (`keys_from_env`).
-   - The registry builds the certificate request or a self-signed certificate
-     itself and has the provider sign it, so it does not depend on a request
-     endpoint of the provider. It returns the public certificate to a
-     `connect-admin`; the administrator of the customer uploads it to the
-     application. The certificate is valid for 12 months. The provider has to
-     sign with RSASSA-PSS and with RSASSA-PKCS1-v1_5.
-   - **Rotation with two keys at once.** A new generation is created while
-     the old one still signs (`next`); once the customer has added its
-     certificate to the application, an administrator activates it (`active`)
-     and later retires the old one (`retired`, key deleted in the provider).
-     Each step is a journal entry with account id, key label and the SHA-256
-     thumbprint of the certificate, which is public. Only the active key
-     signs.
-   - The private key leaves neither by backup of the database nor by the exit
-     export. A restore needs the same provider with its keys; otherwise a new
-     generation is created and the customer uploads its certificate again.
+3. **The service-owned account of ADR 0003 points to an application** and
+   adds `resources`: a JSON text naming the mailboxes the customer released.
+   It is not a secret either, and stays in the registry as a plain column,
+   bounded by the request body (16 KiB, `BODY_MAX`), not by a field of 4 KiB.
+   The registry stores it and hands it over and does not interpret it. For
+   this target the account has no secret fields and no envelope: `client_secret`
+   and `private_key` are refused. This amends ADR 0003 section 2: the fields
+   of an account depend on the protocol.
+   - **Changing non-secret fields.** Today a change of a service-owned
+     account is a new account. For `m365` there is a route to change
+     `resources`, the format and the label of an account in place
+     (`PATCH /api/v1/service-owned/accounts/{id}`, role `connect-admin`,
+     effect `write`, journalled and audited). The id and the key stay, so the
+     customer uploads no new certificate. Changing tenant or client id is not
+     a change but a new application.
 
-4. **The assertion.** It is built per call and never stored.
-   - Claims: `iss` and `sub` are the `client_id` of the account, `aud` is
+4. **The key: RSA, in the key provider, protected by who may do what.**
+   New. A second interface next to `KeyProvider` (called `AssertionKeys`)
+   has two parts with different holders.
+   - **The service part** (`public(label, version)`,
+     `sign(label, version, algorithm, message)`) is used by the running
+     registry. It needs the right to sign and to read the public key and
+     nothing else.
+   - **The ceremony part** (create a key pair, create the certificate,
+     activate, retire, delete) is not part of the running service. It is a
+     command of the operator (`python -m papaia_connect.main m365-key ...`),
+     run like `remove-person` and `rotate-keys` with the owner's database
+     login, and with a manager's credentials for the provider that the
+     service never holds. Each step writes a journal entry with account-free
+     facts: application id, key label, version and the SHA-256 thumbprint of
+     the certificate, which is public. The command, not a route, is the only
+     place keys are made or removed.
+   - **OpenBao.** The service uses its own token, not the one of the AES and
+     HMAC path (`CONNECT_OPENBAO_TOKEN_FILE`), set in a new variable. Its
+     policy allows `update` on `transit/sign/<key>` and `read` on
+     `transit/keys/<key>` and nothing on `config`, `export`, `backup`,
+     `rotate`, `delete`, `import` or `csr`, with no glob over key names, and
+     with `allowed_parameters` that permit only `input`, `hash_algorithm`
+     `sha2-256`, `signature_algorithm` `pss` or `pkcs1v15`, `salt_length`
+     `hash` and `key_version`; `batch_input` and other hashes are refused.
+     The manager's policy has `denied_parameters` with empty lists for
+     `exportable` and `allow_plaintext_backup`, no globs, and no `export`,
+     `backup`, `import`, `import_version` or `restore`. The key is created
+     with `exportable=false`.
+   - **Limits of that protection, said plainly.** Whoever writes policies,
+     holds a root token or `sudo` in OpenBao, or can reach the manager's
+     credentials, can still make a key exportable, and nothing in the
+     registry notices; a key switched once is burned and has to be replaced
+     with a new certificate at the customer. Transit protects by policy,
+     PKCS#11 by attributes of the object: that is the reason the profile
+     `kritis` allows PKCS#11 only.
+   - **PKCS#11.** The key pair is generated in the token with `SENSITIVE`,
+     `EXTRACTABLE=false` and the mechanisms for signing only. The registry
+     refuses to start with a key that lacks `NEVER_EXTRACTABLE`,
+     `ALWAYS_SENSITIVE` or `LOCAL`, and checks at start that the token offers
+     `SHA256_RSA_PKCS` and `SHA256_RSA_PKCS_PSS` (the held-key check of
+     `hsm.py` works for secret keys only and gets a variant for RSA). Whether
+     a hardware module signs PSS with the salt below is shown on that
+     hardware, not assumed.
+   - **Provider `file` is refused** for this target (`CONNECT-KEYS`): a file
+     can be read, and `file` is the default provider. A standard installation
+     needs OpenBao or PKCS#11 for Microsoft 365. The signing keys use the
+     provider of `CONNECT_KEY_PROVIDER`, so the profile `kritis`, which allows
+     OpenBao for the AES keys today (`keys_from_env`), needs `pkcs11` for the
+     whole registry as soon as it holds an `m365` target.
+   - **Fail closed.** If the key service is not reachable, the call fails with
+     `CONNECT-KEYS` (503). There is no local fallback, timeouts and repeats
+     are bounded, the error text holds no token, assertion or key value, and
+     the failure is counted for an alarm. Only public data is cached: the
+     certificate, its thumbprint and the public key.
+   - **Size.** RSA-2048, which the test used. A larger key is an assumption
+     until it is tested in both providers.
+   - **Certificate.** The registry builds a self-signed certificate over the
+     key with the provider signing, one per key version, valid for 12
+     months. A certificate request is possible through the ceremony. The
+     certificate is public and is kept in the database.
+   - **Rotation** uses two keys at once: a new version is made and its
+     certificate uploaded by the customer; then the ceremony activates it and
+     later retires the old one. The overlap has to outlast the time a new
+     certificate needs to take effect at Entra, not only the two minutes of an
+     assertion, and removing the old certificate does not end access tokens
+     already issued. The key version is fixed per certificate and passed
+     explicitly with every signature; never "latest".
+   - No private key leaves by backup or by exit export. A restore needs the
+     same provider with its keys; otherwise the ceremony makes a new version.
+
+5. **The assertion.** It is built per call and never stored.
+   - Claims: `iss` and `sub` are the `client_id` of the application, `aud` is
      `https://<host of the target>/<tenant_id>/oauth2/v2.0/token`, `jti` is
-     128 random bits, `nbf` is now, `exp` is two minutes later. No other claim.
-     The three claims `aud`, `iss` and `sub` come from the account and the
-     target, never from the request, whose body holds only `account`,
-     `public_key` and `client_nonce` (`use_own`, `api.py`; `_json` refuses any
-     other field).
-   - **The format is configurable per account from a closed list**: `PS256`
-     with `x5t#S256` (the default), `PS256` with `x5t`, and `RS256` with `x5t`
-     as the fallback. The thumbprint header names the certificate of the
-     active key. No other algorithm and no other header field can be set; `none`
-     and `HS*` do not exist for this target.
-   - Microsoft's documentation names `PS256` and `x5t#S256` for a client
-     assertion; that is why it is the default. The documentation does not say
-     that the other two combinations are refused, and it announces no end for
-     them. Which of the three the token endpoint accepts is shown by a test
-     against a test tenant, which stays as a recurring contract test, so a
-     tightening by Microsoft shows at once. If the test tenant refuses the
-     default, this ADR is amended to the fallback before it is accepted.
+     128 random bits, `iat` and `nbf` are the time of the call minus five
+     seconds (a clock that runs ahead should not make Entra refuse it), `exp`
+     is `nbf` plus 120 seconds. No other claim. `aud`, `iss` and `sub` come
+     from the application and the target, never from the request, whose body
+     holds only `account`, `public_key` and `client_nonce` (`api.py`, `_json`
+     refuses any other field).
+   - **Two formats**, chosen per application from a closed list: `PS256` with
+     `x5t#S256`, the default, and `RS256` with `x5t` as the fallback. No other
+     algorithm or header can be set; `none` and `HS*` do not exist for this
+     target. Microsoft's documentation names `PS256` and `x5t#S256`; it
+     announces no end for the other and does not guarantee it.
+   - **PSS with explicit parameters, always.** The registry sends
+     `signature_algorithm`, `hash_algorithm` `sha2-256` and `salt_length`
+     `hash` itself and never the defaults (RFC 7518 section 3.5: the salt is
+     as long as the hash). `RS256` sends `pkcs1v15`.
+   - **Entra's behaviour is not yet shown.** Whether it accepts PS256 with
+     that salt, whether it still accepts RS256 with `x5t`, whether a
+     self-signed certificate is enough, and whether it refuses a repeated
+     `jti` within the two minutes, are open until the test against a test
+     tenant (Open questions). The registry does not rely on any `jti` check
+     of Entra; it only creates it and records it. A third combination
+     (`PS256` with `x5t`) enters only if that test shows it is needed.
 
-5. **Hand-over.** The operation `use_own_account` (`POST /api/v1/use/own`)
+6. **Hand-over.** The operation `use_own_account` (`POST /api/v1/use/own`)
    serves the target; its route, body and answer do not change. The client of
    this package works unchanged: it opens the sealed values by name and does
    not check the protocol (`client.py`, `secret`, `AccountInfo.of`). The
-   catalog entry changes only where the protocols are an enum (three schemas
-   of `deploy/catalog/exposes.yaml`, which gain `m365`) and by the operation
-   of decision 8. The sealed
-   `values` hold `client_assertion` and the stored `client_id`, `tenant_id`,
-   `cloud` and `resources`. The assertion is signed after every check of ADR
-   0003 section 5 and decisions 7 and 8 passed, immediately before sealing.
-   An assertion fits a field with room to spare. It is valid for two minutes
-   and the sealed claims for one, so the add-on redeems it at once and
-   keeps the access token it gets only in memory (ADR 0001 of
-   the add-on). The operation is marked `retry: safe` in the catalog;
-   here each retry signs again and uses quota.
+   sealed `values` hold `client_assertion`, `client_id`, `tenant_id`, `cloud`
+   and `resources`. The assertion is signed after every check of ADR 0003
+   section 5 and decisions 8 and 9 passed, immediately before sealing. It is
+   valid for two minutes, the sealed claims for one, so the add-on redeems it
+   at once. The operation is marked `retry: safe` in the catalog; here each
+   retry signs again and uses quota.
 
-6. **The team account is owned by the service.** The account is
-   `svc-m365-graph`, the service is `m365`. Three settings make it work, and
-   only the first needs another repository: the kit's register lists
+7. **The team account is owned by the service.** The account is
+   `svc-m365-graph`, the service is `m365`. The kit's register lists
    `svc-m365-graph` with owner `papaia-m365`, as it does `svc-rag-ingest` with
    owner `papaia-rag`; the installation sets `CONNECT_SERVICE_CLIENTS` to
    contain `svc-m365-graph=m365`; and `CONNECT_PERSON_TOKEN_SERVICES` contains
@@ -158,64 +229,98 @@ there may be, and from a stop that works at once.
    ADR 0003 names). `belongs_to` compares the owner of the register entry with
    `papaia-<service>` (`service_accounts.py`), so the owner has to be
    `papaia-m365`, not the name of the add-on. The registry needs no change for
-   the name, only a release that vendors a kit with the new entry. The add-on
-   declares the account in its manifest, so the entry also has to allow it to
-   do so; the entries of service accounts in the register carry no declaring
-   module today (`papaia_kit/names/_data.py`, where they are built without
-   `modules`; the field exists in `_model.py`). That is a change of the kit.
+   the name. What the name needs lies outside this repository and is more than
+   one release: the entry in the kit's register, and with it a release of the
+   kit; a release of the core that carries the new register in its snapshot
+   (`tools/lib/names_register.json`), because the installer judges names
+   against that snapshot and, without the entry, treats the name as one of an
+   add-on's own, which needs add-on API generation 30 and a confirmation and
+   a different name (concluded from the core's code, not tried); a release
+   of the registry that vendors the new kit (`kit.lock`); and the settings in
+   the installation, which the core's operator tool sets. The add-on declares
+   the account in its manifest, so the entry must also allow it; entries of
+   service accounts carry no declaring module today (`_data.py` of the kit's
+   `names` package, built without `modules`; the field exists in
+   `_model.py`), a change of the kit.
 
    What the registry checks is who asks (the token of that service account,
    `owning`, `api.py`), whose account it is, that the target is approved,
    that the service is not held and that the quota is not used up. It does not
    know mailboxes, workflows or persons. Which workflow may use which mailbox
-   is decided in the add-on by its bindings, so the registry trusts the add-on
-   up to the limits of decisions 7 and 8 and nothing beyond them.
+   is decided in the add-on by its bindings, so the registry trusts the
+   add-on up to the limits of decisions 8 and 9 and nothing beyond them.
 
-7. **Quota per account, new.** The registry limits signatures per account
-   with a token bucket (`Bucket`, `api.py`), counted per process like the
-   brake. The check comes before the key is used, so a refused call signs
+8. **Quota, counted in the database, new.** The registry counts signatures
+   per account in the database, in the transaction of the hand-over, so the
+   count holds across replicas and restarts. It counts signatures, not
+   requests: one request is one signature because the policy forbids
+   `batch_input`, and a call that reached the key service counts even if it
+   failed. The check comes before the key is used, so a refused call signs
    nothing. There are two levels:
    - the rate: beyond it a call is refused with `CONNECT-RATE` and
-     `Retry-After` (an existing code, 429, `README.md`, section on errors);
-   - the ceiling, a larger count in a longer window: beyond it the service is
-     held, with the journal entry `service.held` and a reason that names the
-     ceiling, exactly as the brake does, until a `connect-admin` releases it.
-   The values are variables of the installation. The defaults follow from
-   the add-on's real use, which asks once per access token and caches it, so a
-   healthy add-on asks rarely. The profile `kritis` has narrower defaults and
-   a maximum the operator cannot exceed. With several replicas of the
-   registry (`README.md` mentions them for the journal export) every one
-   counts for itself, so rate and ceiling are each multiplied by the number
-   of replicas. The hold is not: it sits in the database (`service_holds`,
-   `db.py`), so once one replica sets it, every replica refuses.
-   Signatures, refusals by quota and holds are counted as metrics by account id.
+     `Retry-After` (an existing code, 429);
+   - the ceiling, a larger count in a longer window: beyond it the registry
+     holds the service **by itself** (`service.held` in the journal, the
+     reason names the ceiling), and only a `connect-admin` releases it.
+   Security goes before availability here, and the consequence is this: a hold
+   of the service `m365` stops signatures for every customer application of
+   the installation. The add-on can get no new access token, so reading and
+   drafting stop when its cached tokens run out, events stop, and delta state
+   keeps and catches up after the release. A fault in the add-on that asks in
+   a loop causes the outage until a person releases it. The ceiling is
+   therefore set well above the rate, refusals by the rate are counted and
+   alarmed before it, and the operator guide says who releases. The values
+   are variables of the installation; the defaults follow from the add-on's
+   real use, which asks once per access token and caches it. The profile
+   `kritis` has narrower defaults and a maximum the operator cannot exceed.
 
-8. **Stopping the service, new.** A held service gets no assertion (`use_own`
-   checks the hold first). What is missing is the stop by hand: a route
-   `POST /api/v1/services/{service}/hold`, role `connect-admin`, effect
-   `write`, which sets the hold with the reason `operator` and writes the
-   journal entry `service.held`. Release stays as it is. The operator tool
-   of the add-on calls it as part of its lock. The hold lasts across a restart
-   (`service_holds`, `db.py`) and stops signatures at the next call; it does
-   not recall an assertion already handed over, which lives two minutes. It
-   is also not a revocation at Microsoft: see ADR 0001 of the add-on.
+   **What the quota is.** It is a means to detect and to stop a service that
+   asks too often. It does not limit the damage of one assertion, which buys
+   a token for its whole lifetime (decision 11). It is not containment.
 
-9. **Journal and audit per signature, with registry ids only.** Every
-   hand-over of the target writes the `account.used` entry of ADR 0003
-   section 6 (actor: the service account, `by: owner`). For this target it
-   carries three more facts: `jti`, the key label and the algorithm. It
-   holds no assertion, no tenant, client or mailbox, no workflow and no
-   person, and no free text. The audit row `use_own_account` is as before
-   and carries the correlation id. The reason is that chained entries are
-   never removed one by one, only in sections after their retention
-   (`docs/betrieb/journal-aufbewahrung.md`), so an entry cannot be erased on
-   request; what is in it must not identify a person. Here this holds by
-   construction: the request has no field that could carry one. Key ceremonies
-   (create, activate, retire) are journal entries too, named by account id,
-   key label and thumbprint; the administrator's subject is the actor, as for
-   every other administrative action.
+9. **Stopping the service by hand, new.** A held service gets no assertion
+   (`use_own` checks the hold first). What is missing is the stop by hand: a
+   route `POST /api/v1/services/{service}/hold`, role `connect-admin`, effect
+   `write`, which sets the hold with the reason code `operator` and writes the
+   journal entry `service.held`. Release stays as it is. The hold lives in
+   the database (`service_holds`, `db.py`), so it lasts across a restart and
+   every replica refuses. It does not recall an assertion already handed
+   over, and it is not a revocation at Microsoft (ADR 0001 of
+   the add-on). This amends ADR 0003 section 6: a hold is set by the
+   brake, by the ceiling and by hand. Who calls the route for the operator's
+   lock command, with which identity, is open (Open questions).
 
-10. **The audit of bindings is not in the registry.** A binding (a mailbox
+10. **Journal and audit per signature, with registry ids only.** Every
+    hand-over of the target writes the `account.used` entry of ADR 0003
+    section 6 (actor: the service account, `by: owner`). For this target it
+    carries three more facts: `jti`, the key label with the key version, and
+    the algorithm. The version is chosen by the registry, not by the caller,
+    and belongs in the entry. It holds no assertion, no tenant, client or
+    mailbox, no workflow and no person, and no free text. The audit row
+    `use_own_account` is as before and carries the correlation id. The reason
+    is that chained entries are never removed one by one, only in sections
+    after their retention (`docs/betrieb/journal-aufbewahrung.md`), so an
+    entry cannot be erased on request; what is in it must not identify a
+    person. Here that holds by construction: the request has no field that
+    could carry one. The ceremony's entries name the administrator's subject
+    as the actor, as every other administrative action does.
+    The registry also tests that an assertion appears in no log line, error
+    envelope, audit row or metric.
+
+11. **What an assertion is worth to a thief.** It is a bearer token without
+    a binding to a key or a sender. Whoever holds it within its two minutes,
+    for instance from a memory dump, a log or an audit device of the key
+    service that writes values unhashed (`log_raw`), redeems it from anywhere,
+    for any resource the application may reach, and gets an access token for
+    that token's whole lifetime: typically about an hour, up to 24 hours when
+    continuous access evaluation is on (Microsoft's documentation). The
+    exposure of one assertion is that, not two minutes. Against it stand
+    nothing in the registry; only a conditional-access policy of the customer
+    for workload identities with a named location (a licence, planned under
+    `kritis`) stops redeeming from elsewhere. The operator guide says: no
+    `log_raw` on the audit devices of the key service.
+
+12. **The audit of bindings is not in the registry.** A binding (a mailbox
     for a workflow in a version) is a decision of the add-on. The registry
     cannot audit it: the hand-over request has no field for it, and the
     registry would have to hold workflow and mailbox identifiers to do so.
@@ -224,70 +329,96 @@ there may be, and from a stop that works at once.
     format `papaia.audit/1`. The two trails meet at two keys: the
     correlation id the add-on sends with `use_own`
     (`X-Papaia-Correlation-Id`, `api.py`; `correlation_id` of the client) and
-    the `jti` of the assertion, which the add-on records with the token
-    request. Retention of the registry's
-    journal and of that audit differ and are set separately.
+    the `jti`. A compromised add-on can suppress its own audit, so the trail
+    that does not depend on it is the registry's journal. The add-on compares
+    them regularly: every `jti` in the journal for its account has a binding
+    decision in its audit. For that the owning service may read the `jti`
+    and time of the signatures of its own account, and nothing else, through a
+    new read operation (`POST /api/v1/use/own/signatures`, effect `read`).
+
+## Open questions
+
+1. **Does Entra redeem the assertions as built?** PS256 with `x5t#S256`,
+   salt equal to the hash length, a self-signed certificate; RS256 with
+   `x5t`; and what it does with a repeated `jti`. A test against a test
+   tenant answers it, and stays as a recurring contract test. If the default
+   fails, this ADR is amended before it is accepted. A third combination
+   (`PS256` with `x5t`) is added only if the test shows it is needed.
+2. **Does the key service sign as assumed on the target hardware?** In
+   particular PSS with the explicit salt in a hardware module, and RSA keys
+   larger than 2048 bits in both providers.
+3. **How does `papaia-ctl m365 lock` call the hold route?** The route needs
+   the role `connect-admin`, which a person has; a tool on the host has no
+   person's token. Which identity it uses, and whether that is a new kind of
+   caller, is not decided here.
 
 ## Alternatives considered
 
 - **The key in the add-on.** The simplest. A compromise of the add-on would
   then expose a key that signs for a year, from any place. Rejected: with
-  assertions the exposure is two minutes per assertion and bounded by quota.
+  assertions the add-on never holds a key, and the sign-ins it buys are
+  bounded by quota and hold.
 - **The registry redeems the assertion and hands over the access token.** The
   add-on would never see a key or an assertion. But the registry would need a
-  connection to Microsoft, a token cache for tokens that live up to 24
-  hours, and a place in every Graph call. That breaks the premise of ADR
-  0003: the registry does not see what a service works on and has no
-  outbound traffic of this kind. Rejected.
+  connection to Microsoft, a cache for tokens that live up to 24 hours, and a
+  place in every Graph call, and it would sit between the add-on and the
+  customer's data. Rejected: it keeps the registry out of that traffic.
 - **A client secret, or federated credentials.** A secret is a value that can
-  be read and copied, and it is what the non-exportable key avoids. Federated
-  credentials need an issuer that Microsoft's side can reach, which an
-  installation inside a customer network does not offer. Rejected.
-- **A route of its own for assertions** instead of `use/own`. It would leave
-  `use/own` untouched. But the ownership rules of ADR 0003 section 5 are the
-  same, and a second route would repeat them and the catalog entry. Rejected;
-  the cost is that the answer to `use_own_account` depends on the target.
-- **The quota in the database,** so that replicas share it. Stronger, and a
-  write per signature. Not now: the ceiling holds the service in any case.
-  To be revisited if the registry is run in several replicas in practice.
+  be read and copied. Federated credentials need an issuer that Microsoft's
+  side can reach, which an installation inside a customer network does not
+  offer. Rejected.
+- **A route of its own for assertions** instead of `use/own`. The ownership
+  rules of ADR 0003 section 5 are the same, and a second route would repeat
+  them. Rejected; the cost is that the answer to `use_own_account` depends on
+  the target.
+- **The key per account (the first draft).** A change of `resources` or of
+  the format would be a new account, a new key and a new upload of the
+  certificate by the customer. Rejected for the key per application.
+- **Key creation and removal in the running service.** It would give the
+  service the rights that must stay off its token, so the key could be made
+  exportable by the service itself. Rejected for the ceremony.
+- **The quota per process.** Cheap, but it multiplies by replicas and resets
+  at a restart, and the ceiling would depend on it. Rejected for the database.
 - **A new journal kind for signatures** instead of extra facts of
-  `account.used`. It would separate the two, but a consumer that lists the
-  uses of an account would have to read both. Rejected.
+  `account.used`. A consumer that lists the uses of an account would have to
+  read both. Rejected.
+- **`resources` outside the registry, in the add-on only.** Possible, but
+  then the customer's release of mailboxes is not part of what the account
+  hands over, and each add-on instance would have to be configured apart.
+  Kept in the registry, changeable without a new key.
 
 ## Consequences
 
-- **What has to be built:** the `m365` protocol and a migration for the keys
-  of an account (label, generation, state, certificate thumbprint; no key
-  material); `AssertionKeys` for OpenBao and for PKCS#11; the assertion; the
-  certificate or request; the quota and the manual hold with their metrics,
-  journal entries and operations in the catalog entry
-  (`deploy/catalog/exposes.yaml`, which the tests compare with the routes);
-  the German operator pages next to `konten-fuer-dienste.md`.
-- **Before this ADR is accepted** two things are shown by a test, not
-  assumed: that the key service and the token sign with the algorithms of
-  decision 3 and keep the key non-exportable (a test that no operation
-  returns the key), and which of the three formats of decision 4 the token
-  endpoint of a test tenant accepts. If PSS fails in a provider, the format
-  `RS256` is the fallback for that installation, and the ADR is amended.
+- **What has to be built:** the `m365` protocol; tables for the application,
+  its key versions (label, version, state, certificate and thumbprint; no key
+  material) and the signature counters, with a migration; `AssertionKeys`
+  for OpenBao and PKCS#11, with the policies above; the ceremony command; the
+  assertion and the certificate; the quota and the automatic hold; the
+  operations of decisions 3, 9 and 12 in the catalog entry (which the tests
+  compare with the routes) and the four enums; the German operator pages next
+  to `konten-fuer-dienste.md`, including who releases a held service.
+- **Before this ADR is accepted:** the answers to Open questions 1 and 2.
 - **Outside this repository:** the register entry and the declaring module in
-  the kit, and with them a release of the kit, one of the registry that
-  vendors it (`kit.lock`), and the settings in the installation. The add-on
-  has its own ADR 0001.
-- **A compromised add-on** can obtain assertions for every account of its
-  service account, up to rate and ceiling, each for two minutes. What it can
-  reach with them is limited by the customer's side of Microsoft, not by the
-  registry. The stop of decision 8 ends further signatures at once; what is
-  already redeemed lives on at Microsoft until it expires.
-- A lost key in the provider means a new generation and a new upload of the
+  the kit and the releases of decision 7: kit, core with its new snapshot,
+  registry. The add-on has its own ADR 0001.
+- **A compromised add-on** can obtain assertions for its application, up to
+  the ceiling, and each buys a token for its lifetime. What it can reach with
+  them is limited by the customer's side of Microsoft, not by the registry.
+  The hold ends further signatures; tokens already redeemed live on.
+- A lost key in the provider means a new version and a new upload of the
   certificate by the customer; the registry keeps no copy to restore.
-- `resources` is limited by the 4 KiB of a field; a larger list needs the
-  field to be split.
-- The registry now needs the key provider for every call of this target, not
-  only at the start and for credential changes; its availability becomes the
-  availability of Microsoft 365 for the platform. A refusal of the provider
-  answers `CONNECT-KEYS` (503), which the add-on treats as a pause.
-- Tests the change has to bring: the key is never returned or logged; a request
-  naming another audience is refused; the claims of an assertion; the closed
-  list of formats; the quota and the ceiling; the hold by hand and across a
-  restart; the journal entry holds nothing but the facts above; `file` is
-  refused; `kritis` takes `pkcs11` only.
+- A key service that is down stops every sign-in of the add-on; its
+  availability becomes the availability of Microsoft 365 for the platform.
+- **Tests the change has to bring:** with the service's token, export,
+  backup and `config` of the key are refused, and with the manager's token
+  `exportable=true` is refused, and the key shows `exportable=false` and
+  `allow_plaintext_backup=false`; the content of both policies is checked
+  (empty `denied_parameters`, no glob, `batch_input` refused); for PKCS#11 the
+  four attributes; the key is never returned or logged; a request naming
+  another audience is refused; the claims, the closed list of formats and the
+  explicit PSS parameters; the quota counts signatures across two registry
+  processes and a restart; the ceiling holds the service; the hold by hand and
+  across a restart; the journal entry holds only the facts above and an
+  assertion is in no log, envelope, audit row or metric; `file` is refused;
+  `kritis` takes `pkcs11` only; an unreachable key service fails closed; a
+  change of `resources` keeps the key.

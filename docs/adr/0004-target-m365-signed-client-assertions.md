@@ -91,7 +91,7 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 
 2. **The application is the unit of the key.** A new record, the Microsoft
    application, holds `tenant_id`, `client_id`, `cloud` and the assertion
-   assertion format (decision 5). They are not secret and are stored as plain columns,
+   format (decision 5). They are not secret and are stored as plain columns,
    so an administrator can read them. The key pairs belong to the
    application, not to an account (decision 3). An application is unique by
    tenant and client id; another client id or tenant is another application
@@ -261,18 +261,21 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
    `papaia-<service>` (`service_accounts.py`), so the owner has to be
    `papaia-m365`, not the name of the add-on. The registry needs no change for
    the name. What the name needs lies outside this repository and is more than
-   one release: the entry in the kit's register, and with it a release of the
-   kit; a release of the core that carries the new register in its snapshot
+   one release: the entry in the kit's register, which the kit's branch for this
+   work already carries (owner `papaia-m365`, no declaring module), and with
+   it a release of the kit; a release of the core that carries the new register in its snapshot
    (`tools/lib/names_register.json`), because the installer judges names
    against that snapshot and, without the entry, treats the name as one of an
    add-on's own, which needs add-on API generation 30 and a confirmation and
    a different name (concluded from the core's code, not tried); a release
    of the registry that vendors the new kit (`kit.lock`); and the settings in
    the installation, which the core's operator tool sets. The add-on declares
-   the account in its manifest, so the entry must also allow it; entries of
-   service accounts carry no declaring module today (`_data.py` of the kit's
-   `names` package, built without `modules`; the field exists in
-   `_model.py`), a change of the kit.
+   the account in its manifest. The entry as the kit's branch has it names
+   `papaia-m365` as owner, and the module that declares the account is then the
+   module of that name; the name check refuses another one. If the catalog name of
+   the add-on differs from the module name, either the module name, or
+   the catalog name, or the entry changes. That is open question 6 of ADR 0001
+   of the add-on and is not decided here.
 
    What the registry checks is who asks (the token of that service account,
    `owning`, `api.py`), whose account it is, that the target is approved,

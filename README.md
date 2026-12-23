@@ -710,6 +710,22 @@ ids, operator, reason) and one audit row (`config_changed`, writer
 and exits 0. The steps for operators (German):
 [`docs/betrieb/dienste-entfernen.md`](docs/betrieb/dienste-entfernen.md).
 
+## Signing keys of the target `m365`
+
+Preparation for the target `m365` (ADR 0004): RSA keys that sign the client
+assertions of an application live in OpenBao Transit or in a PKCS#11 token and
+never leave it. The provider `file` cannot hold them and is refused; the
+profile `kritis` takes `pkcs11` only. The service signs with a token of its own
+(`CONNECT_M365_SIGN_TOKEN_FILE`) that may sign and read the public key; keys are
+made, switched and retired by the operator's command
+`python -m papaia_connect.main m365-key` (a dry run unless `--confirm
+--operator NAME --reason TEXT`; one journal entry per step), with credentials
+the service never holds. The policies are `deploy/openbao/connect-m365-*.hcl`;
+see [`docs/betrieb/signaturschluessel.md`](docs/betrieb/signaturschluessel.md).
+Migration 0016 holds the key versions (state and public certificate, no key
+material). The target, the accounts and the hand-over come with the target
+itself.
+
 ## Minimum standard of the credential store
 
 | Rule | How the registry keeps it |

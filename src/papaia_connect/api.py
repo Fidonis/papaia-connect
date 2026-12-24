@@ -729,6 +729,35 @@ def create_app(  # noqa: C901, PLR0915
         done = await persons().confirm(caller.as_person(), request.path_params["account_id"])
         return JSONResponse(done)
 
+    @route(
+        "DELETE",
+        "/api/v1/me/m365/connections/{account_id}",
+        204,
+        op="delete_my_m365_connection",
+        effect="delete",
+    )
+    async def delete_my_m365_connection(request: Request, caller: Caller) -> Response:
+        refer("account", request.path_params["account_id"])
+        await persons().revoke(caller.as_person(), request.path_params["account_id"])
+        return Response(status_code=204)
+
+    @route("GET", "/api/v1/m365/connections", op="list_m365_connections", effect="read")
+    async def list_m365_connections(request: Request, caller: Caller) -> Response:
+        found = await persons().all_connections(caller.as_person())
+        return JSONResponse({"connections": found})
+
+    @route(
+        "DELETE",
+        "/api/v1/m365/connections/{account_id}",
+        204,
+        op="delete_m365_connection",
+        effect="delete",
+    )
+    async def delete_m365_connection(request: Request, caller: Caller) -> Response:
+        refer("account", request.path_params["account_id"])
+        await persons().revoke_as_admin(caller.as_person(), request.path_params["account_id"])
+        return Response(status_code=204)
+
     def browser(request: Request, step: Step | None = None, *, word: str | None = None) -> Response:
         """The answer of a route the browser follows: a redirect and the binding cookie, with
         nothing in the address and nothing kept on the way."""

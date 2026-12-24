@@ -463,6 +463,9 @@ class MemoryStore:
             del self._pending[i]
         return len(gone)
 
+    async def pending_of(self, person: str) -> int:
+        return sum(1 for p in self._pending.values() if p.person == person)
+
     async def pending_count(self) -> int:
         return len(self._pending)
 
@@ -601,6 +604,17 @@ class MemoryStore:
             return False
         self._grants[account_id] = replace(g, state="active", confirmed=True, display="")
         return True
+
+    async def lock_persons(self, now: float, operator: str, reason: str) -> tuple[int, int]:
+        async with self.atomic():
+            self._person_lock = True
+            changed = [a for a, g in self._grants.items() if g.state != "locked"]
+            for account_id, g in list(self._grants.items()):
+                self._grants[account_id] = replace(g, state="locked", lease_id="", lease_until=0.0)
+                self._envelopes.pop(account_id, None)
+            dropped = len(self._pending)
+            self._pending.clear()
+            return len(changed), dropped
 
     async def person_locked(self) -> bool:
         return self._person_lock

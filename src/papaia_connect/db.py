@@ -835,6 +835,13 @@ class DbStore:
         done = await self._db().execute("DELETE FROM m365_person_pending WHERE person = $1", person)
         return int(done.rsplit(" ", 1)[-1])
 
+    async def pending_of(self, person: str) -> int:
+        return int(
+            await self._db().fetchval(
+                "SELECT count(*) FROM m365_person_pending WHERE person = $1", person
+            )
+        )
+
     async def pending_count(self) -> int:
         return int(await self._db().fetchval("SELECT count(*) FROM m365_person_pending"))
 
@@ -1028,6 +1035,21 @@ class DbStore:
             account_id,
         )
         return bool(done == "UPDATE 1")
+
+    async def lock_persons(self, now: float, operator: str, reason: str) -> tuple[int, int]:
+        async with self.atomic():
+            # The flag first: it takes the row that a connection being made holds shared.
+            await self.set_person_lock(True, operator, reason, now)
+            rows = await self._db().fetch(
+                "UPDATE m365_person_grants SET state = 'locked', lease_id = NULL,"
+                " lease_until = NULL WHERE state <> 'locked' RETURNING account_id"
+            )
+            await self._db().execute(
+                "DELETE FROM credentials WHERE account_id IN"
+                " (SELECT account_id FROM m365_person_grants)"
+            )
+            done = await self._db().execute("DELETE FROM m365_person_pending")
+            return len(rows), int(done.rsplit(" ", 1)[-1])
 
     async def person_locked(self) -> bool:
         return bool(await self._db().fetchval("SELECT locked FROM m365_person_lock WHERE id"))

@@ -768,3 +768,27 @@ class PersonConnections:
                 grant.person,
                 {"account": grant.account_id, "application": grant.application},
             )
+
+    # --- ending a connection ------------------------------------------------
+
+    async def revoke(self, person: Person, account_id: str) -> None:
+        """The person ends their own connection; effective at once in the registry."""
+        self._require_on()
+        grant = await self.store.grant(account_id)
+        if grant is None or grant.person != person.subject:
+            raise RegistryError("CONNECT-NOT-FOUND")
+        await self.registry.revoke_connection(account_id, person.subject, "person")
+
+    async def all_connections(self, admin: Person) -> list[dict[str, Any]]:
+        """Every connection for an administrator: no token, no tenant, no Microsoft account."""
+        self._require_on()
+        if not admin.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        return [{**self._view(g), "person": g.person} for g in await self.store.grants()]
+
+    async def revoke_as_admin(self, admin: Person, account_id: str) -> None:
+        self._require_on()
+        if not admin.admin:
+            raise RegistryError("CONNECT-FORBIDDEN")
+        if not await self.registry.revoke_connection(account_id, admin.subject, "admin"):
+            raise RegistryError("CONNECT-NOT-FOUND")

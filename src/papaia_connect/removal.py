@@ -68,17 +68,24 @@ class Removal:
     credentials: int
     mandates: int
     person: bool
+    # Connections to Microsoft 365 among the accounts (they go with them), and the processes
+    # of a connection that has not ended.
+    connections: tuple[str, ...] = ()
+    pending: int = 0
 
     @property
     def empty(self) -> bool:
-        return not self.accounts and not self.person
+        return not self.accounts and not self.person and not self.pending
 
     def counts(self) -> str:
         entry = "1 person entry" if self.person else "0 person entries"
-        return (
+        text = (
             f"{len(self.accounts)} accounts, {self.credentials} credentials,"
             f" {self.mandates} mandates, {entry}"
         )
+        if self.connections or self.pending:
+            text += f", {len(self.connections)} connections, {self.pending} open processes"
+        return text
 
 
 def valid_subject(subject: str) -> str:
@@ -120,6 +127,7 @@ async def plan_removal(store: Store, subject: str) -> Removal:
         (gone if own or _team_rule(account, subject, shared) else kept).append(account.id)
     credentials = sum([await store.envelope(i) is not None for i in gone])
     mandates = len(await store.mandates(gone)) if gone else 0
+    connected = {g.account_id for g in await store.grants() if g.account_id in set(gone)}
     return Removal(
         subject,
         tuple(sorted(gone)),
@@ -127,6 +135,8 @@ async def plan_removal(store: Store, subject: str) -> Removal:
         credentials,
         mandates,
         groups is not None,
+        tuple(sorted(connected)),
+        await store.pending_of(subject),
     )
 
 
@@ -146,11 +156,21 @@ async def remove(
         for account_id in removal.accounts:
             # Credentials and mandates go with the account (ON DELETE CASCADE).
             await store.delete_account(account_id)
+        await store.drop_pending_of(subject)
         await store.delete_person(subject)
+        extra: dict[str, object] = {}
+        if removal.connections or removal.pending:
+            # Counts and registry ids only: nothing that names the Microsoft account.
+            extra = {
+                "connections": len(removal.connections),
+                "connection_ids": ",".join(removal.connections),
+                "open_processes": removal.pending,
+            }
         entry = await store.append(
             REMOVED,
             "registry",
             {
+                **extra,
                 "subject": subject,
                 "accounts": len(removal.accounts),
                 "account_ids": ",".join(removal.accounts),

@@ -254,6 +254,10 @@ class Store(Protocol):
 
     async def pending_count(self) -> int: ...
 
+    async def pending_of(self, person: str) -> int:
+        """How many processes of a connection a person has that have not ended."""
+        ...
+
     async def purge_pending(self, now: float) -> int:
         """Delete the processes that have expired; the number deleted."""
         ...
@@ -317,6 +321,11 @@ class Store(Protocol):
 
     async def confirm_grant(self, account_id: str) -> bool:
         """`pending-confirm` to `active`, the identity fixed, the display text deleted."""
+        ...
+
+    async def lock_persons(self, now: float, operator: str, reason: str) -> tuple[int, int]:
+        """The operator's lock, in one step: set the flag, move every connection to `locked`
+        and delete its token, delete every process that has not ended. (connections, processes)."""
         ...
 
     async def person_locked(self) -> bool: ...

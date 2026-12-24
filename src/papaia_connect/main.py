@@ -8,6 +8,7 @@ import logging
 import os
 import signal
 import sys
+import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -21,6 +22,7 @@ import uvicorn
 from papaia_kit.audit.transport import ThreadedIngestTransport
 from papaia_kit.halt import HaltGuard
 
+from papaia_connect import person_lock
 from papaia_connect.api import create_app, hold_accounts, parse_hold_callers
 from papaia_connect.approvals import CATALOG_PATH, FourEyes, SettingsFollower
 from papaia_connect.assertion_keys import CeremonyKeys, OpenBaoRsa
@@ -612,6 +614,24 @@ async def export_exit(store: Store) -> dict[str, Any]:
             }
             for app in await store.applications()
         ],
+        "connections": [
+            {
+                "account": g.account_id,
+                "application": g.application,
+                "person": g.person,
+                "state": g.state,
+                "mode": g.mode,
+                "classes": list(g.classes),
+                "identity_fixed": g.confirmed,
+                "connected_at": datetime.fromtimestamp(g.connected_at, UTC).isoformat(
+                    timespec="seconds"
+                ),
+                "last_ok_at": datetime.fromtimestamp(g.last_ok_at, UTC).isoformat(
+                    timespec="seconds"
+                ),
+            }
+            for g in await store.grants()
+        ],
         "mandates": [
             {
                 "account": account,
@@ -836,6 +856,92 @@ async def remove_service_command(env: Mapping[str, str], args: list[str]) -> int
         "remove-service",
         lambda store, signer: remove_service(store, signer, args, configured=configured),
     )
+
+
+PERSONS_USAGE = (
+    "usage: m365-persons status\n"
+    "       m365-persons lock [--confirm --operator NAME --reason TEXT]\n"
+    "       m365-persons release --operator NAME --reason TEXT"
+)
+
+
+def persons_args(args: list[str]) -> tuple[str, dict[str, str]] | None:
+    """(action, options) of `m365-persons`, or None when they do not fit."""
+    if not args or args[0] not in ("status", "lock", "release"):
+        return None
+    action, rest, options = args[0], args[1:], {}
+    while rest:
+        flag = rest.pop(0)
+        if flag not in ("--confirm", "--operator", "--reason") or flag in options:
+            return None
+        if flag == "--confirm":
+            options[flag] = ""
+        elif rest:
+            options[flag] = rest.pop(0)
+        else:
+            return None
+    named = {"--operator", "--reason"} <= set(options)
+    if (
+        (action == "status" and options)
+        or (action == "release" and (not named or "--confirm" in options))
+        or (action == "lock" and options and ("--confirm" not in options or not named))
+    ):
+        return None
+    try:
+        if "--operator" in options:
+            valid_operator(options["--operator"])
+        if "--reason" in options:
+            valid_reason(options["--reason"])
+    except RegistryError:
+        return None
+    return action, options
+
+
+async def persons_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`m365-persons`: the lock on the connections of persons, with the owner's login."""
+    parsed = persons_args(args)
+    if parsed is None:
+        print(PERSONS_USAGE)  # noqa: T201
+        return 2
+    if not env.get(OWNER_URL):
+        print(f"not done: m365-persons runs with the owner's login; set {OWNER_URL}")  # noqa: T201
+        return 1
+    action, options = parsed
+    try:
+        store = await DbStore.connect(env[OWNER_URL], max_size=2)
+    except (OSError, asyncpg.PostgresError) as exc:
+        print(f"not done: database not reachable ({type(exc).__name__})")  # noqa: T201
+        return 1
+    try:
+        locked, connections, processes = await person_lock.status(store)
+        if action == "status":
+            state = "locked" if locked else "not locked"
+            print(f"{state}: {connections} connections, {processes} processes not finished")  # noqa: T201
+            return 0
+        if action == "lock" and "--confirm" not in options:
+            print(  # noqa: T201
+                f"dry run, nothing done: lock deletes the token of {connections} connections"
+                f" and {processes} processes\nto lock: add --confirm --operator NAME --reason TEXT"
+            )
+            return 0
+        signer = await signer_from_env(env, store)
+        now = time.time()
+        if action == "lock":
+            done = await person_lock.lock(
+                store, signer, operator=options["--operator"], reason=options["--reason"], now=now
+            )
+            print(f"locked: {done[0]} connections, {done[1]} processes")  # noqa: T201
+        else:
+            await person_lock.release(
+                store, signer, operator=options["--operator"], reason=options["--reason"], now=now
+            )
+            print("released: every person connects again; the hold of the service is separate")  # noqa: T201
+        return 0
+    except RegistryError as exc:
+        print(f"not done: {exc}")  # noqa: T201
+        return 1
+    finally:
+        await store.pool.close()
 
 
 # --- signing keys of the target m365 -----------------------------------------
@@ -1164,6 +1270,8 @@ def command(args: list[str], env: Mapping[str, str]) -> int | None:
         return asyncio.run(remove_person_command(env, args[1:]))
     if args[:1] == ["remove-service"]:
         return asyncio.run(remove_service_command(env, args[1:]))
+    if args[:1] == ["m365-persons"]:
+        return asyncio.run(persons_command(env, args[1:]))
     if args[:1] == ["m365-key"]:
         return asyncio.run(m365_key_command(env, args[1:]))
     return None

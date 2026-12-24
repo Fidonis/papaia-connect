@@ -261,6 +261,61 @@ exposes:
         data_class_max: personal
         resource: {type: connection, id_field: account_id}
         rights_check: server
+      - name: delete_my_m365_connection
+        version: 1
+        title: {de: "Microsoft-365-Verbindung trennen", en: "Disconnect Microsoft 365"}
+        description:
+          de: >-
+            Löscht die eigene Verbindung samt Token sofort im Register. Beim Anbieter widerruft das Register
+            nichts.
+          en: >-
+            Deletes the own connection with its token at once in the registry. The registry revokes nothing
+            at the provider.
+        via: rest
+        method: DELETE
+        path: /api/v1/me/m365/connections/{account_id}
+        effect: delete
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [account_id]
+          properties:
+            account_id: {type: string, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: personal
+        resource: {type: connection, id_field: account_id}
+        rights_check: server
+      - name: list_m365_connections
+        version: 1
+        title: {de: "Microsoft-365-Verbindungen auflisten", en: "List Microsoft 365 connections"}
+        via: rest
+        method: GET
+        path: /api/v1/m365/connections
+        effect: read
+        retry: safe
+        input_schema: {type: object, additionalProperties: false}
+        output_schema: {type: object, properties: {connections: {type: array, items: {type: object}}}}
+        data_class_max: personal
+        rights_check: server
+      - name: delete_m365_connection
+        version: 1
+        title: {de: "Microsoft-365-Verbindung einer Person trennen", en: "Disconnect a person's Microsoft 365"}
+        via: rest
+        method: DELETE
+        path: /api/v1/m365/connections/{account_id}
+        effect: delete
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [account_id]
+          properties:
+            account_id: {type: string, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: personal
+        resource: {type: connection, id_field: account_id}
+        rights_check: server
       - name: list_targets
         version: 1
         title: {de: "Ziele auflisten", en: "List targets"}

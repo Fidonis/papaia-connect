@@ -68,6 +68,26 @@
         }
       }
     },
+    "connections": {
+      "description": "Connections of persons to Microsoft 365: state and scope classes only. No token (it cannot be exported), no tenant, no Microsoft account; a person connects again in the other installation.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["account", "application", "person", "state", "mode", "classes", "identity_fixed", "connected_at", "last_ok_at"],
+        "properties": {
+          "account": {"type": "string"},
+          "application": {"type": "string"},
+          "person": {"type": "string"},
+          "state": {"enum": ["pending-confirm", "active", "reconnect", "locked"]},
+          "mode": {"type": "string"},
+          "classes": {"type": "array", "items": {"type": "string"}},
+          "identity_fixed": {"type": "boolean"},
+          "connected_at": {"type": "string"},
+          "last_ok_at": {"type": "string"}
+        }
+      }
+    },
     "mandates": {
       "type": "array",
       "items": {

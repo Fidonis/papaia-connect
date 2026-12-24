@@ -52,6 +52,25 @@ def test_no_route_returns_the_clear_value_to_any_role(
     c.registry.persons = PersonConnections(c.registry, config, DirectRedeemer(), FakePlatform())
     target = c.target()
     account = c.account(target, MARK)
+    m365 = {
+        "protocol": "m365",
+        "host": "login.microsoftonline.com",
+        "port": 443,
+        "max_class": "confidential",
+        "groups": ["staff"],
+    }
+    m365_target = c.call("POST", "/api/v1/targets", "dora", json=m365).json()["id"]
+    person_app = c.call(
+        "POST",
+        "/api/v1/m365/applications",
+        "dora",
+        json={
+            "tenant_id": "00000000-0000-4000-8000-000000000001",
+            "client_id": "99999999-2222-4333-8444-555555555555",
+            "target": m365_target,
+            "kind": "person",
+        },
+    ).json()["id"]
     body: dict[str, Any] = {"service_account": "flow-control", "target": target}
     body |= {"label": "Source"}
     body |= {"username": "ingest", "secret": {"password": MARK}}
@@ -65,6 +84,7 @@ def test_no_route_returns_the_clear_value_to_any_role(
             "public_key": public,
             "client_nonce": "n-1",
         },
+        "start_m365_connection": {"application": person_app},
         "list_usable_accounts": {"person": "anna"},
         "list_own_accounts": {"protocol": "imap"},
         "use_own_account": {"account": account, "public_key": public, "client_nonce": "n-2"},

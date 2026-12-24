@@ -511,8 +511,30 @@ class Registry:
     @_atomic
     async def delete_account(self, by: Person, account_id: str) -> None:
         account = await self._own_account(by, account_id)
+        if account.application:
+            # A person's connection: the same step as the person's own revocation.
+            await self.revoke_connection(account.id, by.subject, "person")
+            return
         await self.store.delete_account(account.id)
         await self._log("account.deleted", by.subject, {"account": account.id})
+
+    @_atomic
+    async def revoke_connection(self, account_id: str, actor: str, by: str) -> bool:
+        """End a person's connection: the account, its token and its grant go in one step.
+
+        The registry cannot revoke at Microsoft; the journal entry names the connection and who
+        ended it, never the Microsoft account.
+        """
+        grant = await self.store.grant(account_id)
+        if grant is None:
+            return False
+        await self.store.delete_account(account_id)
+        await self._log(
+            "m365.grant.revoked",
+            actor,
+            {"account": account_id, "application": grant.application, "by": by},
+        )
+        return True
 
     # --- use by services ---------------------------------------------------
 

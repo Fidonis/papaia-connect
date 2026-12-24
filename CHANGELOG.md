@@ -16,8 +16,9 @@ based on merged pull requests; this file mirrors the published releases.
   installation register of the platform core, mounted read-only at
   `/etc/papaia/names`, and accepts the service accounts it lists for the
   service of the add-on's name, so an add-on owns accounts and fetches them
-  like a service of the platform. A register that is not accepted stops the
-  start.
+  like a service of the platform. An add-on's service is never chosen for a
+  person's account; the person names it. A register that is not accepted stops
+  the start.
 - **Removal of an uninstalled service** (`remove-service SERVICE`): the
   accounts of its service accounts with their credentials, its bindings on the
   accounts of persons and teams, its mandates and a hold on it, with one

@@ -750,8 +750,8 @@ async def remove_service(
 ) -> int:
     """`remove-service`: a dry run unless confirmed; prints counts and ids, never a value.
 
-    A service the installation still maps a client to is not removed: its new
-    accounts would name it again.
+    A service the installation still maps a client to is not removed: persons
+    and administrators could give it accounts again.
     """
     parsed = _removal_args(args, valid_service)
     if parsed is None:

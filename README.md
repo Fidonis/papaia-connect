@@ -577,8 +577,9 @@ is `service:<service account>`.
 **Required setting.** A service that only reads its own accounts, such as an
 ingester, also goes into `CONNECT_PERSON_TOKEN_SERVICES`. Being a service
 client, its service is one persons may choose for their accounts (by default
-all services are chosen); listed there and without a gate it never gets a
-person's account, as it has neither her token nor a mandate that counts.
+all services of the platform are chosen); listed there and without a gate it
+never gets a person's account, as it has neither her token nor a mandate that
+counts.
 
 **Administrators** (role `connect-admin`) manage them; no route returns a
 credential:
@@ -670,10 +671,14 @@ at start:
   to the service `acme` only (`CONNECT_SERVICE_CLIENTS=svc-acme-sync=acme`),
   never to a service of the platform and never to another add-on. Gates stay
   clients of the platform.
-- **Default choice.** An add-on's service is a service persons may choose for
-  their accounts, and new accounts choose all services by default. An add-on
-  that only reads its own accounts goes into
-  `CONNECT_PERSON_TOKEN_SERVICES`, like every such service.
+- **Choice.** An add-on's service is a service persons may choose for their
+  accounts, but it is never chosen for them: an account added without a list of
+  services gets the services of the platform only, so an add-on has a mandate
+  only where a person named it. An add-on that only reads its own accounts goes
+  into `CONNECT_PERSON_TOKEN_SERVICES`, like every such service.
+- **Own accounts** stay with the service they were added for. A service account
+  that later passes to another add-on does not take the stored credentials
+  along.
 - **Changes** to the register take effect with the next start of the registry.
 
 ## Removal of a service

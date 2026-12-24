@@ -102,7 +102,7 @@ class Setup:
             )
             return str(account.id)
 
-        self.anna_mail = add(ANNA, "anna-mail")  # every service, by default
+        self.anna_mail = add(ANNA, "anna-mail", services=list(SERVICES))  # every service
         self.anna_cal = add(ANNA, "anna-cal", services=["flow"])
         self.team = add(BEN, "team-mail", team="team-sales", services=["acme"])
         self.acme_docs = source("svc-acme-sync", "acme-docs")

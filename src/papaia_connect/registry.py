@@ -360,7 +360,9 @@ class Registry:
 
     def _services(self, services: Sequence[str] | None) -> tuple[str, ...]:
         if services is None:
-            return self.services
+            # Choosing a service gives it a mandate: an add-on from a catalog
+            # gets one only when the person names it.
+            return tuple(s for s in self.services if not self.known_accounts.of_add_on(s))
         chosen = tuple(sorted(set(services)))
         if not set(chosen) <= set(self.services):
             raise RegistryError("CONNECT-INVALID", "unknown service")
@@ -720,9 +722,12 @@ class Registry:
         await self._log("account.deleted", by.subject, {"account": account.id})
 
     def _owned_by(self, service: str, service_account: str, account: Account | None) -> bool:
+        # The account names the service it was added for: a service account that
+        # passes to another add-on does not take the stored credentials along.
         return (
             account is not None
             and account.service_owner == service_account
+            and service in account.services
             and self.service_accounts.get(service_account) == service
         )
 
@@ -734,6 +739,8 @@ class Registry:
             return []
         out = []
         for account in await self.store.accounts_owned([f"{SERVICE_OWNER}{service_account}"]):
+            if service not in account.services:
+                continue
             target = await self.store.target(account.target_id)
             if target is None or target.state != "approved":
                 continue

@@ -10,8 +10,8 @@ davon nichts erhalten. Der Befehl `remove-service` entfernt sie.
 Nachdem der Dienst deinstalliert ist: Er steht nicht mehr in
 `CONNECT_SERVICE_CLIENTS` und `CONNECT_DELEGATE_CLIENTS`, und das Register ist
 mit dieser Konfiguration neu gestartet. Solange eine der beiden Einstellungen
-den Dienst noch nennt, lehnt der Befehl das bestätigte Entfernen ab: Neue
-Konten würden ihn sonst sofort wieder auswählen.
+den Dienst noch nennt, lehnt der Befehl das bestätigte Entfernen ab: Personen
+und Verwaltung könnten ihm sonst sofort wieder Konten geben.
 
 ## Was entfernt wird und was bleibt
 

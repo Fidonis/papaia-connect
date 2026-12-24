@@ -903,7 +903,9 @@ def test_remove_service_in_the_database(tmp_path: Path) -> None:
                 t = await reg.approve_target(ADMIN2, t.id)
             await reg.seen(person)
             secret = {"password": f"pw-{run_id}"}
-            mine = await reg.add_account(person, t.id, label="m", username="m", secret=secret)
+            mine = await reg.add_account(
+                person, t.id, label="m", username="m", secret=secret, services=[gone, kept]
+            )
             theirs, ours = [
                 await reg.add_service_account(
                     ADMIN,

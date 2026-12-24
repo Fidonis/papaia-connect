@@ -101,7 +101,14 @@ file that fails is refused as a whole and the registry does not start. A
 service account of the add-on `acme` belongs to the service `acme` and to no
 other; a service of the platform is never an add-on's, whatever the file says.
 Gates stay clients of the platform. The rest of decision 4 to 8 applies
-unchanged.
+unchanged, with two limits:
+
+- An add-on's service is never chosen for a person: an account added without a
+  list of services gets those of the platform only. A choice gives the service
+  a mandate, and code from a catalog gets one only when the person names it.
+- A service fetches an account of its service account only while the account
+  names that service. A service account name that passes from one add-on to
+  another of the same catalog does not take the stored credentials along.
 
 **Removal of an uninstalled service.** `remove-service <service>` removes the
 accounts of its service accounts with their credentials, its bindings on the

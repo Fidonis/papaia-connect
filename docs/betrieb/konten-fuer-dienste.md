@@ -24,14 +24,17 @@ Verwaltung nicht.
   schreibt. Eine Datei, die das nicht erfüllt oder die der Kit ablehnt
   (Token-Tausch, Name oder Modul der Plattform), wird als Ganzes abgelehnt und
   das Register startet nicht. Änderungen wirken erst nach einem Neustart.
-  Neue Konten von Personen wählen standardmäßig alle Dienste, also auch den
-  eines Add-ons; ein Add-on, das nur eigene Konten liest, gehört deshalb in
-  `CONNECT_PERSON_TOKEN_SERVICES`.
-- Der Dienst steht zusätzlich in `CONNECT_PERSON_TOKEN_SERVICES`. Als
-  Dienst der Plattform kann er sonst an Konten von Personen ausgewählt werden
-  (neue Konten wählen standardmäßig alle Dienste) und sie über eine Vollmacht
-  nutzen. Mit dieser Einstellung und ohne Gate erhält er nie das Konto einer
-  Person, nur seine eigenen.
+  Den Dienst eines Add-ons wählen Konten von Personen nie von selbst: Ein
+  Konto ohne Angabe der Dienste erhält nur die Dienste der Plattform, ein
+  Add-on also nur dort eine Vollmacht, wo die Person es nennt. Ein Zugang eines
+  Dienstkontos bleibt bei dem Dienst, für den er angelegt wurde; geht das
+  Dienstkonto später an ein anderes Add-on über, erhält dieses die
+  gespeicherten Zugangsdaten nicht.
+- Der Dienst steht zusätzlich in `CONNECT_PERSON_TOKEN_SERVICES`. Sonst kann
+  er an Konten von Personen ausgewählt werden (ein Dienst der Plattform
+  standardmäßig, der eines Add-ons auf Wahl der Person) und sie über eine
+  Vollmacht nutzen. Mit dieser Einstellung und ohne Gate erhält er nie das
+  Konto einer Person, nur seine eigenen.
 - Das Ziel ist eingerichtet und freigegeben (Protokoll `webdav` mit Art
   `nextcloud`, `owncloud` oder `sharepoint`, `smb`, `s3` oder `sftp`).
 

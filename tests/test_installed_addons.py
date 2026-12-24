@@ -25,7 +25,7 @@ from papaia_connect.auth import TokenVerifier
 from papaia_connect.crypto import MasterKeys
 from papaia_connect.installation import MAX_BYTES, read_installed, refusal_of
 from papaia_connect.main import installed_accounts, registered_callers
-from papaia_connect.model import RegistryError
+from papaia_connect.model import Account, Person, RegistryError
 from papaia_connect.registry import Registry
 from papaia_connect.sealing import recipient_key
 from papaia_connect.service_accounts import ServiceAccounts, service_account
@@ -333,6 +333,85 @@ def test_the_account_of_another_add_on_is_refused(tmp_path: Path) -> None:
     listed = a.call("POST", "/api/v1/use/own/accounts", bearer(OTHER), json={})
     assert listed.json()["accounts"] == []
     assert run(a.registry.journal()) == before
+
+
+IMAP = {
+    "protocol": "imap",
+    "host": "mail.example.test",
+    "port": 993,
+    "max_class": "personal",
+    "groups": ["staff"],
+}
+
+
+def test_an_add_on_is_chosen_for_a_persons_account_only_when_named(tmp_path: Path) -> None:
+    a = App(tmp_path)
+    reg = a.registry
+    admin = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
+    anna = Person("anna", frozenset({"staff"}))
+    target = run(reg.propose_target(admin, IMAP)).id
+    run(reg.seen(anna))
+
+    def add(label: str, services: list[str] | None) -> Account:
+        secret = {"password": "pw-2"}
+        made: Account = run(
+            reg.add_account(
+                anna, target, label=label, username=label, secret=secret, services=services
+            )
+        )
+        return made
+
+    unasked, asked = add("unasked", None), add("asked", ["acme"])
+    assert unasked.services == ("flow",)
+    assert [m["service"] for m in run(reg.mandates_of(anna)) if m["account"] == unasked.id] == [
+        "flow"
+    ]
+    _, public = recipient_key()
+    with pytest.raises(RegistryError) as exc:
+        run(reg.use("acme", "anna", unasked.id, public, "n-1", actor=SYNC))
+    assert exc.value.code == "CONNECT-NOT-ALLOWED"
+    assert run(reg.use("acme", "anna", asked.id, public, "n-2", actor=SYNC)).reference
+
+
+def test_a_service_account_that_passes_to_another_add_on_takes_no_keys(tmp_path: Path) -> None:
+    store, signer = MemoryStore(), ephemeral_signer()
+    keys = MasterKeys.create(tmp_path / "k", kid="k1")
+    admin = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
+
+    def registry(owner: str) -> Registry:
+        """The registry while the add-on `owner` of the catalog holds the account."""
+        held = register(row(SYNC, owner, namespace="acme", layer="catalog"))
+        return Registry(
+            store,
+            keys,
+            signer=signer,
+            services=[owner],
+            four_eyes=four_eyes(tmp_path),
+            service_accounts={SYNC: owner},
+            known_accounts=ServiceAccounts(held),
+        )
+
+    first = registry("acme-crm")
+    target = run(first.propose_target(admin, IMAP)).id
+    made = run(
+        first.add_service_account(
+            admin,
+            target,
+            service_account=SYNC,
+            label="docs",
+            username="docs",
+            secret={"password": "pw-1"},
+        )
+    )
+    second = registry("acme-wiki")
+    assert run(second.own_accounts("acme-wiki", SYNC)) == []
+    _, public = recipient_key()
+    with pytest.raises(RegistryError) as exc:
+        run(second.use_own("acme-wiki", SYNC, made.id, public, "n-1"))
+    assert exc.value.code == "CONNECT-NOT-ALLOWED"
+    # an administrator still sees the account and can delete it
+    assert [a.id for a in run(second.service_owned(admin))] == [made.id]
+    assert run(first.use_own("acme-crm", SYNC, made.id, public, "n-2")).reference
 
 
 def test_the_administrator_is_offered_the_accounts_of_installed_add_ons(tmp_path: Path) -> None:

@@ -69,6 +69,10 @@ class ServiceAccounts:
         own = self.installed.lookup(name, Kind.SERVICE_ACCOUNT)
         return own is not None and own.owner == service and not _platform_service(service)
 
+    def of_add_on(self, service: str) -> bool:
+        """Whether `service` is the service of an installed add-on, not of the platform."""
+        return service in self.installed.modules() and not _platform_service(service)
+
     def check_service_clients(self, clients: Mapping[str, str]) -> None:
         """Every client is a registered service account of its service's module.
 

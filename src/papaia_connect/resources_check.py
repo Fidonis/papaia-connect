@@ -15,7 +15,7 @@ from papaia_kit.correlation import new_correlation_id
 
 from papaia_connect.audit import config_event
 from papaia_connect.journal import Signer
-from papaia_connect.m365_resources import KINDS, LEGACY_OK, assess
+from papaia_connect.m365_resources import KINDS, assess, liftable
 from papaia_connect.removal import valid_operator, valid_reason
 from papaia_connect.store import Store
 
@@ -53,11 +53,10 @@ async def lift(store: Store, signer: Signer, *, operator: str, reason: str) -> l
     done: list[str] = []
     async with store.atomic():
         stored = {a.id: a.resources for a in await store.accounts()}
-        for f in await scan(store):
-            if f.kind != LEGACY_OK or f.lifted is None:
-                continue
-            if await store.lift_resources(f.account, stored[f.account], f.lifted):
-                done.append(f.account)
+        for account_id, text in stored.items():
+            lifted = liftable(text)
+            if lifted is not None and await store.lift_resources(account_id, text, lifted):
+                done.append(account_id)
         if done:
             facts = {"operator": operator, "reason": reason, "accounts": len(done), "ids": done}
             entry = await store.append("m365.resources.lifted", "registry", facts, signer)

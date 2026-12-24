@@ -1511,10 +1511,7 @@ def main() -> None:  # noqa: PLR0915
         stop = asyncio.Event()
 
         async def tick() -> None:
-            await registry.flush_refusals()
-            await registry.scan_resources()
-            if registry.persons is not None:
-                await registry.persons.housekeeping()
+            await registry.periodic()
 
         following = asyncio.create_task(follower.run(stop))
         upkeeping = asyncio.create_task(

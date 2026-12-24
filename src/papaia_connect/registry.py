@@ -66,6 +66,7 @@ from papaia_connect.m365 import (
     SERVICE as M365_SERVICE,
 )
 from papaia_connect.m365_resources import (
+    assess,
     handover_resources,
     read_resources,
     resource_counts,
@@ -101,6 +102,10 @@ from papaia_connect.store import Store
 # A refusal of the hand-over of m365 is written to the journal once for an account, a caller and
 # a reason within this window; the ones left out are counted in the next entry (decision 16).
 REFUSAL_WINDOW_S = 60.0
+# A refusal that names a lasting cause of the account (its stored text cannot be released) is
+# written once an hour for each cause; a caller polling every few minutes would otherwise
+# write one entry for each call. A new cause is a new key, so it is written at once.
+CAUSE_WINDOW_S = 3600.0
 REFUSALS_KEPT = 4096
 
 log = logging.getLogger("papaia_connect.journal")
@@ -146,7 +151,12 @@ class _Call:
     alg: str = ""
     key: str = ""
     key_version: int = 0
+    cause: str = ""
     values: dict[str, str] = field(default_factory=dict, repr=False)
+
+
+def _window_of(key: tuple[str, str, str, str]) -> float:
+    return CAUSE_WINDOW_S if key[3] else REFUSAL_WINDOW_S
 
 
 def check_recipient(recipient: str, service: str) -> None:
@@ -268,7 +278,7 @@ class Registry:
         # None while the installation has not set it up; every hand-over then fails closed.
         self.signing = signing
         self._signing_factory = signing_factory
-        self._refusals: dict[tuple[str, str, str], tuple[float, int]] = {}
+        self._refusals: dict[tuple[str, str, str, str], tuple[float, int]] = {}
         # The connections of persons to m365: set by the service when the function is on.
         self.persons: PersonConnections | None = None
         self.resource_findings: dict[str, int] = {}
@@ -1090,6 +1100,19 @@ class Registry:
                 out.append(account)
         return out
 
+    async def periodic(self) -> None:
+        """The steps of the periodic tick. Each stands alone: one that fails is logged and
+        the others still run (the scan reads every account, so it comes last)."""
+        steps: list[Callable[[], Awaitable[None]]] = [self.flush_refusals]
+        if self.persons is not None:
+            steps.append(self.persons.housekeeping)
+        steps.append(self.scan_resources)
+        for step in steps:
+            try:
+                await step()
+            except Exception as exc:  # noqa: BLE001 - the next tick tries again
+                log.error("periodic step failed: %s", type(exc).__name__)
+
     async def scan_resources(self) -> None:
         """Count the accounts by the state of their stored `resources` (for the gauge)."""
         self.resource_findings = counts(await scan(self.store))
@@ -1283,15 +1306,13 @@ class Registry:
         replica writes at most one entry in each window. A restart starts the windows anew.
         """
         now = self.wall()
-        key = (call.account.id, call.caller, code)
+        key = (call.account.id, call.caller, code, call.cause)
         last, left = self._refusals.get(key, (None, 0))
-        if last is not None and now - last < REFUSAL_WINDOW_S:
+        if last is not None and now - last < _window_of(key):
             self._refusals[key] = (last, left + 1)
             return None
         if len(self._refusals) >= REFUSALS_KEPT:
-            self._refusals = {
-                k: v for k, v in self._refusals.items() if now - v[0] < REFUSAL_WINDOW_S
-            }
+            self._refusals = {k: v for k, v in self._refusals.items() if now - v[0] < _window_of(k)}
         self._refusals[key] = (now, 0)
         return left
 
@@ -1300,8 +1321,8 @@ class Registry:
         at an orderly end), so their number reaches the journal without a later refusal."""
         now = self.wall()
         for key, (last, left) in list(self._refusals.items()):
-            if left and (force or now - last >= REFUSAL_WINDOW_S):
-                account, caller, code = key
+            if left and (force or now - last >= _window_of(key)):
+                account, caller, code, cause = key
                 self._refusals[key] = (last, 0)
                 try:
                     async with self.store.atomic():
@@ -1313,6 +1334,7 @@ class Registry:
                                 "account": account,
                                 "service_account": caller,
                                 "suppressed": left,
+                                **({"cause": cause} if cause else {}),
                             },
                         )
                 except Exception as failed:  # noqa: BLE001 - the refusals stand either way
@@ -1325,6 +1347,8 @@ class Registry:
             "account": call.account.id,
             "service_account": call.caller,
         }
+        if call.cause:
+            facts["cause"] = call.cause
         if not call.jti:  # a refusal after a signature always stays: it names the jti
             suppressed = self._refusal_window(call, code)
             if suppressed is None:
@@ -1356,6 +1380,7 @@ class Registry:
         if call.target.state != "approved":
             raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
         if read_resources(call.account.resources, call.account.id) is None:
+            call.cause = assess(call.account.resources)[0]
             # Nothing is signed for an account whose released resources cannot be read: an
             # empty answer would look like a working account that may reach nothing. The
             # operator changes `resources` (docs/betrieb/microsoft-365-anwendungen.md).

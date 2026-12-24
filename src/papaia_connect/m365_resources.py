@@ -277,8 +277,9 @@ def resource_counts(text: str) -> dict[str, int]:
 
 
 LEGACY_OK, LEGACY_DROPS, LEGACY_TOO_MANY = "legacy", "legacy-drops-entries", "legacy-too-many"
+LEGACY_LONG = "legacy-too-long"
 CURRENT, UNREADABLE = "version-1", "unreadable"
-KINDS = (CURRENT, LEGACY_OK, LEGACY_DROPS, LEGACY_TOO_MANY, UNREADABLE)
+KINDS = (CURRENT, LEGACY_OK, LEGACY_DROPS, LEGACY_TOO_MANY, LEGACY_LONG, UNREADABLE)
 
 
 def assess(stored: str) -> tuple[str, str | None]:
@@ -304,4 +305,18 @@ def assess(stored: str) -> tuple[str, str | None]:
         return LEGACY_TOO_MANY, None
     if len(valid) != len(parsed):
         return LEGACY_DROPS, None
-    return LEGACY_OK, _dump(sorted(found), [])
+    lifted = _dump(sorted(found), [])
+    # Version 1 names the same mailboxes in a longer text; it must still be readable, and be
+    # handed over as the older text is, or lifting would take a working account away.
+    if read_resources(lifted) != read_resources(stored) or read_resources(lifted) is None:
+        return LEGACY_LONG, None
+    return LEGACY_OK, lifted
+
+
+def liftable(stored: str) -> str | None:
+    """The version 1 text an older text can be lifted to without any change of what it
+    releases, or None. Checked again by the lift itself, right before it writes."""
+    kind, lifted = assess(stored)
+    if kind != LEGACY_OK or lifted is None:
+        return None
+    return lifted if read_resources(lifted) == read_resources(stored) else None

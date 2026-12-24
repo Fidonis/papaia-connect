@@ -136,7 +136,9 @@ wiederholbar): Der Zustand des Kontos verträgt sich nicht mit der Übergabe, di
 Eingabe des Aufrufers ist nicht falsch. Es wird nichts signiert und nichts auf das
 Kontingent gezählt. Erkennen: Zähler `connect_m365_unreadable_resources_total`
 (ohne Label), Alarmregel `ConnectM365UnreadableResources`, Journal-Eintrag
-`m365.assertion.refused` mit `code` `CONNECT-STATE` und der Konto-ID. Beheben:
+`m365.assertion.refused` mit `code` `CONNECT-STATE`, der Konto-ID und der Ursache (`cause`); je
+Konto und Ursache höchstens einer je Stunde, der Zähler läuft weiter und eine neue Ursache
+wird sofort geschrieben. Beheben:
 `PATCH /api/v1/service-owned/accounts/{id}` mit `resources` in Version 1; die
 nächste Übergabe geht durch. Die Liste `GET`/`use/own/accounts` zeigt solche
 Konten mit leeren Ressourcen.
@@ -153,8 +155,9 @@ Der Befehl `m365-resources` (Login des Eigentümers) prüft alle Konten von Team
 
 - `m365-resources check` nennt je Konto, dessen Text nicht Version 1 ist, die Konto-Id und
   die Art: `legacy` (verlustfrei auf Version 1 hebbar), `legacy-too-many` (mehr als 100
-  Postfächer), `legacy-drops-entries` (enthält Einträge, die Version 1 nicht kennt) und
-  `unreadable`; dazu die Zahl je Art. Nie ein Postfach.
+  Postfächer), `legacy-drops-entries` (enthält Einträge, die Version 1 nicht kennt),
+  `legacy-too-long` (lesbar, aber Version 1 wäre länger als 15 KiB: nicht hebbar, der
+  Betreiber verteilt die Postfächer auf mehrere Konten) und `unreadable`; dazu die Zahl je Art. Nie ein Postfach.
 - `m365-resources lift --confirm --operator NAME --reason TEXT` schreibt nur die Texte der Art
   `legacy` als Version 1 (ohne `--confirm` nur die Vorschau); ein Text, der sich inzwischen
   geändert hat, bleibt. Ein Journal-Eintrag `m365.resources.lifted` nennt die Konto-Ids.
@@ -162,7 +165,8 @@ Der Befehl `m365-resources` (Login des Eigentümers) prüft alle Konten von Team
   (bei mehr als 100 Postfächern auf mehrere Konten verteilt).
 
 Sichtbar ist es als Gauge `connect_m365_resources_accounts{kind=...}` und mit der Alarmregel
-`ConnectM365LegacyResources` (Art ungleich `version-1` und `legacy`).
+`ConnectM365LegacyResources` (Art ungleich `version-1` und `legacy`). `lift` prüft unmittelbar vor dem Schreiben, dass
+der gehobene Text gelesen wird und dieselbe Übergabe ergibt wie der ältere; sonst schreibt es nichts.
 
 ## Wer eine Zusicherung bekommt
 

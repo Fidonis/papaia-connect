@@ -36,9 +36,13 @@ from papaia_connect.keyceremony import (
     Step,
     certificate_of,
 )
+from papaia_connect.logfilter import QueryRedactor
 from papaia_connect.m365 import Signing, quota_from_env, upkeep
 from papaia_connect.model import RegistryError
 from papaia_connect.person_config import ConfigError, persons_config
+from papaia_connect.person_connections import PersonConnections
+from papaia_connect.platform_session import OidcPlatformSession
+from papaia_connect.redeemer import DirectRedeemer
 from papaia_connect.registry import Registry
 from papaia_connect.removal import (
     plan_removal,
@@ -1305,6 +1309,17 @@ def main() -> None:  # noqa: PLR0915
             known_accounts=known_accounts,
             signing_factory=build_signing,
         )
+        if persons.on:
+            registry.persons = PersonConnections(
+                registry,
+                persons,
+                DirectRedeemer(),
+                OidcPlatformSession(
+                    persons.issuer,
+                    persons.session_client,
+                    httpx.AsyncClient(follow_redirects=False, trust_env=False),
+                ),
+            )
         await start_signing(registry, store, build_signing)
         config = uvicorn.Config(
             create_app(
@@ -1319,6 +1334,8 @@ def main() -> None:  # noqa: PLR0915
             timeout_graceful_shutdown=GRACE_S,
         )
         config.load()
+        # Ticket, state and code of a connection travel in the query of the browser's routes.
+        logging.getLogger("uvicorn.access").addFilter(QueryRedactor())
         # uvicorn's own TLS settings cannot demand TLS 1.3; the server uses
         # the context of the loaded configuration, so it is replaced here.
         config.ssl = tls
@@ -1327,13 +1344,19 @@ def main() -> None:  # noqa: PLR0915
         follower = SettingsFollower(four_eyes, store.set_four_eyes, store)
         await follower.tick()
         stop = asyncio.Event()
+
+        async def tick() -> None:
+            await registry.flush_refusals()
+            if registry.persons is not None:
+                await store.purge_pending(registry.wall())
+
         following = asyncio.create_task(follower.run(stop))
         upkeeping = asyncio.create_task(
             upkeep(
                 lambda: registry.signing,
                 store.assertion_keys,
                 stop,
-                on_tick=registry.flush_refusals,
+                on_tick=tick,
             )
         )
         # One delivery loop for the audit outbox; without a client certificate

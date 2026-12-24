@@ -92,6 +92,7 @@ from papaia_connect.model import (
     RegistryError,
     Target,
 )
+from papaia_connect.person_connections import PersonConnections
 from papaia_connect.sealing import SealingError, claims_for, new_reference, seal
 from papaia_connect.service_accounts import PLATFORM_ACCOUNTS, ServiceAccounts
 from papaia_connect.store import Store
@@ -267,6 +268,8 @@ class Registry:
         self.signing = signing
         self._signing_factory = signing_factory
         self._refusals: dict[tuple[str, str, str], tuple[float, int]] = {}
+        # The connections of persons to m365: set by the service when the function is on.
+        self.persons: PersonConnections | None = None
         # The journal marks need the installation's key; there is no fallback
         # key, so a registry without one cannot mark its journal at random.
         self.signer: Signer = signer
@@ -1057,12 +1060,41 @@ class Registry:
 
     async def m365_metrics(self) -> str:
         """Counters and gauges of the target m365; empty while the signing keys are not set up."""
+        persons = "" if self.persons is None else await self.persons.render()
         if self.signing is None:
             return (
                 "# TYPE connect_m365_signing_configured gauge\nconnect_m365_signing_configured 0\n"
+                + persons
             )
         keys = await self.store.assertion_keys()
-        return self.signing.render(keys, datetime.fromtimestamp(self.wall(), UTC))
+        return self.signing.render(keys, datetime.fromtimestamp(self.wall(), UTC)) + persons
+
+    async def person_assertion(self, application: Application) -> str:
+        """The client assertion of a person application for one request to the token endpoint.
+
+        Made here, with the key of the application, and passed to whoever redeems; it is never
+        stored and never handed to a caller of the registry.
+        """
+        if application.kind != "person":
+            raise RegistryError("CONNECT-INVALID", "application")
+        signing = await self._signing()
+        if signing is None:
+            raise RegistryError("CONNECT-KEYS", "the signing keys of m365 are not set up")
+        if signing.halted():
+            raise RegistryError(HALT_CODE)
+        target = await self._target(application.target_id)
+        key = self._key_in_use(await self.store.assertion_keys(application.id), signing)
+        await signing.verify(ref_of(key))
+        built = await build_assertion(
+            signing.keys,
+            ref_of(key),
+            load_certificate(key.certificate).der,
+            tenant_id=application.tenant_id,
+            client_id=application.client_id,
+            host=target.host,
+            fmt=application.assertion_format,
+        )
+        return built.token
 
     async def own_signatures(
         self,

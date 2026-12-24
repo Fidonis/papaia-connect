@@ -66,6 +66,7 @@ def callers() -> dict[str, Caller]:
     return {
         "t-dora": Caller.person("dora", {"staff"}, {"connect-admin"}, client="connect-web"),
         "t-anna": Caller.person("anna", {"staff"}, client="connect-web"),
+        "t-bert": Caller.person("bert", {"staff"}, client="connect-web"),
         "t-m365": Caller.service("m365", client=SVC, subject="a1b2c3d4"),
         "t-flow": Caller.service("flow", client=OTHER, subject="9b0e17aa"),
         "t-gate-anna": Caller.delegated("assist", "anna", client="assist-gate"),

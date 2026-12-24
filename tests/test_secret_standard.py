@@ -14,10 +14,14 @@ from api_client import ROLES, Client
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from jsonschema import Draft202012Validator
+from person_world import FakePlatform
 
 from papaia_connect.crypto import MasterKeys, _aad, open_values
 from papaia_connect.main import export_exit, rotate_keys
 from papaia_connect.model import RegistryError
+from papaia_connect.person_config import PersonsConfig
+from papaia_connect.person_connections import PersonConnections
+from papaia_connect.redeemer import DirectRedeemer
 from papaia_connect.sealing import open_sealed, recipient_key
 
 MARK = "mark-PLT65-7f3a9c41d2"
@@ -43,6 +47,9 @@ def test_no_route_returns_the_clear_value_to_any_role(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     c = Client(tmp_path)
+    # The connections of persons are on, so their routes answer like the others.
+    config = PersonsConfig(mode="direct", public_url="https://connect.test", issuer="https://id")
+    c.registry.persons = PersonConnections(c.registry, config, DirectRedeemer(), FakePlatform())
     target = c.target()
     account = c.account(target, MARK)
     body: dict[str, Any] = {"service_account": "flow-control", "target": target}

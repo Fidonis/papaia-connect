@@ -25,7 +25,7 @@ import httpx
 import jwt
 
 from papaia_connect.assertion import GUID, LOGIN_HOST
-from papaia_connect.auth import Jwks
+from papaia_connect.jwks import Jwks
 
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 AUTHORITY = f"https://{LOGIN_HOST}"

@@ -12,7 +12,8 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from papaia_connect.auth import Jwks, TokenVerifier
+from papaia_connect.auth import TokenVerifier
+from papaia_connect.jwks import Jwks
 
 ISSUER = "http://kc/realms/papaia"
 AUD = "papaia-connect"

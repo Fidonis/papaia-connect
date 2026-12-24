@@ -62,6 +62,8 @@ from papaia_connect.model import (
     RegistryError,
     Target,
 )
+from papaia_connect.person_config import CALLBACK_PATH, SESSION_PATH, START_PATH
+from papaia_connect.person_connections import COOKIE, PersonConnections, Step
 from papaia_connect.registry import NONCE_MAX, Registry
 from papaia_connect.service_accounts import PLATFORM_ACCOUNTS, ServiceAccounts
 
@@ -695,6 +697,104 @@ def create_app(  # noqa: C901, PLR0915
         )
         keys = await registry.store.assertion_keys(a.id)
         return JSONResponse(_application(a, keys))
+
+    def persons() -> PersonConnections:
+        """The connections of persons, or a refusal as long as the function is off."""
+        if registry.persons is None or not registry.persons.config.on:
+            raise RegistryError("CONNECT-NOT-FOUND")
+        return registry.persons
+
+    @route("POST", "/api/v1/me/m365/connections", op="start_m365_connection", effect="write")
+    async def start_m365_connection(request: Request, caller: Caller) -> Response:
+        person = caller.as_person()
+        body = await _json(request, "application", "classes")
+        application = _text(body, "application", ACCOUNT_ID_MAX)
+        refer("application", application)
+        started = await persons().start(person, application, body.get("classes", []))
+        return JSONResponse(started)
+
+    @route("GET", "/api/v1/me/m365/connections", op="list_my_m365_connections", effect="read")
+    async def my_m365_connections(request: Request, caller: Caller) -> Response:
+        found = await persons().connections_of(caller.as_person())
+        return JSONResponse({"connections": found})
+
+    @route(
+        "POST",
+        "/api/v1/me/m365/connections/{account_id}/confirm",
+        op="confirm_m365_connection",
+        effect="write",
+    )
+    async def confirm_m365_connection(request: Request, caller: Caller) -> Response:
+        refer("account", request.path_params["account_id"])
+        done = await persons().confirm(caller.as_person(), request.path_params["account_id"])
+        return JSONResponse(done)
+
+    def browser(request: Request, step: Step | None = None, *, word: str | None = None) -> Response:
+        """The answer of a route the browser follows: a redirect and the binding cookie, with
+        nothing in the address and nothing kept on the way."""
+        owner = persons()
+        target = step.location if step is not None else owner.back(word or "invalid")
+        response = Response(status_code=303, headers={"Location": target})
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store"
+        value = step.cookie if step is not None else None
+        # The `__Host-` prefix needs `Secure`, `Path=/` and no `Domain`; `Lax` brings the cookie
+        # back on the top-level GET of a redirect, and only there.
+        response.set_cookie(
+            COOKIE,
+            value or "",
+            max_age=int(owner.config.pending_s) if value else 0,
+            path="/",
+            secure=True,
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+
+    async def refused_browser(request: Request, exc: RegistryError) -> Response:
+        correlation_id = correlation_id_from_headers(request.headers)
+        return _answered(_error(exc.code, correlation_id, _language(request)), correlation_id)
+
+    async def connect_start(request: Request) -> Response:
+        try:
+            owner = persons()
+        except RegistryError as exc:
+            return await refused_browser(request, exc)
+        return browser(request, await owner.begin_session(request.query_params.get("ticket", "")))
+
+    async def connect_session(request: Request) -> Response:
+        try:
+            owner = persons()
+        except RegistryError as exc:
+            return await refused_browser(request, exc)
+        q = request.query_params
+        step = await owner.session_callback(
+            code=q.get("code"),
+            state=q.get("state"),
+            error=q.get("error"),
+            cookie=request.cookies.get(COOKIE),
+        )
+        return browser(request, step)
+
+    async def connect_callback(request: Request) -> Response:
+        try:
+            owner = persons()
+        except RegistryError as exc:
+            return await refused_browser(request, exc)
+        q = request.query_params
+        word = await owner.callback(
+            code=q.get("code"),
+            state=q.get("state"),
+            error=q.get("error"),
+            cookie=request.cookies.get(COOKIE),
+        )
+        return browser(request, word=word)
+
+    # The browser's routes carry no bearer token: the ticket, the states and the cookie are
+    # the proof. They are not operations of the catalog and write no audit row of a caller.
+    app.add_api_route(START_PATH, connect_start, methods=["GET"])
+    app.add_api_route(SESSION_PATH, connect_session, methods=["GET"])
+    app.add_api_route(CALLBACK_PATH, connect_callback, methods=["GET"])
 
     @route("GET", "/api/v1/targets", op="list_targets", effect="read")
     async def targets(request: Request, caller: Caller) -> Response:

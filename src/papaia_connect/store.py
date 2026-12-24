@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from papaia_connect.crypto import Envelope
 from papaia_connect.model import Account, Application, JournalEntry, KeyVersion, Target
+from papaia_connect.person_model import Grant, Pending
 
 if TYPE_CHECKING:
     from papaia_connect.journal import Signer
@@ -211,6 +212,83 @@ class Store(Protocol):
     async def signatures_of(self, account_ids: Iterable[str], limit: int) -> list[JournalEntry]:
         """The latest `account.used` entries with a `jti` of these accounts, newest first."""
         ...
+
+    # --- connections of persons to m365 -------------------------------------
+
+    async def put_pending(self, pending: Pending) -> None:
+        """A new process of a connection; one of the same person and application is replaced."""
+        ...
+
+    async def pending(self, pending_id: str) -> Pending | None: ...
+
+    async def advance_pending(  # noqa: PLR0913
+        self,
+        pending_id: str,
+        *,
+        key: str,
+        digest: str,
+        phase: str,
+        now: float,
+        to_phase: str,
+        fields: dict[str, Any],
+    ) -> Pending | None:
+        """Atomically: the process `pending_id`, if `key` holds `digest`, it is in `phase` and
+        has not expired, moves to `to_phase` with `fields` changed, and is returned. The right
+        secret presented again (a second use) or too late deletes the process; a wrong one
+        changes nothing."""
+        ...
+
+    async def consume_pending(
+        self, pending_id: str, state_digest: str, bind_digest: str, now: float
+    ) -> Pending | None:
+        """Atomically take the process out when `state`, the browser's cookie and the phase
+        `microsoft` fit and it has not expired. The right state with anything else wrong
+        deletes it."""
+        ...
+
+    async def drop_pending(self, pending_id: str) -> None: ...
+
+    async def drop_pending_of(self, person: str) -> int:
+        """Delete every process of a person; the number deleted."""
+        ...
+
+    async def pending_count(self) -> int: ...
+
+    async def purge_pending(self, now: float) -> int:
+        """Delete the processes that have expired; the number deleted."""
+        ...
+
+    async def grant(self, account_id: str) -> Grant | None: ...
+
+    async def grants(self) -> list[Grant]: ...
+
+    async def grant_of(self, person: str, application: str) -> Grant | None: ...
+
+    async def grant_by_identity(self, tid: str, oid: str) -> Grant | None: ...
+
+    async def create_grant(self, account: Account, envelope: Envelope, grant: Grant) -> None:
+        """A new connection: account, sealed refresh token and grant row in one step.
+
+        `CONNECT-STATE` while the operator's lock holds; `CONNECT-FORBIDDEN` when another
+        connection has the same Microsoft account.
+        """
+        ...
+
+    async def renew_grant(self, grant: Grant, envelope: Envelope) -> bool:
+        """A new run of the flow for a connection that exists: the new sealed token, generation
+        plus one, the lease cleared. False when the connection is gone. `CONNECT-STATE` while
+        locked."""
+        ...
+
+    async def confirm_grant(self, account_id: str) -> bool:
+        """`pending-confirm` to `active`, the identity fixed, the display text deleted."""
+        ...
+
+    async def person_locked(self) -> bool: ...
+
+    async def set_person_lock(
+        self, locked: bool, operator: str, reason: str, now: float
+    ) -> None: ...
 
     async def ping(self) -> None:
         """Raises when the storage does not answer."""

@@ -7,6 +7,7 @@ package carries no in-process store and no throw-away journal key.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import time
@@ -30,6 +31,7 @@ from papaia_connect.model import (
     Target,
     chained,
 )
+from papaia_connect.person_model import PENDING_FIELDS, PENDING_KEYS, Grant, Pending
 from papaia_connect.store import Attempts, now
 
 
@@ -51,6 +53,9 @@ class MemoryStore:
     _keys: dict[tuple[str, int], KeyVersion] = field(default_factory=dict)
     _locked: set[str] = field(default_factory=set)
     _applications: dict[str, Application] = field(default_factory=dict)
+    _pending: dict[str, Pending] = field(default_factory=dict)
+    _grants: dict[str, Grant] = field(default_factory=dict)
+    _person_lock: bool = False
     # (application, caller, time) of every counted attempt; they survive a rollback,
     # as a committed transaction of its own does.
     attempts: list[tuple[str, str, float]] = field(default_factory=list)
@@ -81,6 +86,9 @@ class MemoryStore:
                 dict(self._holds),
                 dict(self._keys),
                 dict(self._applications),
+                dict(self._pending),
+                dict(self._grants),
+                self._person_lock,
             )
             token = self._inside.set(True)
             try:
@@ -98,6 +106,9 @@ class MemoryStore:
                     self._holds,
                     self._keys,
                     self._applications,
+                    self._pending,
+                    self._grants,
+                    self._person_lock,
                 ) = state
                 raise
             finally:
@@ -248,6 +259,7 @@ class MemoryStore:
     async def delete_account(self, account_id: str) -> None:
         self._accounts.pop(account_id, None)
         self._envelopes.pop(account_id, None)
+        self._grants.pop(account_id, None)
         await self.drop_mandates(account_id, ())
 
     async def unbind_service(self, service: str) -> None:
@@ -386,3 +398,141 @@ class MemoryStore:
         return any(
             e.kind == "person-removed" and e.facts.get("subject") == subject for e in self._journal
         )
+
+    # --- connections of persons to m365 ----------------------------------------
+
+    async def put_pending(self, pending: Pending) -> None:
+        for other in [
+            i
+            for i, p in self._pending.items()
+            if (p.person, p.application) == (pending.person, pending.application)
+        ]:
+            del self._pending[other]
+        self._pending[pending.id] = pending
+
+    async def pending(self, pending_id: str) -> Pending | None:
+        return self._pending.get(pending_id)
+
+    async def advance_pending(
+        self,
+        pending_id: str,
+        *,
+        key: str,
+        digest: str,
+        phase: str,
+        now: float,
+        to_phase: str,
+        fields: dict[str, Any],
+    ) -> Pending | None:
+        if key not in PENDING_KEYS or not set(fields) <= PENDING_FIELDS:
+            raise ValueError("pending field")
+        async with self.atomic():
+            p = self._pending.get(pending_id)
+            held = getattr(p, key, "") if p else ""
+            if p is None or not held or not hmac.compare_digest(held, digest):
+                return None
+            late = p.expires_at <= now or (phase == "ticket" and p.ticket_expires <= now)
+            if p.phase != phase or late:
+                del self._pending[pending_id]
+                return None
+            self._pending[pending_id] = replace(p, phase=to_phase, **fields)
+            return self._pending[pending_id]
+
+    async def consume_pending(
+        self, pending_id: str, state_digest: str, bind_digest: str, now: float
+    ) -> Pending | None:
+        async with self.atomic():
+            p = self._pending.get(pending_id)
+            if p is None or not p.state_hash or not hmac.compare_digest(p.state_hash, state_digest):
+                return None
+            del self._pending[pending_id]
+            fits = (
+                p.phase == "microsoft"
+                and p.expires_at > now
+                and p.bind_hash != ""
+                and hmac.compare_digest(p.bind_hash, bind_digest)
+            )
+            return p if fits else None
+
+    async def drop_pending(self, pending_id: str) -> None:
+        self._pending.pop(pending_id, None)
+
+    async def drop_pending_of(self, person: str) -> int:
+        gone = [i for i, p in self._pending.items() if p.person == person]
+        for i in gone:
+            del self._pending[i]
+        return len(gone)
+
+    async def pending_count(self) -> int:
+        return len(self._pending)
+
+    async def purge_pending(self, now: float) -> int:
+        gone = [i for i, p in self._pending.items() if p.expires_at <= now]
+        for i in gone:
+            del self._pending[i]
+        return len(gone)
+
+    async def grant(self, account_id: str) -> Grant | None:
+        return self._grants.get(account_id)
+
+    async def grants(self) -> list[Grant]:
+        return sorted(self._grants.values(), key=lambda g: g.connected_at)
+
+    async def grant_of(self, person: str, application: str) -> Grant | None:
+        return next(
+            (
+                g
+                for g in self._grants.values()
+                if (g.person, g.application) == (person, application)
+            ),
+            None,
+        )
+
+    async def grant_by_identity(self, tid: str, oid: str) -> Grant | None:
+        return next((g for g in self._grants.values() if (g.tid, g.oid) == (tid, oid)), None)
+
+    async def create_grant(self, account: Account, envelope: Envelope, grant: Grant) -> None:
+        async with self.atomic():
+            if self._person_lock:
+                raise RegistryError("CONNECT-STATE", "connections of persons are locked")
+            if await self.grant_by_identity(grant.tid, grant.oid) or await self.grant_of(
+                grant.person, grant.application
+            ):
+                raise RegistryError("CONNECT-FORBIDDEN", "identity")
+            await self.put_account(account, envelope)
+            self._grants[grant.account_id] = grant
+
+    async def renew_grant(self, grant: Grant, envelope: Envelope) -> bool:
+        async with self.atomic():
+            if self._person_lock:
+                raise RegistryError("CONNECT-STATE", "connections of persons are locked")
+            old = self._grants.get(grant.account_id)
+            if old is None:
+                return False
+            self._grants[grant.account_id] = replace(
+                old,
+                classes=grant.classes,
+                state=grant.state,
+                confirmed=grant.confirmed,
+                display=grant.display,
+                generation=old.generation + 1,
+                lease_id="",
+                lease_until=0.0,
+                connected_at=grant.connected_at,
+                last_ok_at=grant.connected_at,
+            )
+            await self.put_envelope(envelope)
+            return True
+
+    async def confirm_grant(self, account_id: str) -> bool:
+        g = self._grants.get(account_id)
+        if g is None or g.state != "pending-confirm":
+            return False
+        self._grants[account_id] = replace(g, state="active", confirmed=True, display="")
+        return True
+
+    async def person_locked(self) -> bool:
+        return self._person_lock
+
+    async def set_person_lock(self, locked: bool, operator: str, reason: str, now: float) -> None:
+        self._person_lock = locked

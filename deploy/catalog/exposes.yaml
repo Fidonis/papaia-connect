@@ -202,6 +202,65 @@ exposes:
         data_class_max: internal
         resource: {type: application, id_field: application_id}
         rights_check: server
+      - name: start_m365_connection
+        version: 1
+        title: {de: "Microsoft 365 verbinden", en: "Connect Microsoft 365"}
+        description:
+          de: >-
+            Startet die Verbindung der eigenen Anmeldung mit Microsoft 365 und liefert die Start-Adresse
+            für den Browser (60 Sekunden gültig). Nie ein Token.
+          en: >-
+            Starts the connection of the own sign-in with Microsoft 365 and returns the start address
+            for the browser (valid 60 seconds). Never a token.
+        via: rest
+        method: POST
+        path: /api/v1/me/m365/connections
+        effect: write
+        retry: at_most_once
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [application]
+          properties:
+            application: {type: string, maxLength: 64}
+            classes:
+              type: array
+              maxItems: 8
+              items: {enum: [mail.read, mail.shared.read, mail.write, calendar.read, calendar.write, files.read]}
+        output_schema: {type: object, properties: {start_url: {type: string}, expires_in: {type: integer}}}
+        data_class_max: personal
+        resource: {type: connection}
+        rights_check: server
+      - name: list_my_m365_connections
+        version: 1
+        title: {de: "Meine Microsoft-365-Verbindungen", en: "My Microsoft 365 connections"}
+        via: rest
+        method: GET
+        path: /api/v1/me/m365/connections
+        effect: read
+        retry: safe
+        input_schema: {type: object, additionalProperties: false}
+        output_schema: {type: object, properties: {connections: {type: array, items: {type: object}}}}
+        data_class_max: personal
+        rights_check: server
+      - name: confirm_m365_connection
+        version: 1
+        title: {de: "Microsoft-365-Konto bestätigen", en: "Confirm the Microsoft 365 account"}
+        via: rest
+        method: POST
+        path: /api/v1/me/m365/connections/{account_id}/confirm
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [account_id]
+          properties:
+            account_id: {type: string, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: personal
+        resource: {type: connection, id_field: account_id}
+        rights_check: server
       - name: list_targets
         version: 1
         title: {de: "Ziele auflisten", en: "List targets"}

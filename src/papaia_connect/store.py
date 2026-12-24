@@ -34,6 +34,13 @@ class Store(Protocol):
 
     async def delete_account(self, account_id: str) -> None: ...
 
+    async def unbind_service(self, service: str) -> None:
+        """Take the service from every account of a person or team and drop its mandates.
+
+        The accounts of service accounts keep naming their service.
+        """
+        ...
+
     async def envelope(self, account_id: str) -> Envelope | None: ...
 
     async def envelopes(self) -> list[Envelope]: ...

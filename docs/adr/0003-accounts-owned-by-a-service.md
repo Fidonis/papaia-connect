@@ -87,3 +87,35 @@ lets an administrator pick such an account for a source.
   administrator deletes them.
 - The exit export carries them with their owner and the server kind of a
   WebDAV target, without credentials.
+
+## Addendum (2026-12-24): add-ons from a catalog, and removal
+
+**Accounts of installed add-ons.** Decision 4 named the kit's naming register
+as the only source of service accounts. An add-on installed from a catalog
+brings names the kit cannot know; the platform core records them in its
+installation register (`names-installation.json`), mounted read-only into the
+registry. The registry reads it once, at start, and judges it as the core does
+(regular file, no link, not writable by group or others, owned by root or by
+the account that writes the core's files) and with the loader of papaia-kit; a
+file that fails is refused as a whole and the registry does not start. A
+service account of the add-on `acme` belongs to the service `acme` and to no
+other; a service of the platform is never an add-on's, whatever the file says.
+Gates stay clients of the platform. The rest of decision 4 to 8 applies
+unchanged, with two limits:
+
+- An add-on's service is never chosen for a person: an account added without a
+  list of services gets those of the platform only. A choice gives the service
+  a mandate, and code from a catalog gets one only when the person names it.
+- A service fetches an account of its service account only while the account
+  names that service. A service account name that passes from one add-on to
+  another of the same catalog does not take the stored credentials along.
+
+**Removal of an uninstalled service.** `remove-service <service>` removes the
+accounts of its service accounts with their credentials, its bindings on the
+accounts of persons and teams, its mandates and a hold on it, with one journal
+entry and one audit row, in one transaction. It runs with the owner's login,
+is a dry run unless confirmed and refuses a confirmed run while the
+configuration still maps the service. Accounts of a service account name
+their service (set when they are added and never changed), so the command
+needs no list of accounts and no register; a reinstalled add-on of the same
+name starts without them.

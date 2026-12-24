@@ -1,4 +1,4 @@
-"""Removal of a person who left the organisation, by the operator.
+"""Removals by the operator: a person who left, and a service that was uninstalled.
 
 A person deletes her own accounts herself; once she has left she cannot.
 `remove-person <subject>` (see `main.py`) removes for her:
@@ -20,11 +20,25 @@ account ids, the operator and the reason; never a credential, a label or a
 user name. Afterwards a service asking for the person is refused
 (`CONNECT-FORBIDDEN`) while the journal holds the entry, unless she
 signs in again.
+
+`remove-service <service>` removes what the registry holds for a service that
+is uninstalled for good, so that a service of the same name installed later
+starts without it:
+
+- the accounts of its service accounts, with their credentials (every account
+  of a service account names its service, and only that one);
+- the service from the accounts of persons and teams; the accounts stay;
+- its mandates, ended ones included, and a hold on it.
+
+Targets, persons, master keys and the journal stay. The journal entry
+`service-removed` names the service, the counts, the removed account ids, the
+operator and the reason.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 
 from papaia_kit.correlation import new_correlation_id
@@ -38,6 +52,10 @@ log = logging.getLogger("papaia_connect.journal")
 REMOVED = "person-removed"
 REASON_MAX = 200
 OPERATOR_MAX = 64
+SERVICE_REMOVED = "service-removed"
+# The name of a service as `CONNECT_SERVICE_CLIENTS` uses it, not of its module.
+SERVICE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+SERVICE_MAX = 64
 
 
 @dataclass(frozen=True)
@@ -149,4 +167,105 @@ async def remove(
             config_event("remove-person", new_correlation_id(), len(removal.accounts))
         )
     log.info("journal seq=%d kind=%s digest=%s mac=%s", entry.seq, REMOVED, entry.digest, entry.mac)
+    return removal
+
+
+@dataclass(frozen=True)
+class ServiceRemoval:
+    """What the removal of one service takes; the accounts it unbinds stay."""
+
+    service: str
+    accounts: tuple[str, ...]
+    unbound: tuple[str, ...]
+    credentials: int
+    mandates: int
+    held: bool
+
+    @property
+    def empty(self) -> bool:
+        return not (self.accounts or self.unbound or self.mandates or self.held)
+
+    def counts(self) -> str:
+        return (
+            f"{len(self.accounts)} accounts, {self.credentials} credentials,"
+            f" {self.mandates} mandates, {len(self.unbound)} accounts unbound,"
+            f" {'1 hold' if self.held else '0 holds'}"
+        )
+
+
+def valid_service(service: str) -> str:
+    """A service name; a module name (`papaia-<service>`) is refused."""
+    if (
+        not isinstance(service, str)
+        or len(service) > SERVICE_MAX
+        or not SERVICE.fullmatch(service)
+        or service.startswith("papaia-")
+    ):
+        raise RegistryError("CONNECT-INVALID", "service")
+    return service
+
+
+async def plan_service_removal(store: Store, service: str) -> ServiceRemoval:
+    """What `remove_service` would take now; changes nothing."""
+    service = valid_service(service)
+    accounts = await store.accounts()
+    of_service = [a for a in accounts if service in a.services]
+    owned = [a.id for a in of_service if a.service_owner is not None]
+    credentials = sum([await store.envelope(i) is not None for i in owned])
+    mandates = await store.mandates([a.id for a in accounts])
+    return ServiceRemoval(
+        service,
+        tuple(sorted(owned)),
+        tuple(sorted(a.id for a in of_service if a.service_owner is None)),
+        credentials,
+        sum(1 for _, of, _ in mandates if of == service),
+        service in await store.holds(),
+    )
+
+
+async def remove_service(
+    store: Store, signer: Signer, service: str, *, operator: str, reason: str
+) -> ServiceRemoval:
+    """Remove what the registry holds for the service, in one transaction with journal
+    entry and audit row.
+
+    Nothing to remove: nothing is written (a second run changes nothing).
+    """
+    service = valid_service(service)
+    operator, reason = valid_operator(operator), valid_reason(reason)
+    async with store.atomic():
+        removal = await plan_service_removal(store, service)
+        if removal.empty:
+            return removal
+        for account_id in removal.accounts:
+            # Credentials and mandates go with the account (ON DELETE CASCADE).
+            await store.delete_account(account_id)
+        await store.unbind_service(service)
+        await store.drop_hold(service)
+        entry = await store.append(
+            SERVICE_REMOVED,
+            "registry",
+            {
+                "service": service,
+                "accounts": len(removal.accounts),
+                "account_ids": ",".join(removal.accounts),
+                "credentials": removal.credentials,
+                "unbound": len(removal.unbound),
+                "mandates": removal.mandates,
+                "held": removal.held,
+                "operator": operator,
+                "reason": reason,
+            },
+            signer,
+        )
+        await store.audit(
+            config_event("remove-service", new_correlation_id(), len(removal.accounts))
+        )
+    log.info(
+        "journal seq=%d kind=%s digest=%s mac=%s",
+        entry.seq,
+        SERVICE_REMOVED,
+        entry.digest,
+        entry.mac,
+    )
     return removal

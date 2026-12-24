@@ -859,3 +859,90 @@ def test_accounts_of_services_and_server_kinds_in_the_database(tmp_path: Path) -
             await store.pool.close()
 
     asyncio.run(run())
+
+
+def test_remove_service_in_the_database(tmp_path: Path) -> None:
+    """`remove-service` against PostgreSQL: keys, bindings, mandates and hold of one
+    service, journal and audit in one go; a neighbour keeps everything."""
+    from installed_names import register, row  # noqa: PLC0415
+
+    from papaia_connect.removal import remove_service  # noqa: PLC0415
+    from papaia_connect.service_accounts import ServiceAccounts  # noqa: PLC0415
+
+    run_id = uuid.uuid4().hex[:8]
+    gone, kept = f"g{run_id}", f"k{run_id}"
+    sync, other = f"svc-{gone}-sync", f"svc-{kept}-sync"
+    known = ServiceAccounts(register(row(sync, gone), row(other, kept)))
+    person = Person(f"anna-{run_id}", frozenset({"staff"}))
+
+    async def run() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        signer = ephemeral_signer()
+        reg = Registry(
+            store,
+            MasterKeys.create(tmp_path / "k", kid="k1"),
+            signer=signer,
+            services=[gone, kept],
+            four_eyes=rule(tmp_path),
+            service_accounts={sync: gone, other: kept},
+            known_accounts=known,
+        )
+        try:
+            t = await reg.propose_target(
+                ADMIN,
+                {
+                    "protocol": "imap",
+                    "host": f"{run_id}.example.test",
+                    "port": 993,
+                    "max_class": "personal",
+                    "groups": ["staff"],
+                },
+            )
+            if t.state != "approved":
+                t = await reg.approve_target(ADMIN2, t.id)
+            await reg.seen(person)
+            secret = {"password": f"pw-{run_id}"}
+            mine = await reg.add_account(
+                person, t.id, label="m", username="m", secret=secret, services=[gone, kept]
+            )
+            theirs, ours = [
+                await reg.add_service_account(
+                    ADMIN,
+                    t.id,
+                    service_account=account,
+                    label=account,
+                    username=account,
+                    secret=secret,
+                )
+                for account in (other, sync)
+            ]
+            await store.put_hold(gone, "brake")
+            await store.put_hold(kept, "brake")
+            depth = await store.audit_depth()
+
+            removal = await remove_service(store, signer, gone, operator="dora", reason="gone")
+            assert removal.accounts == (ours.id,) and removal.unbound == (mine.id,)
+            assert (removal.credentials, removal.mandates, removal.held) == (1, 1, True)
+            assert await store.account(ours.id) is None and await store.envelope(ours.id) is None
+            assert await store.envelope(theirs.id) is not None
+            still = {a.id: a.services for a in await store.accounts()}
+            assert still[theirs.id] == (kept,) and still[mine.id] == (kept,)
+            assert [s for _, s, _ in await store.mandates([mine.id])] == [kept]
+            held = await store.holds()
+            assert gone not in held and kept in held
+            assert await store.audit_depth() == depth + 1
+            journal = await store.journal()
+            assert verify_chain(journal)
+            [entry] = [
+                e for e in journal if e.facts.get("service") == gone and e.kind == "service-removed"
+            ]
+            assert entry.facts["account_ids"] == ours.id
+            assert f"pw-{run_id}" not in json.dumps(entry.facts)
+            again = await remove_service(store, signer, gone, operator="dora", reason="gone")
+            assert again.empty and len(await store.journal()) == len(journal)
+        finally:
+            await store.drop_hold(kept)
+            await store.pool.close()
+
+    asyncio.run(run())

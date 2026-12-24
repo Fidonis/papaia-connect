@@ -417,6 +417,15 @@ class DbStore:
     async def delete_account(self, account_id: str) -> None:
         await self._db().execute("DELETE FROM accounts WHERE id = $1", account_id)
 
+    async def unbind_service(self, service: str) -> None:
+        async with self.atomic():
+            await self._db().execute(
+                "UPDATE accounts SET services = array_remove(services, $1)"
+                " WHERE $1 = ANY(services) AND owner NOT LIKE 'service:%'",
+                service,
+            )
+            await self._db().execute("DELETE FROM mandates WHERE service = $1", service)
+
     async def envelope(self, account_id: str) -> Envelope | None:
         r = await self._db().fetchrow("SELECT * FROM credentials WHERE account_id = $1", account_id)
         return None if r is None else _envelope(r)

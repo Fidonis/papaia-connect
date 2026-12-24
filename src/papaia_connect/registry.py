@@ -68,7 +68,7 @@ from papaia_connect.model import (
     Target,
 )
 from papaia_connect.sealing import SealingError, claims_for, new_reference, seal
-from papaia_connect.service_accounts import belongs_to
+from papaia_connect.service_accounts import PLATFORM_ACCOUNTS, ServiceAccounts
 from papaia_connect.store import Store
 
 log = logging.getLogger("papaia_connect.journal")
@@ -196,6 +196,7 @@ class Registry:
         person_token_services: frozenset[str] = frozenset(),
         wall: Callable[[], float] = time.time,
         service_accounts: Mapping[str, str] | None = None,
+        known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
     ) -> None:
         if profile not in PROFILES:
             raise RegistryError("CONNECT-INVALID", f"profile {profile}")
@@ -220,10 +221,11 @@ class Registry:
         self.person_token_services = frozenset(person_token_services)
         # Service accounts of the callers and their service: only these may
         # own accounts (`service:<service account>`) and fetch them.
+        self.known_accounts = known_accounts
         self.service_accounts = {
             account: service
             for account, service in (service_accounts or {}).items()
-            if service in self.services and belongs_to(account, service)
+            if service in self.services and known_accounts.belongs_to(account, service)
         }
 
     @property
@@ -358,7 +360,9 @@ class Registry:
 
     def _services(self, services: Sequence[str] | None) -> tuple[str, ...]:
         if services is None:
-            return self.services
+            # Choosing a service gives it a mandate: an add-on from a catalog
+            # gets one only when the person names it.
+            return tuple(s for s in self.services if not self.known_accounts.of_add_on(s))
         chosen = tuple(sorted(set(services)))
         if not set(chosen) <= set(self.services):
             raise RegistryError("CONNECT-INVALID", "unknown service")
@@ -559,13 +563,14 @@ class Registry:
 
         The journal names who acted: the person for a use with the person's
         token, else `actor`, the service account of the calling service,
-        which the kit's naming register must list for the service's module.
+        which the kit's naming register or the installation register must list
+        for the service's module.
         The brake runs outside the transaction of the hand-over, so a hold it
         sets stays when the call is refused.
         """
         if by_person:
             actor = person
-        elif actor is None or not belongs_to(actor, service):
+        elif actor is None or not self.known_accounts.belongs_to(actor, service):
             raise RegistryError("CONNECT-FORBIDDEN")
         await self._brake(service, person, actor)
         return await self._use(
@@ -717,9 +722,12 @@ class Registry:
         await self._log("account.deleted", by.subject, {"account": account.id})
 
     def _owned_by(self, service: str, service_account: str, account: Account | None) -> bool:
+        # The account names the service it was added for: a service account that
+        # passes to another add-on does not take the stored credentials along.
         return (
             account is not None
             and account.service_owner == service_account
+            and service in account.services
             and self.service_accounts.get(service_account) == service
         )
 
@@ -731,6 +739,8 @@ class Registry:
             return []
         out = []
         for account in await self.store.accounts_owned([f"{SERVICE_OWNER}{service_account}"]):
+            if service not in account.services:
+                continue
             target = await self.store.target(account.target_id)
             if target is None or target.state != "approved":
                 continue

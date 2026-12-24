@@ -143,8 +143,12 @@ class World:
         assert r.status_code == 201, r.text
         return str(r.json()["id"])
 
-    def application(self, target: str, *, tenant: str = TENANT, client: str = CLIENT) -> str:
+    def application(
+        self, target: str, *, tenant: str = TENANT, client: str = CLIENT, kind: str | None = None
+    ) -> str:
         body = {"tenant_id": tenant, "client_id": client, "target": target}
+        if kind is not None:
+            body["kind"] = kind
         r = self.call("POST", "/api/v1/m365/applications", "dora", json=body)
         assert r.status_code == 201, r.text
         return str(r.json()["id"])

@@ -72,6 +72,7 @@ from papaia_connect.m365_resources import (
     warn_once,
 )
 from papaia_connect.model import (
+    APPLICATION_KINDS,
     ASSERTION_FORMATS,
     CONSENT_MISSING,
     DATA_CLASSES,
@@ -457,9 +458,11 @@ class Registry:
 
     @_atomic
     async def set_services(self, by: Person, account_id: str, services: Sequence[str]) -> Account:
-        account = replace(
-            await self._own_account(by, account_id), services=self._services(services)
-        )
+        account = await self._own_account(by, account_id)
+        if account.application:
+            # An account of m365 names no service the person chooses.
+            raise RegistryError("CONNECT-INVALID", "account")
+        account = replace(account, services=self._services(services))
         await self.store.put_account(account, None)
         await self.store.drop_mandates(account.id, account.services)
         known = {service for _, service, _ in await self.store.mandates([account.id])}
@@ -568,7 +571,7 @@ class Registry:
         groups = await self.store.person_groups(person) or frozenset()
         out = []
         for account in await self.store.accounts_owned(self._owners(Person(person, groups))):
-            if service not in account.services:
+            if service not in account.services or account.application:
                 continue
             if not by_person and not await self._mandated(service, account):
                 continue
@@ -689,6 +692,10 @@ class Registry:
         target = await self._target(account.target_id)
         if target.state != "approved":
             raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
+        if target.protocol == "m365":
+            # An account of m365 is handed over by `use_own` only; a person's connection keeps
+            # its refresh token here and never lets it out through the generic path.
+            raise RegistryError("CONNECT-NOT-ALLOWED")
         handed = await self._sealed(
             service, person, account, target, recipient=recipient, client_nonce=client_nonce
         )
@@ -832,7 +839,7 @@ class Registry:
         if not label or len(label) > LABEL_MAX:
             raise RegistryError("CONNECT-INVALID", "label")
         found = await self.store.application(application) if application else None
-        if found is None or found.target_id != target.id:
+        if found is None or found.target_id != target.id or found.kind != "team":
             raise RegistryError("CONNECT-INVALID", "application")
         account = Account(
             uuid.uuid4().hex,
@@ -913,6 +920,9 @@ class Registry:
         fmt = spec.get("assertion_format") or "PS256"
         if fmt not in ASSERTION_FORMATS:
             raise RegistryError("CONNECT-INVALID", "assertion format")
+        kind = spec.get("kind") or "team"
+        if kind not in APPLICATION_KINDS:
+            raise RegistryError("CONNECT-INVALID", "application kind")
         application = Application(
             uuid.uuid4().hex,
             valid_guid(spec.get("tenant_id"), "tenant id"),
@@ -920,6 +930,7 @@ class Registry:
             target.id,
             fmt,
             by.subject,
+            kind=kind,
         )
         refer("application", application.id)
         await self.store.put_application(application)
@@ -927,7 +938,12 @@ class Registry:
         await self._log(
             "m365.application.created",
             by.subject,
-            {"application": application.id, "target": target.id, "assertion_format": fmt},
+            {
+                "application": application.id,
+                "target": target.id,
+                "assertion_format": fmt,
+                "kind": kind,
+            },
         )
         return application
 
@@ -1260,7 +1276,12 @@ class Registry:
             # A signature starts every access, read or write; the platform halt stops it.
             raise RegistryError(HALT_CODE)
         application = await self.store.application(call.account.application)
-        if application is None or application.target_id != call.target.id:
+        if (
+            application is None
+            or application.target_id != call.target.id
+            # The assertion of a person application is never handed to a caller.
+            or application.kind != "team"
+        ):
             raise RegistryError("CONNECT-NOT-ALLOWED")
         key = self._key_in_use(await self.store.assertion_keys(application.id), signing)
         call.key, call.key_version = key.label, key.inner_version

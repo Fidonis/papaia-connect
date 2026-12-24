@@ -176,6 +176,7 @@ exposes:
             client_id: {type: string, maxLength: 64}
             target: {type: string, maxLength: 64}
             assertion_format: {enum: [PS256, RS256]}
+            kind: {enum: [team, person]}
         output_schema: {type: object}
         data_class_max: internal
         resource: {type: application}

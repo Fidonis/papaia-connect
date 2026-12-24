@@ -172,6 +172,13 @@ class Application:
     assertion_format: str
     created_by: str
     cloud: str = "worldwide"
+    # `team`: the application of the accounts of services (app-only, an assertion is handed
+    # to the owning service). `person`: delegated permissions only, used for the sign-in of
+    # persons; its assertion is never handed to anybody.
+    kind: str = "team"
+
+
+APPLICATION_KINDS = ("team", "person")
 
 
 @dataclass(frozen=True)

@@ -602,6 +602,7 @@ async def export_exit(store: Store) -> dict[str, Any]:
                 "target": app.target_id,
                 "cloud": app.cloud,
                 "assertion_format": app.assertion_format,
+                "kind": app.kind,
                 "created_by": app.created_by,
             }
             for app in await store.applications()

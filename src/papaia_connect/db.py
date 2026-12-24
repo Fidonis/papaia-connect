@@ -349,7 +349,7 @@ class DbStore:
         try:
             await self._db().execute(
                 "INSERT INTO m365_applications (id, tenant_id, client_id, target_id, cloud,"
-                " assertion_format, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                " assertion_format, created_by, kind) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
                 application.id,
                 application.tenant_id,
                 application.client_id,
@@ -357,6 +357,7 @@ class DbStore:
                 application.cloud,
                 application.assertion_format,
                 application.created_by,
+                application.kind,
             )
         except asyncpg.UniqueViolationError:
             raise RegistryError("CONNECT-STATE", "application exists") from None
@@ -371,6 +372,7 @@ class DbStore:
             r["assertion_format"],
             r["created_by"],
             r["cloud"],
+            r["kind"],
         )
 
     async def application(self, application_id: str) -> Application | None:

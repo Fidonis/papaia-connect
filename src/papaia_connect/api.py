@@ -287,6 +287,7 @@ def _application(a: Application, keys: list[KeyVersion]) -> dict[str, Any]:
         "client_id": a.client_id,
         "target": a.target_id,
         "cloud": a.cloud,
+        "kind": a.kind,
         "assertion_format": a.assertion_format,
         "created_by": a.created_by,
         "keys": [
@@ -664,11 +665,12 @@ def create_app(  # noqa: C901, PLR0915
     @route("POST", "/api/v1/m365/applications", 201, op="add_m365_application", effect="write")
     async def add_m365_application(request: Request, caller: Caller) -> Response:
         person = caller.as_person()
-        body = await _json(request, "tenant_id", "client_id", "target", "assertion_format")
+        body = await _json(request, "tenant_id", "client_id", "target", "assertion_format", "kind")
         for name in ("tenant_id", "client_id", "target"):
             _text(body, name, ACCOUNT_ID_MAX)
-        if "assertion_format" in body:
-            _text(body, "assertion_format", ACCOUNT_ID_MAX)
+        for name in ("assertion_format", "kind"):
+            if name in body:
+                _text(body, name, ACCOUNT_ID_MAX)
         a = await registry.add_application(person, body)
         return JSONResponse(_application(a, []), 201)
 

@@ -96,3 +96,32 @@ async def rotation_needs_lease_and_generation(
     )
     assert await store.touch_grant(account.id, "lease-5", taken[0].generation, NOW + 52)
     await store.delete_account(account.id)
+
+
+async def only_the_unconfirmed_are_deleted(
+    store: Any, keys: KeyProvider, target: str, application: str
+) -> None:
+    """The deletion of an unconfirmed connection checks the state in the same step."""
+    made = []
+    for state in ("pending-confirm", "active"):
+        who = f"unc-{uuid.uuid4().hex[:8]}"
+        account = Account(
+            uuid.uuid4().hex, target, f"person:{who}", "Microsoft 365", "", ("m365",),
+            who, "", application, "",
+        )  # fmt: skip
+        await store.create_grant(
+            account,
+            await seal_values(keys, account.id, target, {"refresh_token": "t"}),
+            Grant(
+                account.id, application, who, str(uuid.uuid4()), str(uuid.uuid4()),
+                ("base",), state, state == "active", NOW, NOW,
+            ),
+        )  # fmt: skip
+        made.append(account.id)
+    unconfirmed, confirmed = made
+    assert await store.delete_unconfirmed(confirmed) is False
+    assert await store.grant(confirmed) is not None and await store.envelope(confirmed)
+    assert await store.delete_unconfirmed(unconfirmed) is True
+    assert await store.grant(unconfirmed) is None and await store.envelope(unconfirmed) is None
+    assert await store.delete_unconfirmed(unconfirmed) is False
+    await store.delete_account(confirmed)

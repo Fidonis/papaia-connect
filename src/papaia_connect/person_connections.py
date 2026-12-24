@@ -132,6 +132,9 @@ HOUR_S = 3600.0
 DAY_S = 86400.0
 UNPROVEN_TRACKED = 1024
 UNPROVEN_LOGGED = 3
+# At most this many such lines in all, per minute; the rest is one line with the count.
+UNPROVEN_LOGGED_PER_MINUTE = 20
+MINUTE_S = 60.0
 POLL_S = 0.02
 
 
@@ -157,6 +160,9 @@ class PersonConnections:
         self.registry, self.config = registry, config
         self.redeemer, self.platform, self.expected_oid = redeemer, platform, expected_oid
         self._unproven_calls: dict[str, int] = {}
+        self._noise_from = 0.0
+        self._noise_lines = 0
+        self._noise_dropped = 0
         self.outcomes: Counter[str] = Counter()
         self.errors: Counter[str] = Counter()
 
@@ -348,8 +354,25 @@ class PersonConnections:
         if len(self._unproven_calls) > UNPROVEN_TRACKED:
             self._unproven_calls.pop(next(iter(self._unproven_calls)))
         self.outcomes["unproven"] += 1
-        if seen <= UNPROVEN_LOGGED:
-            log.warning("session callback without proof of the process")
+        self._note_unproven(seen <= UNPROVEN_LOGGED)
+
+    def _note_unproven(self, per_process_ok: bool) -> None:
+        """One warning line, within a total per minute: the rest is counted and reported by
+        one line per minute, so invented names cannot flood the log either."""
+        now = time.monotonic()
+        if now - self._noise_from >= MINUTE_S:
+            if self._noise_dropped:
+                log.warning(
+                    "session callbacks without proof, not logged singly: %d", self._noise_dropped
+                )
+            self._noise_from, self._noise_lines, self._noise_dropped = now, 0, 0
+        if not per_process_ok:
+            return
+        if self._noise_lines >= UNPROVEN_LOGGED_PER_MINUTE:
+            self._noise_dropped += 1
+            return
+        self._noise_lines += 1
+        log.warning("session callback without proof of the process")
 
     async def _session_callback(
         self, pending: Pending, code: str | None, error: str | None, cookie: str
@@ -662,7 +685,9 @@ class PersonConnections:
         stale = now - self.config.confirm_days * DAY_S
         for grant in await self.store.grants():
             if grant.state == "pending-confirm" and grant.connected_at <= stale:
-                await self.registry.revoke_connection(grant.account_id, "system", "expired")
+                await self.registry.revoke_connection(
+                    grant.account_id, "system", "expired", unconfirmed_only=True
+                )
 
     async def _grant_for(self, person: str, account_id: str, classes: Sequence[str]) -> Grant:
         grant: Grant | None = await self.store.grant(account_id)

@@ -54,8 +54,8 @@ Konto eines Dienstes kann sie nicht nennen.
    Sitzung des Opfers einlösen). Gelöscht wird nur, wenn der Aufrufer den Vorgang mit seinem
    geheimen `state` belegt: wer nur die Kennung kennt (die steht in jeder Adresse), kann
    nichts löschen und nichts ändern; solche Aufrufe werden gezählt
-   (`unproven` in `connect_m365_person_connect_total`) und nach wenigen Zeilen nicht mehr
-   protokolliert.
+   (`unproven` in `connect_m365_person_connect_total`) und nach wenigen Zeilen je Vorgang und nach 20 Zeilen je Minute insgesamt
+   nicht mehr einzeln protokolliert (eine Sammelzeile je Minute nennt die Zahl).
 3. Microsoft: Authorization-Code-Fluss mit PKCE (S256), `state`, `nonce`, genau der
    Redirect-URI. Das Register prüft Cookie und `state`, löst den Code mit einer Client-Zusicherung
    ein und validiert das id_token (Signatur, Aussteller, Zielgruppe, `nonce`, Zeiten, Mandant).

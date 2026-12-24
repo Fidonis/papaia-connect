@@ -519,7 +519,9 @@ class Registry:
         await self._log("account.deleted", by.subject, {"account": account.id})
 
     @_atomic
-    async def revoke_connection(self, account_id: str, actor: str, by: str) -> bool:
+    async def revoke_connection(
+        self, account_id: str, actor: str, by: str, *, unconfirmed_only: bool = False
+    ) -> bool:
         """End a person's connection: the account, its token and its grant go in one step.
 
         The registry cannot revoke at Microsoft; the journal entry names the connection and who
@@ -528,7 +530,13 @@ class Registry:
         grant = await self.store.grant(account_id)
         if grant is None:
             return False
-        await self.store.delete_account(account_id)
+        if unconfirmed_only:
+            # The state is checked again by the deletion itself: a connection confirmed since
+            # it was read stays.
+            if not await self.store.delete_unconfirmed(account_id):
+                return False
+        else:
+            await self.store.delete_account(account_id)
         await self._log(
             "m365.grant.revoked",
             actor,

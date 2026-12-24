@@ -857,6 +857,20 @@ class DbStore:
         )
         return int(done.rsplit(" ", 1)[-1])
 
+    async def delete_unconfirmed(self, account_id: str) -> bool:
+        async with self.atomic():
+            # The state is checked by the statement that deletes the grant: a person who
+            # confirms meanwhile makes it match nothing.
+            done = await self._db().execute(
+                "DELETE FROM m365_person_grants"
+                " WHERE account_id = $1 AND state = 'pending-confirm'",
+                account_id,
+            )
+            if done != "DELETE 1":
+                return False
+            await self.delete_account(account_id)
+            return True
+
     async def take_exchange(self, person: str, now: float, window: float, limit: int) -> bool:
         """Count one exchange of the person unless `limit` happened within `window` seconds.
 

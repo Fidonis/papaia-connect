@@ -262,6 +262,11 @@ class Store(Protocol):
         """Delete the processes that have expired; the number deleted."""
         ...
 
+    async def delete_unconfirmed(self, account_id: str) -> bool:
+        """Delete the account of a connection that is still `pending-confirm`, in one step that
+        checks the state; False (nothing deleted) for any other state."""
+        ...
+
     async def take_exchange(self, person: str, now: float, window: float, limit: int) -> bool:
         """Count one exchange of the person unless `limit` happened within `window` seconds."""
         ...

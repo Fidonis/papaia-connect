@@ -21,6 +21,8 @@ from papaia_connect.idtoken import IdTokenError, validate_platform
 from papaia_connect.model import RegistryError
 from papaia_connect.person_connections import (
     UNPROVEN_LOGGED,
+    UNPROVEN_LOGGED_PER_MINUTE,
+    UNPROVEN_TRACKED,
     Access,
     PersonConnections,
     pending_id_of,
@@ -96,6 +98,23 @@ def test_many_calls_without_the_secret_are_not_logged_without_end(
     assert pid not in caplog.text
     # The process still works for its person after the calls.
     assert Browser(w, "anna", OID_ANNA).step_start(started)
+
+
+def test_invented_names_cannot_flood_the_log_or_the_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    persons = w.registry.persons
+    assert persons is not None
+    with caplog.at_level(logging.WARNING, logger="papaia_connect.persons"):
+        for i in range(UNPROVEN_TRACKED + 500):
+            name = f"{i:032x}"
+            w.raw(f"/api/v1/m365/connect/session?code=x&state={name}.{'A' * 43}")
+    lines = [r for r in caplog.records if r.name == "papaia_connect.persons"]
+    assert len(lines) == UNPROVEN_LOGGED_PER_MINUTE
+    # What the table keeps is bounded, and every call was counted.
+    assert len(persons._unproven_calls) == UNPROVEN_TRACKED  # noqa: SLF001
+    assert persons.outcomes["unproven"] == UNPROVEN_TRACKED + 500
 
 
 # --- the check of the platform's id token ------------------------------------------------
@@ -212,6 +231,47 @@ def test_housekeeping_drops_old_counts_and_ends_connections_nobody_confirmed(
     assert len(w.grants()) == 1
 
 
+def test_a_connection_is_unconfirmed_to_the_last_second_of_its_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch, confirm_days=7)
+    assert Browser(w, "anna", OID_ANNA).connect() == "confirm"
+    persons = w.registry.persons
+    assert persons is not None
+    start = w.clock.now
+    w.clock.now = start + 7 * DAY - 1
+    asyncio.run(persons.housekeeping())
+    assert len(w.grants()) == 1
+    w.clock.now = start + 7 * DAY  # exactly the time: it ends
+    asyncio.run(persons.housekeeping())
+    assert w.grants() == []
+
+
+def test_a_person_who_confirms_while_the_old_ones_are_ended_keeps_the_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch, confirm_days=7)
+    assert Browser(w, "anna", OID_ANNA).connect() == "confirm"
+    [grant] = w.grants()
+    persons = w.registry.persons
+    assert persons is not None
+    w.clock.now += 8 * DAY
+    real = w.store.grants
+
+    async def read_then_confirm() -> list[object]:
+        seen = await real()  # housekeeping has read the list: the connection is unconfirmed
+        assert await w.store.confirm_grant(grant.account_id)  # and now the person confirms
+        return list(seen)
+
+    w.store.grants = read_then_confirm  # type: ignore[method-assign,assignment]
+    asyncio.run(persons.housekeeping())
+    w.store.grants = real  # type: ignore[method-assign]
+    kept = grant_of(w, grant.account_id)
+    assert kept is not None and kept.state == "active"
+    assert asyncio.run(w.store.envelope(grant.account_id)) is not None
+    assert w.journal("m365.grant.revoked") == []
+
+
 # --- a rotated token that is too long is not kept ----------------------------------------
 
 
@@ -225,7 +285,7 @@ def test_a_rotated_token_that_is_too_long_is_not_stored(
     # The old token stays, the lease is gone, and the connection works on.
     assert w.refresh_token_of(account) == before
     g = grant_of(w, account)
-    assert not g.lease_id and g.generation == 1
+    assert g.lease_id == "" and g.generation == 1
     w.replica.refresh_pad = 0
     assert isinstance(w.token("anna", account), Access)
     assert w.refresh_token_of(account) != before and grant_of(w, account).generation == 2
@@ -267,6 +327,17 @@ def test_the_store_rotates_only_for_the_lease_and_the_generation(
     w = PersonWorld(tmp_path, monkeypatch)
     asyncio.run(
         person_store_checks.rotation_needs_lease_and_generation(
+            w.store, w.registry.keys, w.target_id, w.app_id
+        )
+    )
+
+
+def test_the_store_deletes_only_what_is_unconfirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    asyncio.run(
+        person_store_checks.only_the_unconfirmed_are_deleted(
             w.store, w.registry.keys, w.target_id, w.app_id
         )
     )

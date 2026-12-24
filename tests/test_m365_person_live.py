@@ -340,3 +340,14 @@ def test_the_limit_per_person_is_shared_by_the_replicas_of_the_database(
         assert await a.take_exchange(who, now, 3600.0, 1)
 
     run(tmp_path, monkeypatch, body)
+
+
+def test_the_database_deletes_only_what_is_unconfirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        await person_store_checks.only_the_unconfirmed_are_deleted(
+            rig.stores[0], rig.registries[0].keys, rig.target, rig.application
+        )
+
+    run(tmp_path, monkeypatch, body)

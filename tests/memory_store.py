@@ -477,6 +477,13 @@ class MemoryStore:
             del self._pending[i]
         return len(gone)
 
+    async def delete_unconfirmed(self, account_id: str) -> bool:
+        grant = self._grants.get(account_id)
+        if grant is None or grant.state != "pending-confirm":
+            return False
+        await self.delete_account(account_id)
+        return True
+
     async def take_exchange(self, person: str, now: float, window: float, limit: int) -> bool:
         seen = [t for t in self._exchanges.get(person, []) if t > now - window]
         if len(seen) >= limit:

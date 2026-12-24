@@ -524,6 +524,77 @@ class MemoryStore:
             await self.put_envelope(envelope)
             return True
 
+    async def lease_grant(
+        self, account_id: str, lease_id: str, now: float, lease_s: float
+    ) -> tuple[Grant, Envelope] | None:
+        async with self.atomic():
+            g = self._grants.get(account_id)
+            envelope = self._envelopes.get(account_id)
+            if g is None or envelope is None or g.state != "active":
+                return None
+            if g.lease_id and g.lease_until > now:
+                return None
+            g = replace(g, lease_id=lease_id, lease_until=now + lease_s)
+            self._grants[account_id] = g
+            return g, envelope
+
+    async def store_rotated(
+        self, account_id: str, lease_id: str, generation: int, envelope: Envelope, now: float
+    ) -> bool:
+        async with self.atomic():
+            g = self._grants.get(account_id)
+            if (
+                g is None
+                or g.state != "active"
+                or g.lease_id != lease_id
+                or g.generation != generation
+            ):
+                return False
+            if account_id not in self._envelopes:
+                raise RegistryError("CONNECT-STATE", "connection without a token")
+            self._grants[account_id] = replace(
+                g, generation=g.generation + 1, lease_id="", lease_until=0.0, last_ok_at=now
+            )
+            self._envelopes[account_id] = replace(envelope)
+            return True
+
+    async def touch_grant(
+        self, account_id: str, lease_id: str, generation: int, now: float
+    ) -> bool:
+        g = self._grants.get(account_id)
+        if g is None or g.state != "active" or g.lease_id != lease_id or g.generation != generation:
+            return False
+        self._grants[account_id] = replace(g, lease_id="", lease_until=0.0, last_ok_at=now)
+        return True
+
+    async def release_lease(self, account_id: str, lease_id: str) -> None:
+        g = self._grants.get(account_id)
+        if g is not None and g.lease_id == lease_id:
+            self._grants[account_id] = replace(g, lease_id="", lease_until=0.0)
+
+    async def end_grant(
+        self, account_id: str, generation: int, lease_id: str | None, state: str
+    ) -> bool:
+        async with self.atomic():
+            g = self._grants.get(account_id)
+            if (
+                g is None
+                or g.state != "active"
+                or g.generation != generation
+                or (lease_id is not None and g.lease_id != lease_id)
+            ):
+                return False
+            self._grants[account_id] = replace(g, state=state, lease_id="", lease_until=0.0)
+            self._envelopes.pop(account_id, None)
+            return True
+
+    async def swap_envelope(self, old: Envelope, new: Envelope) -> bool:
+        held = self._envelopes.get(old.account_id)
+        if held is None or held.ciphertext != old.ciphertext:
+            return False
+        self._envelopes[old.account_id] = replace(new)
+        return True
+
     async def confirm_grant(self, account_id: str) -> bool:
         g = self._grants.get(account_id)
         if g is None or g.state != "pending-confirm":

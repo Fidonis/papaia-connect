@@ -921,6 +921,106 @@ class DbStore:
             await self.put_envelope(envelope)
             return True
 
+    async def lease_grant(
+        self, account_id: str, lease_id: str, now: float, lease_s: float
+    ) -> tuple[Grant, Envelope] | None:
+        async with self.atomic():
+            r = await self._db().fetchrow(
+                "UPDATE m365_person_grants SET lease_id = $2, lease_until = $3 + $4"
+                " WHERE account_id = $1 AND state = 'active'"
+                " AND (lease_id IS NULL OR lease_until <= $3) RETURNING *",
+                account_id,
+                lease_id,
+                now,
+                lease_s,
+            )
+            envelope = None if r is None else await self.envelope(account_id)
+            if r is None or envelope is None:
+                return None
+            return _grant(r), envelope
+
+    async def store_rotated(
+        self, account_id: str, lease_id: str, generation: int, envelope: Envelope, now: float
+    ) -> bool:
+        async with self.atomic():
+            done = await self._db().execute(
+                "UPDATE m365_person_grants SET generation = generation + 1, lease_id = NULL,"
+                " lease_until = NULL, last_ok_at = $4 WHERE account_id = $1 AND state = 'active'"
+                " AND lease_id = $2 AND generation = $3",
+                account_id,
+                lease_id,
+                generation,
+                now,
+            )
+            if done != "UPDATE 1":
+                return False
+            written = await self._db().execute(
+                "UPDATE credentials SET kid = $2, wrapped = $3, nonce = $4, ciphertext = $5,"
+                " alg = $6 WHERE account_id = $1",
+                account_id,
+                envelope.kid,
+                envelope.wrapped,
+                envelope.nonce,
+                envelope.ciphertext,
+                envelope.alg,
+            )
+            if written != "UPDATE 1":
+                raise RegistryError("CONNECT-STATE", "connection without a token")
+            return True
+
+    async def touch_grant(
+        self, account_id: str, lease_id: str, generation: int, now: float
+    ) -> bool:
+        done = await self._db().execute(
+            "UPDATE m365_person_grants SET lease_id = NULL, lease_until = NULL, last_ok_at = $4"
+            " WHERE account_id = $1 AND state = 'active' AND lease_id = $2 AND generation = $3",
+            account_id,
+            lease_id,
+            generation,
+            now,
+        )
+        return bool(done == "UPDATE 1")
+
+    async def release_lease(self, account_id: str, lease_id: str) -> None:
+        await self._db().execute(
+            "UPDATE m365_person_grants SET lease_id = NULL, lease_until = NULL"
+            " WHERE account_id = $1 AND lease_id = $2",
+            account_id,
+            lease_id,
+        )
+
+    async def end_grant(
+        self, account_id: str, generation: int, lease_id: str | None, state: str
+    ) -> bool:
+        async with self.atomic():
+            done = await self._db().execute(
+                "UPDATE m365_person_grants SET state = $4, lease_id = NULL, lease_until = NULL"
+                " WHERE account_id = $1 AND state = 'active' AND generation = $2"
+                " AND ($3::text IS NULL OR lease_id = $3)",
+                account_id,
+                generation,
+                lease_id,
+                state,
+            )
+            if done != "UPDATE 1":
+                return False
+            await self._db().execute("DELETE FROM credentials WHERE account_id = $1", account_id)
+            return True
+
+    async def swap_envelope(self, old: Envelope, new: Envelope) -> bool:
+        done = await self._db().execute(
+            "UPDATE credentials SET kid = $3, wrapped = $4, nonce = $5, ciphertext = $6, alg = $7"
+            " WHERE account_id = $1 AND ciphertext = $2",
+            old.account_id,
+            old.ciphertext,
+            new.kid,
+            new.wrapped,
+            new.nonce,
+            new.ciphertext,
+            new.alg,
+        )
+        return bool(done == "UPDATE 1")
+
     async def confirm_grant(self, account_id: str) -> bool:
         done = await self._db().execute(
             "UPDATE m365_person_grants SET state = 'active', confirmed = true, display = ''"

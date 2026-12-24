@@ -15,6 +15,7 @@ from m365_world import World
 from signin_replica import AUTHORITY, Replica
 
 from papaia_connect.crypto import open_values
+from papaia_connect.model import RegistryError
 from papaia_connect.person_config import PersonsConfig
 from papaia_connect.person_connections import COOKIE, PersonConnections, challenge_of, digest
 from papaia_connect.platform_session import SessionError
@@ -124,10 +125,28 @@ class PersonWorld(World):
     def pending(self) -> int:
         return asyncio.run(self.store.pending_count())
 
+    def connect_anna(self, who: str = "anna", oid: str = OID_ANNA) -> str:
+        """A connection of `who` that is active (the link names the account); its account id."""
+        assert Browser(self, who, oid).connect(who) == "connected"
+        return str(next(g.account_id for g in self.grants() if g.person == who))
+
+    def token(self, who: str, account: str, classes: tuple[str, ...] = ()) -> Any:
+        """An access token, or the code of the refusal."""
+
+        async def go() -> Any:
+            assert self.registry.persons is not None
+            try:
+                return await self.registry.persons.access_token(who, account, classes)
+            except RegistryError as exc:
+                return exc.code
+
+        return asyncio.run(go())
+
     def refresh_token_of(self, account: str) -> str:
         env = asyncio.run(self.store.envelope(account))
         assert env is not None
-        return asyncio.run(open_values(self.registry.keys, env, self.target_id))["refresh_token"]
+        opened = asyncio.run(open_values(self.registry.keys, env, self.target_id))
+        return str(opened["refresh_token"])
 
 
 class Browser:

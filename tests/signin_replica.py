@@ -38,6 +38,7 @@ class Replica:
         self.gate: asyncio.Event | None = None  # a refresh waits here when set
         self.entered = 0
         self.revoked_users: set[str] = set()
+        self.omit_refresh = False  # answer a refresh without a new refresh token
         self.app = self._app()
 
     def _next(self, prefix: str) -> str:
@@ -161,12 +162,12 @@ class Replica:
             return JSONResponse({"error": "invalid_grant"}, 400)
         if self.revoke_old:
             del self.refresh_tokens[old]
-        return JSONResponse(
-            {
-                "token_type": "Bearer",
-                "scope": form.get("scope", ""),
-                "expires_in": 3599,
-                "access_token": self._next("at"),
-                "refresh_token": self.issue(oid),
-            }
-        )
+        body = {
+            "token_type": "Bearer",
+            "scope": form.get("scope", ""),
+            "expires_in": 3599,
+            "access_token": self._next("at"),
+        }
+        if not self.omit_refresh:
+            body["refresh_token"] = self.issue(oid)
+        return JSONResponse(body)

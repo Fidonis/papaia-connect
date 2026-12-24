@@ -280,6 +280,41 @@ class Store(Protocol):
         locked."""
         ...
 
+    async def lease_grant(
+        self, account_id: str, lease_id: str, now: float, lease_s: float
+    ) -> tuple[Grant, Envelope] | None:
+        """Take the lease of an `active` grant that nobody holds (or whose lease ran out) and
+        return it with its sealed token; None when it is not active or somebody holds it."""
+        ...
+
+    async def store_rotated(
+        self, account_id: str, lease_id: str, generation: int, envelope: Envelope, now: float
+    ) -> bool:
+        """The new sealed token, only while the grant is `active` and this lease and generation
+        still stand; then the generation rises by one and the lease ends. False: nothing was
+        written (the grant was locked, ended, removed or taken over meanwhile)."""
+        ...
+
+    async def touch_grant(
+        self, account_id: str, lease_id: str, generation: int, now: float
+    ) -> bool:
+        """The exchange gave no new token: the old one stays, the lease ends, `last_ok_at` moves."""
+        ...
+
+    async def release_lease(self, account_id: str, lease_id: str) -> None: ...
+
+    async def end_grant(
+        self, account_id: str, generation: int, lease_id: str | None, state: str
+    ) -> bool:
+        """Move an `active` grant to `reconnect` or `locked` and delete its token, in one step;
+        only while the generation (and, when given, the lease) still stand."""
+        ...
+
+    async def swap_envelope(self, old: Envelope, new: Envelope) -> bool:
+        """Replace an envelope with its re-wrapped or re-sealed form, only while the stored one
+        is still `old`; never inserts. False: it changed or is gone, nothing was written."""
+        ...
+
     async def confirm_grant(self, account_id: str) -> bool:
         """`pending-confirm` to `active`, the identity fixed, the display text deleted."""
         ...

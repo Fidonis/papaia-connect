@@ -1439,8 +1439,11 @@ class Registry:
         """Wrap every data key with the active master key; returns how many changed."""
         changed = 0
         for env in await self.store.envelopes():
-            if env.kid != self.keys.active:
-                await self.store.put_envelope(await rewrap(self.keys, env))
+            # Only while the stored envelope is still this one: a refresh token rotated
+            # meanwhile is never overwritten with its predecessor.
+            if env.kid != self.keys.active and await self.store.swap_envelope(
+                env, await rewrap(self.keys, env)
+            ):
                 changed += 1
         if changed:
             await self._log("keys.rotated", "registry", {"kid": self.keys.active, "count": changed})
@@ -1479,10 +1482,11 @@ class Registry:
             if account is None:
                 continue
             values = await open_values(self.keys, env, account.target_id)
-            await self.store.put_envelope(
-                await seal_values(self.keys, account.id, account.target_id, values)
-            )
-            count += 1
+            sealed = await seal_values(self.keys, account.id, account.target_id, values)
+            # Only while the stored envelope is still the one read: a refresh token rotated or
+            # deleted meanwhile is neither overwritten with its predecessor nor brought back.
+            if await self.store.swap_envelope(env, sealed):
+                count += 1
         await self._log("keys.rotated", "registry", {"kid": self.keys.active, "count": count})
         await self.store.audit(config_event("rotate-keys", new_correlation_id(), count))
         return count

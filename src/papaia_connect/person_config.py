@@ -41,6 +41,9 @@ class PersonsConfig:
     wait_s: float = 5.0
     ticket_s: float = 60.0
     pending_s: float = 600.0
+    # Repeats of a failed exchange that was no explicit refusal, with jitter up to `retry_s`.
+    retries: int = 1
+    retry_s: float = 0.25
     dev: bool = False
 
     @property

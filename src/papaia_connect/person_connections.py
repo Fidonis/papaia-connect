@@ -18,15 +18,18 @@ here keeps a code, a state, a verifier or a token outside the sealed record or t
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import logging
+import random
 import re
 import secrets
+import time
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
@@ -34,11 +37,11 @@ from urllib.parse import urlencode
 from papaia_connect.assertion import LOGIN_HOST, b64url
 from papaia_connect.crypto import open_values, seal_values
 from papaia_connect.idtoken import IdTokenError, validate_microsoft
-from papaia_connect.model import Account, Application, Person, RegistryError
+from papaia_connect.model import CONSENT_MISSING, Account, Application, Person, RegistryError
 from papaia_connect.person_config import PersonsConfig
 from papaia_connect.person_model import Grant, Pending
 from papaia_connect.platform_session import PlatformSession, SessionError
-from papaia_connect.redeemer import CodeRequest, Redeemer, RedeemError
+from papaia_connect.redeemer import CodeRequest, Redeemer, RedeemError, RefreshRequest
 
 if TYPE_CHECKING:
     from papaia_connect.registry import Registry
@@ -117,6 +120,20 @@ def pending_id_of(value: str) -> str | None:
 
 
 @dataclass(frozen=True)
+class Access:
+    """An access token for one call. It is never stored and not in `repr`."""
+
+    access_token: str = field(repr=False)
+    expires_in: int
+    scope: str
+
+
+HOUR_S = 3600.0
+DAY_S = 86400.0
+POLL_S = 0.02
+
+
+@dataclass(frozen=True)
 class Step:
     """What the browser does next: a redirect, and the binding cookie to set or delete."""
 
@@ -137,6 +154,7 @@ class PersonConnections:
     ) -> None:
         self.registry, self.config = registry, config
         self.redeemer, self.platform, self.expected_oid = redeemer, platform, expected_oid
+        self._exchanges: dict[str, list[float]] = {}
         self.outcomes: Counter[str] = Counter()
         self.errors: Counter[str] = Counter()
 
@@ -587,3 +605,166 @@ class PersonConnections:
             confirmed = await self.store.grant(account_id)
         assert confirmed is not None  # noqa: S101
         return self._view(confirmed)
+
+    # --- an access token from a connection ----------------------------------
+
+    async def _exchange_allowed(self, person: str) -> None:
+        """The checks before any exchange, in the order of ADR 0005: person, lock, hold, rate."""
+        if await self.registry._removed(person):  # noqa: SLF001
+            raise RegistryError("CONNECT-FORBIDDEN")
+        if await self.store.person_locked():
+            raise RegistryError("CONNECT-STATE", "connections of persons are locked")
+        if SERVICE in await self.store.holds():
+            raise RegistryError("CONNECT-SERVICE-HELD")
+
+    def _rate(self, person: str) -> None:
+        """At most `exchanges_per_hour` exchanges for one person within an hour (0: no limit)."""
+        limit = self.config.exchanges_per_hour
+        if not limit:
+            return
+        now = self.registry.clock()
+        seen = [t for t in self._exchanges.get(person, []) if t > now - HOUR_S]
+        if len(seen) >= limit:
+            self._exchanges[person] = seen
+            raise RegistryError("CONNECT-RATE")
+        self._exchanges[person] = [*seen, now]
+
+    async def _grant_for(self, person: str, account_id: str, classes: Sequence[str]) -> Grant:
+        grant: Grant | None = await self.store.grant(account_id)
+        if grant is None or grant.person != person:
+            raise RegistryError("CONNECT-NOT-ALLOWED")
+        if grant.state in ("reconnect", "locked"):
+            raise RegistryError(CONSENT_MISSING)
+        if grant.state != "active":
+            raise RegistryError("CONNECT-STATE", "the account is not confirmed")
+        if not set(classes) <= set(grant.classes):
+            raise RegistryError("CONNECT-NOT-ALLOWED")
+        return grant
+
+    async def _lease(
+        self, person: str, account_id: str, classes: Sequence[str]
+    ) -> tuple[Grant, Any, str]:
+        """The lease of the connection, waiting a few seconds for one that is held."""
+        lease_id = uuid.uuid4().hex
+        deadline = time.monotonic() + self.config.wait_s
+        while True:
+            grant = await self._grant_for(person, account_id, classes)
+            if self._idle(grant):
+                await self._end(grant, None, "reconnect", "idle")
+                raise RegistryError(CONSENT_MISSING)
+            leased = await self.store.lease_grant(
+                account_id, lease_id, self._now(), self.config.lease_s
+            )
+            if leased is not None:
+                return leased[0], leased[1], lease_id
+            if time.monotonic() >= deadline:
+                raise RegistryError("CONNECT-RATE")
+            await asyncio.sleep(POLL_S)
+
+    def _idle(self, grant: Grant) -> bool:
+        return self._now() - grant.last_ok_at > self.config.idle_days * DAY_S
+
+    async def _end(self, grant: Grant, lease_id: str | None, state: str, reason: str) -> None:
+        """The connection needs the person again: the token goes, in the same step."""
+        async with self.store.atomic():
+            if await self.store.end_grant(grant.account_id, grant.generation, lease_id, state):
+                await self.registry._log(  # noqa: SLF001
+                    "m365.grant.reconnect",
+                    grant.person,
+                    {
+                        "account": grant.account_id,
+                        "application": grant.application,
+                        "reason": reason,
+                    },
+                )
+
+    async def access_token(
+        self, person: str, account_id: str, classes: Sequence[str] = ()
+    ) -> Access:
+        """An access token for the person's connection, from a refresh that is guarded twice:
+        one exchange at a time per connection (a lease), and a write that needs the lease and
+        the generation it read (so a connection ended meanwhile is not brought back).
+
+        Internal: no route hands this out. Who may ask, and in what form the token leaves the
+        registry, is not decided here.
+        """
+        self._require_on()
+        await self._exchange_allowed(person)
+        await self._grant_for(person, account_id, classes)
+        self._rate(person)
+        grant, envelope, lease_id = await self._lease(person, account_id, classes)
+        application = await self.store.application(grant.application)
+        target = None if application is None else await self.store.target(application.target_id)
+        if application is None or target is None:
+            await self.store.release_lease(account_id, lease_id)
+            raise RegistryError("CONNECT-NOT-ALLOWED")
+        try:
+            tokens = await self._refresh(application, target.id, envelope, grant)
+        except RedeemError as exc:
+            self.errors[exc.error] += 1
+            if exc.kind == "reconnect":
+                await self._end(grant, lease_id, "reconnect", exc.error)
+                raise RegistryError(CONSENT_MISSING) from None
+            await self.store.release_lease(account_id, lease_id)
+            raise RegistryError("CONNECT-KEYS", "the sign-in service did not answer") from None
+        except Exception as exc:
+            log.error("exchange failed: %s", type(exc).__name__)
+            await self.store.release_lease(account_id, lease_id)
+            raise RegistryError("CONNECT-KEYS", "exchange") from None
+        await self._write(grant, lease_id, target.id, tokens.refresh_token)
+        await self._journal_exchange(grant)
+        return Access(tokens.access_token, tokens.expires_in, tokens.scope)
+
+    async def _refresh(
+        self, application: Application, target_id: str, envelope: Any, grant: Grant
+    ) -> Any:
+        opened = await open_values(self.registry.keys, envelope, target_id)
+        last: RedeemError | None = None
+        for attempt in range(self.config.retries + 1):
+            if attempt:
+                await asyncio.sleep(random.uniform(0, self.config.retry_s))  # noqa: S311 - jitter
+            try:
+                return await self.redeemer.refresh(
+                    RefreshRequest(
+                        application.tenant_id,
+                        application.client_id,
+                        await self.registry.person_assertion(application),
+                        opened["refresh_token"],
+                        scope_of(grant.classes),
+                    )
+                )
+            except RedeemError as exc:
+                if exc.kind != "transient":
+                    raise
+                last = exc
+        assert last is not None  # noqa: S101
+        raise last
+
+    async def _write(self, grant: Grant, lease_id: str, target_id: str, token: str | None) -> None:
+        """The guarded write: the new token is stored only while lease and generation stand."""
+        if token is not None and len(token) > REFRESH_MAX:
+            token = None
+        if token is None:
+            written = await self.store.touch_grant(
+                grant.account_id, lease_id, grant.generation, self._now()
+            )
+        else:
+            sealed = await seal_values(
+                self.registry.keys, grant.account_id, target_id, {"refresh_token": token}
+            )
+            written = await self.store.store_rotated(
+                grant.account_id, lease_id, grant.generation, sealed, self._now()
+            )
+        if not written:
+            # Locked, ended, removed or taken over meanwhile: the new token is dropped, and the
+            # access token that came with it is not handed out.
+            now = await self.store.grant(grant.account_id)
+            raise RegistryError("CONNECT-NOT-ALLOWED" if now is None else CONSENT_MISSING)
+
+    async def _journal_exchange(self, grant: Grant) -> None:
+        async with self.store.atomic():
+            await self.registry._log(  # noqa: SLF001
+                "m365.grant.refreshed",
+                grant.person,
+                {"account": grant.account_id, "application": grant.application},
+            )

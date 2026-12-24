@@ -689,6 +689,15 @@ class DbStore:
         rows = await self._db().fetch("SELECT * FROM accounts ORDER BY label")
         return [_account(r) for r in rows]
 
+    async def lift_resources(self, account_id: str, old: str, new: str) -> bool:
+        done = await self._db().execute(
+            "UPDATE accounts SET resources = $3 WHERE id = $1 AND resources = $2",
+            account_id,
+            old,
+            new,
+        )
+        return bool(done == "UPDATE 1")
+
     async def delete_account(self, account_id: str) -> None:
         await self._db().execute("DELETE FROM accounts WHERE id = $1", account_id)
 

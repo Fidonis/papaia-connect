@@ -14,7 +14,9 @@ a comparison of strings. The identifiers are those of Microsoft Graph (v1.0):
 
 The older text (no `version`: `{"mailboxes": [...]}` or a list of mailboxes) is
 read, never written: `handover_resources` derives version 1 from it and can only
-leave things out, never add them. Nothing here talks to Microsoft.
+leave things out, never add them. The bounds of version 1 hold for it as well: an older
+text with more than `MAILBOXES_MAX` mailboxes cannot be read and is refused, not cut.
+Nothing here talks to Microsoft.
 """
 
 from __future__ import annotations
@@ -201,6 +203,10 @@ def _legacy_mailboxes(parsed: Any, account: str) -> list[str] | None:
     if not isinstance(parsed, list):
         return None
     found = {m for m in map(_mailbox, parsed) if m is not None}
+    if len(found) > MAILBOXES_MAX:
+        # The bound of the writes holds for what is read. Leaving some out would take
+        # mailboxes away unseen, so a text beyond it cannot be read: it is refused.
+        return None
     if len(found) != len(parsed):
         warn_once(
             account, f"resources of the older form: {len(parsed) - len(found)} entries dropped"
@@ -268,3 +274,34 @@ def resource_counts(text: str) -> dict[str, int]:
     """How many mailboxes and areas a text releases, for the journal (never the identifiers)."""
     parsed = json.loads(handover_resources(text))
     return {"mailboxes": len(parsed["mailboxes"]), "areas": len(parsed["areas"])}
+
+
+LEGACY_OK, LEGACY_DROPS, LEGACY_TOO_MANY = "legacy", "legacy-drops-entries", "legacy-too-many"
+CURRENT, UNREADABLE = "version-1", "unreadable"
+KINDS = (CURRENT, LEGACY_OK, LEGACY_DROPS, LEGACY_TOO_MANY, UNREADABLE)
+
+
+def assess(stored: str) -> tuple[str, str | None]:
+    """(kind, version 1 text) of a stored `resources`, for the operator's check.
+
+    `legacy` is an older text that version 1 names without loss: every entry valid, at most
+    `MAILBOXES_MAX` of them; its second part is the text it can be lifted to. Nothing else
+    has a second part. The text is never written here.
+    """
+    try:
+        parsed = _parse(stored)
+        if isinstance(parsed, dict) and "version" in parsed:
+            return (CURRENT, None) if _dump_checked(stored) else (UNREADABLE, None)
+        if isinstance(parsed, dict) and set(parsed) == {"mailboxes"}:
+            parsed = parsed["mailboxes"]
+        if not isinstance(parsed, list):
+            return UNREADABLE, None
+        valid = [m for m in map(_mailbox, parsed) if m is not None]
+        found = set(valid)
+    except RegistryError:
+        return UNREADABLE, None
+    if len(found) > MAILBOXES_MAX:
+        return LEGACY_TOO_MANY, None
+    if len(valid) != len(parsed):
+        return LEGACY_DROPS, None
+    return LEGACY_OK, _dump(sorted(found), [])

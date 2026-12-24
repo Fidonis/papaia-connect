@@ -52,6 +52,10 @@ class Store(Protocol):
         `service:<service account>`)."""
         ...
 
+    async def lift_resources(self, account_id: str, old: str, new: str) -> bool:
+        """Replace `resources` of an account that still holds `old`; False when it changed."""
+        ...
+
     async def delete_account(self, account_id: str) -> None: ...
 
     async def unbind_service(self, service: str) -> None:

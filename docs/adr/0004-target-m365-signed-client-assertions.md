@@ -686,7 +686,10 @@ unchanged.
   changes nothing for existing accounts. The older text (no `version`) is
   mapped to version 1 with its valid mailboxes and no areas, so it can only
   release less than before, never more; what cannot be read releases nothing.
-  Writes accept version 1 only.
+  The bounds of version 1 hold when reading as well: an older text with more than
+  100 distinct mailboxes cannot be read, so its hand-over is refused and nothing
+  is cut. The host command `m365-resources` finds such accounts and lifts the
+  older texts that version 1 names without loss. Writes accept version 1 only.
 - **Journal and audit** keep no identifiers: `account.added` and
   `account.changed` carry the counts of mailboxes and areas.
 - **What stays with the add-on:** the refusal of a site, library or folder that

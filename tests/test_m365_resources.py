@@ -13,8 +13,10 @@ from typing import Any
 import pytest
 from m365_world import DRIVE, FOLDER, LEGACY_RESOURCES, RESOURCES, SITE, SVC, World
 
+from papaia_connect import resources_check
 from papaia_connect.m365_resources import (
     AREAS_MAX,
+    KINDS,
     MAILBOXES_MAX,
     RESOURCES_MAX,
     canonical_resources,
@@ -472,7 +474,15 @@ def break_resources(w: World, text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["not json", '{"mailboxes": ["a@example.test"], "sites": ["x"]}', '{"version": 2}', '"x"'],
+    [
+        "not json",
+        '{"mailboxes": ["a@example.test"], "sites": ["x"]}',
+        '{"version": 2}',
+        '"x"',
+        # the older forms with more mailboxes than a text of version 1 may name
+        json.dumps({"mailboxes": [f"m{i}@example.test" for i in range(MAILBOXES_MAX + 1)]}),
+        json.dumps([f"m{i}@example.test" for i in range(500)]),
+    ],
 )
 def test_the_hand_over_of_an_unreadable_account_is_refused_not_answered_empty(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, caplog: pytest.LogCaptureFixture
@@ -505,3 +515,64 @@ def test_the_hand_over_of_an_unreadable_account_is_refused_not_answered_empty(
 def test_the_metric_has_no_label_and_the_alert_rule_names_it() -> None:
     rules = (Path(__file__).parent.parent / "deploy" / "alerts" / "m365.rules.yaml").read_text()
     assert "connect_m365_unreadable_resources_total" in rules
+
+
+# --- the check of the stored text and its lift -----------------------------------------
+
+
+def _legacy(n: int) -> str:
+    return json.dumps({"mailboxes": [f"m{i}@example.test" for i in range(n)]})
+
+
+def test_the_check_names_every_kind_and_the_lift_takes_only_what_loses_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, _, _, account = make_world(tmp_path, monkeypatch)
+    [stored] = asyncio.run(w.store.accounts())
+    texts = {
+        "version-1": RESOURCES,
+        "legacy": _legacy(100),
+        "legacy-too-many": _legacy(150),
+        "legacy-drops-entries": '["a@example.test", "not a mailbox"]',
+        "unreadable": "not json",
+    }
+    seen: dict[str, str] = {}
+    for kind, text in texts.items():
+        asyncio.run(w.store.put_account(replace(stored, resources=text), None))
+        [finding] = asyncio.run(resources_check.scan(w.store))
+        assert finding.kind == kind and finding.account == account
+        seen[kind] = text
+        if kind == "legacy":
+            lifted = finding.lifted
+            assert lifted is not None and canonical_resources(lifted) == lifted
+            assert released(lifted) == {("mailbox", f"m{i}@example.test") for i in range(100)}
+    assert resources_check.counts([]) == dict.fromkeys(KINDS, 0)
+    # The lift takes the one that loses nothing, writes a journal entry and no identifier.
+    for kind in ("legacy-too-many", "legacy-drops-entries", "unreadable", "version-1"):
+        asyncio.run(w.store.put_account(replace(stored, resources=texts[kind]), None))
+        assert asyncio.run(_lift(w)) == []
+        [again] = asyncio.run(w.store.accounts())
+        assert again.resources == texts[kind]
+    asyncio.run(w.store.put_account(replace(stored, resources=texts["legacy"]), None))
+    assert asyncio.run(_lift(w)) == [account]
+    [lifted_account] = asyncio.run(w.store.accounts())
+    assert lifted_account.resources == canonical_resources(lifted_account.resources)
+    [entry] = w.journal("m365.resources.lifted")
+    assert entry.facts["ids"] == [account] and "example.test" not in json.dumps(entry.facts)
+    assert handed(w, account)["resources"] == lifted_account.resources
+    assert asyncio.run(_lift(w)) == []  # nothing left to lift
+
+
+async def _lift(w: World) -> list[str]:
+    return await resources_check.lift(w.store, w.signer, operator="ops", reason="older form")
+
+
+def test_the_gauge_counts_the_accounts_by_the_state_of_their_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, _, _, _ = make_world(tmp_path, monkeypatch)
+    break_resources(w, _legacy(150))
+    asyncio.run(w.registry.scan_resources())
+    metrics = w.call("GET", "/metrics", "m365").text
+    assert 'connect_m365_resources_accounts{kind="legacy-too-many"} 1' in metrics
+    assert 'connect_m365_resources_accounts{kind="version-1"} 0' in metrics

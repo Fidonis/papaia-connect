@@ -141,6 +141,29 @@ Kontingent gezählt. Erkennen: Zähler `connect_m365_unreadable_resources_total`
 nächste Übergabe geht durch. Die Liste `GET`/`use/own/accounts` zeigt solche
 Konten mit leeren Ressourcen.
 
+### Konten mit dem älteren Text finden und heben
+
+Konten aus der Zeit vor Version 1 halten den älteren Text (`{"mailboxes": [...]}` oder
+eine Liste). Er wird gelesen, aber **nie gekappt**: Mehr als 100 verschiedene Postfächer
+(`MAILBOXES_MAX`, die Grenze der Schreibwege) lassen sich nicht lesen, und die Übergabe wird wie
+oben mit 409 `CONNECT-STATE` verweigert; es wird nichts signiert. Ein Eintrag, der keine
+gültige Adresse und keine Objekt-ID ist, fällt beim Lesen weiter heraus (Warnung im Log).
+
+Der Befehl `m365-resources` (Login des Eigentümers) prüft alle Konten von Team-Anwendungen:
+
+- `m365-resources check` nennt je Konto, dessen Text nicht Version 1 ist, die Konto-Id und
+  die Art: `legacy` (verlustfrei auf Version 1 hebbar), `legacy-too-many` (mehr als 100
+  Postfächer), `legacy-drops-entries` (enthält Einträge, die Version 1 nicht kennt) und
+  `unreadable`; dazu die Zahl je Art. Nie ein Postfach.
+- `m365-resources lift --confirm --operator NAME --reason TEXT` schreibt nur die Texte der Art
+  `legacy` als Version 1 (ohne `--confirm` nur die Vorschau); ein Text, der sich inzwischen
+  geändert hat, bleibt. Ein Journal-Eintrag `m365.resources.lifted` nennt die Konto-Ids.
+  Alle anderen Arten behebt der Betreiber von Hand mit `PATCH ... resources` in Version 1
+  (bei mehr als 100 Postfächern auf mehrere Konten verteilt).
+
+Sichtbar ist es als Gauge `connect_m365_resources_accounts{kind=...}` und mit der Alarmregel
+`ConnectM365LegacyResources` (Art ungleich `version-1` und `legacy`).
+
 ## Wer eine Zusicherung bekommt
 
 Nur das Dienstkonto, dem das Konto gehört (`svc-m365-graph` für den Dienst

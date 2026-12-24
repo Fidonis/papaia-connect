@@ -93,6 +93,7 @@ from papaia_connect.model import (
     Target,
 )
 from papaia_connect.person_connections import PersonConnections
+from papaia_connect.resources_check import counts, scan
 from papaia_connect.sealing import SealingError, claims_for, new_reference, seal
 from papaia_connect.service_accounts import PLATFORM_ACCOUNTS, ServiceAccounts
 from papaia_connect.store import Store
@@ -270,6 +271,7 @@ class Registry:
         self._refusals: dict[tuple[str, str, str], tuple[float, int]] = {}
         # The connections of persons to m365: set by the service when the function is on.
         self.persons: PersonConnections | None = None
+        self.resource_findings: dict[str, int] = {}
         # The journal marks need the installation's key; there is no fallback
         # key, so a registry without one cannot mark its journal at random.
         self.signer: Signer = signer
@@ -1088,9 +1090,24 @@ class Registry:
                 out.append(account)
         return out
 
+    async def scan_resources(self) -> None:
+        """Count the accounts by the state of their stored `resources` (for the gauge)."""
+        self.resource_findings = counts(await scan(self.store))
+
+    def _findings_text(self) -> str:
+        if not self.resource_findings:
+            return ""
+        lines = ["# TYPE connect_m365_resources_accounts gauge"]
+        lines += [
+            f'connect_m365_resources_accounts{{kind="{kind}"}} {n}'
+            for kind, n in sorted(self.resource_findings.items())
+        ]
+        return "\n".join(lines) + "\n"
+
     async def m365_metrics(self) -> str:
         """Counters and gauges of the target m365; empty while the signing keys are not set up."""
         persons = "" if self.persons is None else await self.persons.render()
+        persons += self._findings_text()
         if self.signing is None:
             return (
                 "# TYPE connect_m365_signing_configured gauge\nconnect_m365_signing_configured 0\n"

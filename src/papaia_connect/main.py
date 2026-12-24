@@ -40,6 +40,7 @@ from papaia_connect.keyceremony import (
 )
 from papaia_connect.logfilter import QueryRedactor
 from papaia_connect.m365 import Signing, quota_from_env, upkeep
+from papaia_connect.m365_resources import CURRENT
 from papaia_connect.model import RegistryError
 from papaia_connect.person_config import ConfigError, persons_config
 from papaia_connect.person_connections import PersonConnections
@@ -56,6 +57,9 @@ from papaia_connect.removal import (
     valid_subject,
 )
 from papaia_connect.removal import remove_service as remove_held_by_service
+from papaia_connect.resources_check import counts
+from papaia_connect.resources_check import lift as lift_resources
+from papaia_connect.resources_check import scan as scan_resources
 from papaia_connect.service_accounts import PLATFORM_ACCOUNTS, ServiceAccounts, check_gates
 from papaia_connect.store import Store
 from papaia_connect.tls import openssl_conf_for, server_context
@@ -858,6 +862,57 @@ async def remove_service_command(env: Mapping[str, str], args: list[str]) -> int
     )
 
 
+RESOURCES_USAGE = (
+    "usage: m365-resources check\n"
+    "       m365-resources lift [--confirm --operator NAME --reason TEXT]"
+)
+
+
+async def resources_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`m365-resources`: find the stored `resources` of the older form, lift what is safe."""
+    confirmed = (
+        len(args) == LIFT_ARGS
+        and args[:3:2] == ["lift", "--operator"]
+        and args[1] == "--confirm"
+        and args[4] == "--reason"
+    )
+    if args not in (["check"], ["lift"]) and not (args[:1] == ["lift"] and confirmed):
+        print(RESOURCES_USAGE)  # noqa: T201
+        return 2
+    if not env.get(OWNER_URL):
+        print(f"not done: m365-resources runs with the owner's login; set {OWNER_URL}")  # noqa: T201
+        return 1
+    try:
+        store = await DbStore.connect(env[OWNER_URL], max_size=2)
+    except (OSError, asyncpg.PostgresError) as exc:
+        print(f"not done: database not reachable ({type(exc).__name__})")  # noqa: T201
+        return 1
+    try:
+        findings = await scan_resources(store)
+        for f in findings:
+            if f.kind != CURRENT:
+                print(f"{f.account} {f.kind}")  # noqa: T201
+        print(" ".join(f"{k}={n}" for k, n in counts(findings).items()))  # noqa: T201
+        if args[0] == "lift" and confirmed:
+            done = await lift_resources(
+                store,
+                await signer_from_env(env, store),
+                operator=args[3],
+                reason=args[5],
+            )
+            print(f"lifted to version 1: {len(done)} accounts")  # noqa: T201
+        elif args[0] == "lift":
+            print("dry run, nothing done: add --confirm --operator NAME --reason TEXT")  # noqa: T201
+        return 0
+    except RegistryError as exc:
+        print(f"not done: {exc}")  # noqa: T201
+        return 1
+    finally:
+        await store.pool.close()
+
+
+LIFT_ARGS = 6
+
 PERSONS_USAGE = (
     "usage: m365-persons status\n"
     "       m365-persons lock [--confirm --operator NAME --reason TEXT]\n"
@@ -1270,6 +1325,8 @@ def command(args: list[str], env: Mapping[str, str]) -> int | None:
         return asyncio.run(remove_person_command(env, args[1:]))
     if args[:1] == ["remove-service"]:
         return asyncio.run(remove_service_command(env, args[1:]))
+    if args[:1] == ["m365-resources"]:
+        return asyncio.run(resources_command(env, args[1:]))
     if args[:1] == ["m365-persons"]:
         return asyncio.run(persons_command(env, args[1:]))
     if args[:1] == ["m365-key"]:
@@ -1455,6 +1512,7 @@ def main() -> None:  # noqa: PLR0915
 
         async def tick() -> None:
             await registry.flush_refusals()
+            await registry.scan_resources()
             if registry.persons is not None:
                 await registry.persons.housekeeping()
 

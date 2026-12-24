@@ -38,3 +38,10 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: An account has resources that cannot be read; its hand-over is refused (409). Set them in version 1.
+      - alert: ConnectM365LegacyResources
+        expr: >-
+          sum(connect_m365_resources_accounts{kind=~"legacy-too-many|legacy-drops-entries|unreadable"}) > 0
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: An account holds older resources that version 1 cannot name in full; run m365-resources check.

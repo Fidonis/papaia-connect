@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from pathlib import Path
 from typing import Any
@@ -15,11 +16,12 @@ from memory_keys import MemoryRsa
 from memory_store import ephemeral_signer
 from test_assertion_keys_live import DSN, EXAMPLE, POLICIES, ROOT, Bao
 
+from papaia_connect import resources_check
 from papaia_connect.crypto import MasterKeys
 from papaia_connect.db import DbStore, migrate
 from papaia_connect.keyceremony import Ceremony, label_of
 from papaia_connect.m365 import Quota, Signing
-from papaia_connect.model import Application, Person, RegistryError, Target
+from papaia_connect.model import Account, Application, Person, RegistryError, Target
 from papaia_connect.registry import Registry
 from papaia_connect.sealing import recipient_key
 
@@ -394,6 +396,44 @@ def test_the_database_refuses_the_ids_after_a_use_whoever_writes() -> None:
             )
         finally:
             await owner.close()
+            await store.pool.close()
+
+    asyncio.run(go())
+
+
+def test_the_check_finds_the_older_texts_in_the_database_and_lifts_only_the_safe_one() -> None:
+    async def go() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        made: dict[str, str] = {}
+        try:
+            app = await _application(store, "r")
+            texts = {
+                "legacy-too-many": json.dumps([f"m{i}@example.test" for i in range(150)]),
+                "legacy": json.dumps({"mailboxes": ["a@example.test"]}),
+            }
+            for kind, text in texts.items():
+                account = Account(
+                    uuid.uuid4().hex, app.target_id, "service:m365", kind, "", ("m365",),
+                    "dora", "", app.id, text,
+                )  # fmt: skip
+                await store.put_account(account, None)
+                made[kind] = account.id
+            found = {f.account: f.kind for f in await resources_check.scan(store)}
+            assert found[made["legacy-too-many"]] == "legacy-too-many"
+            assert found[made["legacy"]] == "legacy"
+            done = await resources_check.lift(
+                store, ephemeral_signer(), operator="ops", reason="older form"
+            )
+            assert made["legacy"] in done and made["legacy-too-many"] not in done
+            kept = {a.id: a.resources for a in await store.accounts()}
+            assert kept[made["legacy-too-many"]] == texts["legacy-too-many"]
+            assert json.loads(kept[made["legacy"]])["version"] == 1
+            # A text that changed meanwhile is not overwritten.
+            assert not await store.lift_resources(made["legacy"], texts["legacy"], "{}")
+        finally:
+            for account_id in made.values():
+                await store.delete_account(account_id)
             await store.pool.close()
 
     asyncio.run(go())

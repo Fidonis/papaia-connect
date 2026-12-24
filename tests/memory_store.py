@@ -257,6 +257,13 @@ class MemoryStore:
     async def accounts(self) -> list[Account]:
         return list(self._accounts.values())
 
+    async def lift_resources(self, account_id: str, old: str, new: str) -> bool:
+        account = self._accounts.get(account_id)
+        if account is None or account.resources != old:
+            return False
+        self._accounts[account_id] = replace(account, resources=new)
+        return True
+
     async def delete_account(self, account_id: str) -> None:
         self._accounts.pop(account_id, None)
         self._envelopes.pop(account_id, None)

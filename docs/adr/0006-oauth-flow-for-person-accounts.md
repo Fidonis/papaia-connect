@@ -47,25 +47,49 @@ Keycloak subject), not through Microsoft.
    exists. The assertion is built per request and never stored, as in ADR
    0004.
 
-2. **Start, in two steps, so that the browser binding works on every
-   installation.** Step one: `POST /api/v1/me/m365/connections` with the person's
-   own token (never a service's) names the application and the scope classes
-   wanted (decision 6) and returns a **start URL** with a one-time ticket of 256
-   random bits that lives 60 seconds. The registry stores a pending record: the
-   person's subject, the application, the scope classes, the ticket (hash only), a
-   `state` and a `nonce` of 256 random bits each (hashes only for `state`), the
-   PKCE `code_verifier` (43 to 128 characters of 256 random bits, kept sealed like
-   a credential), a second secret for the browser (decision 4), the mode (ADR 0008)
-   and an expiry of ten minutes. One pending record per person and application; a
-   new start replaces the old one. The journal gets `m365.connect.started` with the
-   application, the mode and the redirect URI used (the URI names no person).
-   Step two: the interface sends the **browser** to the start URL (a top-level
-   navigation, not a background request). The registry exchanges the ticket once,
-   sets the cookie of decision 4 in that first-party response and answers a
-   redirect to the authorization URL, which carries `response_type=code`,
+2. **Start, in three legs, the second of which proves the browser is the
+   person's.** A one-time ticket alone binds nothing: whoever opens the start URL
+   gets the cookie of decision 4, so an attacker could hand a victim a fresh start
+   URL and the victim's browser would carry the flow. The start therefore ties the
+   browser to the person's **platform session** before the registry sets the
+   binding cookie.
+   *Leg 1, background request.* `POST /api/v1/me/m365/connections` with the
+   person's own token (never a service's) names the application and the scope
+   classes wanted (decision 6) and returns a start URL with a ticket of 256 random
+   bits that lives 60 seconds. The registry stores a pending record: the person's
+   subject, the application, the scope classes, the ticket (hash only), `state` and
+   `nonce` for Microsoft and a `state2`, `nonce2` and PKCE verifier for the
+   platform session check (hashes for the states, verifiers sealed like a
+   credential), the mode (ADR 0008), the phase and an expiry of ten minutes. One
+   pending record per person and application; a new start replaces the old one.
+   The journal gets `m365.connect.started` with the application, the mode and the
+   redirect URI used (the URI names no person).
+   *Leg 2, the platform session.* The interface sends the browser to the start URL
+   (a top-level navigation). The registry redeems the ticket **atomically** (one
+   statement that sets the phase and clears the ticket where it is unused and
+   unexpired and returns the record; a second use finds nothing and deletes the
+   pending record), sets the short-lived cookie `__Host-m365-bind` (decision 4),
+   and redirects the browser to the platform's identity provider for an
+   authorization request with `prompt=none`, PKCE and its own `state2` and
+   `nonce2`, as a client of the platform realm registered for this purpose, with
+   its own exact redirect URI `https://<public host of the registry>/api/v1/m365/connect/session`.
+   The identity provider answers silently if the browser has a platform session,
+   and the registry redeems the code, validates the id token as it validates
+   tokens of persons today, and requires that `sub` equals the subject of the
+   pending record and that the cookie of this browser matches the record. Only
+   then does it rotate the cookie value to the final binding secret and redirect
+   to Microsoft. An answer of `login_required` or `interaction_required`, a `sub`
+   that differs, a missing or different cookie, an unknown or reused `state2`:
+   the pending record is deleted, nothing was sent to Microsoft, and the browser is
+   sent to the interface with a fixed result word ("sign in to the platform again
+   and retry").
+   *Leg 3, Microsoft.* The authorization request carries `response_type=code`,
    `code_challenge` with `S256`, `state`, `nonce`, `response_mode=query`, the exact
    redirect URI and the scopes. `plain` and `form_post` are never used (a
    `SameSite=Lax` cookie is not sent on a cross-site POST).
+   The start and session routes are not logged with their query strings, and every
+   response of these routes carries `Referrer-Policy: no-referrer` and
+   `Cache-Control: no-store`.
 
 3. **Redirect URI.** One URI per application, fixed by the installation:
    `https://<public host of the registry>/api/v1/m365/connect/callback`, https
@@ -76,26 +100,30 @@ Keycloak subject), not through Microsoft.
    application.
 
 4. **Binding of the callback to the person.** The callback is a navigation of the
-   browser and carries no bearer token. Three checks, all required:
-   - the `state` finds a pending record that has not expired and is used at most
-     once (the record is consumed in the same transaction that starts the
-     redemption, so a replay finds nothing);
-   - the browser presents the second secret of the record, set by the
-     response to the start navigation (decision 2) as the cookie `__Host-m365-bind`
-     with `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/` and no `Domain` (the
-     `__Host-` prefix requires `Path=/`; a cookie with a narrower path is dropped
-     by the browser), which the registry compares to the record. Without it the flow is refused. This is what stops **login CSRF**:
-     an attacker who starts a flow in their own session and sends the link to a
-     victim would otherwise connect the victim's Microsoft account to the
-     attacker's person (RFC 6749 section 10.12);
+   browser and carries no bearer token. Four checks, all required:
+   - the `state` finds a pending record in the right phase that has not expired
+     and is used at most once (the record is consumed in the same transaction that
+     starts the redemption, so a replay finds nothing);
+   - the browser presents the binding secret of the record in the cookie
+     `__Host-m365-bind` (`Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, no
+     `Domain`; the `__Host-` prefix requires `Path=/`, and a cookie with a narrower
+     path is dropped by the browser). The cookie is set in leg 2 in the browser that
+     redeemed the ticket, is only valid for the session check until `sub` has
+     matched, and is replaced by a new value at that moment, so a value seen
+     earlier opens nothing;
+   - the platform session check of leg 2 succeeded for this record, which proves
+     that the browser that continues to Microsoft belongs to the person who
+     started the flow (this is what stops **login CSRF**, RFC 6749 section 10.12:
+     an attacker's flow cannot be carried by a victim's browser, because the victim's
+     platform session says another `sub`);
    - after redemption, `tid` and `oid` of the signed id token are compared with
      what is expected for the person (decision 5).
-   Because the cookie is set in a response to a navigation to the registry's own
-   host, it is a first-party cookie whether or not that host is the host of the
-   interface, and `SameSite=Lax` sends it on the top-level `GET` that brings the
-   browser back from Microsoft. No installation precondition on hosts is needed;
-   the registry's public host must be reachable by the person's browser, which the
-   redirect URI requires anyway. The cookie is deleted at the callback.
+   The cookie is first-party in every installation, because it is set in a
+   response to a navigation to the registry's own host, whether or not that host is
+   the host of the interface; `SameSite=Lax` sends it on the top-level `GET` that
+   brings the browser back. The registry's public host must be reachable by the
+   person's browser, which the redirect URI requires anyway. The cookie is deleted
+   at the callback.
 
 5. **Which `tid` and `oid` are expected.** The id token is validated: signature
    against the key set of the sign-in service for the tenant of the application,
@@ -208,17 +236,52 @@ Keycloak subject), not through Microsoft.
   every right and a compromised caller can use all of them. Rejected for classes.
 - **Mode with `prompt=none` only.** See ADR 0008.
 
+- **Drop the confirmation path and accept links only.** Removes the need for the
+  session check and the second client, but an installation without federation of
+  the identity provider could not connect anyone. Kept as the fallback if the core
+  will not register a client of the platform realm for the registry; it narrows
+  installations, it does not change the flow.
+- **Bind by network address or by a fingerprint of the browser.** Unreliable behind
+  proxies and mobile networks. Rejected.
+- **A ticket bound to nothing (the previous draft).** Reopens login CSRF; see
+  decision 2.
+
 ## Security considerations
 
-- **Login CSRF and account substitution** are the main risks of this flow and are
-  answered by decisions 4 and 5. `state` alone does not stop an attacker who
-  starts the flow themselves; the browser secret and the expected `oid` do.
+- **Login CSRF and account substitution** are the main risks of this flow. `state`
+  alone does not stop an attacker who starts the flow themselves; the platform
+  session check, the binding cookie and the expected `oid` do. Walk-through:
+  - *Attacker sends the victim a fresh start URL.* The victim's browser redeems the
+    ticket, then the session check yields the victim's `sub`, which differs from the
+    attacker's pending subject: the record is deleted, nothing goes to Microsoft.
+  - *Ticket handed on.* Whoever redeems it first gets the cookie; the session check
+    then binds the flow to that browser's platform session. A ticket is worthless to
+    anyone whose session is not the person's, and a second use deletes the record.
+  - *Attacker redeems the ticket in their own browser and forwards a later leg to
+    the victim* (the session callback URL with a code, or the Microsoft
+    authorization URL): the victim's browser lacks the cookie of the attacker's
+    browser, so the registry refuses the session callback and the Microsoft
+    callback alike.
+  - *Session fixation:* the cookie value is random per record, `__Host-` stops a
+    sibling host from planting one, and it is rotated after the `sub` match, so a
+    planted or leaked early value opens nothing.
+  - *Two browsers of the same person:* the browser that opens the start URL is the
+    one that is bound; if the person starts in one browser and the navigation runs
+    in another where they are also signed in, that other browser is bound, which is
+    the person's own and harmless.
+  - *Expired platform session:* `prompt=none` fails, the flow ends cleanly with the
+    result word, the person signs in again and retries; no state remains but a
+    deleted record.
+  Residual: an attacker who already holds the victim's platform session or token
+  is out of scope of this flow; and the confirmation of an unlinked `oid`
+  (decision 5) still protects against slips only.
 - **Phishing of the consent dialog.** The dialog is Microsoft's, for the
   customer's own single-tenant application. An attacker's own application with a
   similar name is a matter of the customer's consent policy (verified publishers,
   administrator consent), which this ADR names in the operator guide and does not
-  control. A forged link to this flow starts with the person's own token and the
-  browser secret, so it cannot be built by a third party.
+  control. A forged link to this flow starts with the person's own token and ends only in
+  the browser of that person's platform session, so it cannot be built by a third
+  party.
 - **Compromised add-on.** It does not take part in the flow. It can ask for a
   start only with a person's token, which it does not have for connecting (a gate
   exchange is for use, ADR 0002; the start route accepts a person's own token
@@ -245,30 +308,38 @@ Keycloak subject), not through Microsoft.
   catalog entries for the new routes.
 - The Me area gets a call that obtains the start URL, a navigation to it, and a
   page for the result word (outside this repository).
+- The platform realm gets a client for the registry's session check with its own
+  redirect URI (a change in the core's identity setup, outside this repository);
+  the registry already validates the realm's tokens, so no new trust is added.
 - The customer registers one redirect URI and, if it wants no dialog, grants
   consent for the organisation and requires assignment.
 - Tests: a callback without the browser secret, with a used or foreign `state`,
   with another `oid`, another `tid`, a wrong `nonce`, an expired id token, an
-  expired pending record, a redirect URI that differs by a character, and a
-  start with a service's token are all refused and leave no grant; the verifier,
+  expired pending record, a redirect URI that differs by a character, a ticket used
+  twice or by a browser with another platform session, a session callback without
+  the cookie, a platform session of another subject, an expired platform session,
+  and a start with a service's token are all refused and leave no grant; the verifier,
   code and tokens are in no log.
 
 ## Open questions
 
-1. **Does the platform's proxy serve the registry's public host and path to a
+1. **Can the core register a client of the platform realm for the session check,**
+   and does its single sign-on session last long enough for `prompt=none` to be the
+   normal case? If not, the fallback of the alternatives (links only) applies.
+2. **Does the platform's proxy serve the registry's public host and path to a
    browser** (the start navigation and the callback)? Expected yes; the redirect
    URI needs it.
-2. **Where does the expected `oid` come from** when the identity provider knows
+3. **Where does the expected `oid` come from** when the identity provider knows
    the link: a claim in the person's token, or a read of the identity provider?
    Depends on the federation (ADR 0008).
-3. **Is the id token of the code redemption signed with a key set the registry can
+4. **Is the id token of the code redemption signed with a key set the registry can
    fetch from the one host,** and does the egress of ADR 0005 decision 7 cover that
    path? Expected yes; not yet shown.
-4. **Which of the permission classes need administrator consent** in a customer's
+5. **Which of the permission classes need administrator consent** in a customer's
    tenant, and which does the customer want to allow? Read at set-up.
-5. **Does the id token of a guest carry an `idp` that differs from the issuer?**
+6. **Does the id token of a guest carry an `idp` that differs from the issuer?**
    Documented for the claim; to be confirmed.
-6. **Do refresh and id token of a federated person look the same** as those of a
+7. **Do refresh and id token of a federated person look the same** as those of a
    cloud-only person? The refresh-token page lists lifetimes by federation type;
    for confidential clients all are 90 days except e-mail one-time passcodes (24
    hours). Not tried here.

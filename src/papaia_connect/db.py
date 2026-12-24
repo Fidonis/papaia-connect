@@ -43,6 +43,9 @@ MIGRATE_LOCK = 0x7061_7061_6961_0001
 JOURNAL_LOCK = 0x7061_7061_6961_0002
 EXPORT_LOCK = 0x7061_7061_6961_0003
 QUOTA_LOCK = 0x7061_7061_6961_0004
+# Shared by every step that makes or renews a person's connection, exclusive for the operator's
+# lock: whichever comes second waits for the first to commit and then sees its result.
+PERSON_LOCK = 0x7061_7061_6961_0005
 # First key of the advisory locks of the ceremony of one application (second: its hash).
 CEREMONY_LOCK = 0x7061_7061
 SESSION = {
@@ -876,9 +879,11 @@ class DbStore:
         return None if r is None else _grant(r)
 
     async def _unlocked(self) -> None:
-        """Read the lock with a shared row lock: the operator's change waits for this step, and
-        a step that starts after it sees the lock."""
-        locked = await self._db().fetchval("SELECT locked FROM m365_person_lock WHERE id FOR SHARE")
+        """Read the lock under a shared advisory lock: the operator's lock waits for this step,
+        and a step that starts after it sees the lock. (A row lock would need the right to
+        update the row, which only the owner's login has.)"""
+        await self._db().execute("SELECT pg_advisory_xact_lock_shared($1)", PERSON_LOCK)
+        locked = await self._db().fetchval("SELECT locked FROM m365_person_lock WHERE id")
         if locked:
             raise RegistryError("CONNECT-STATE", "connections of persons are locked")
 
@@ -1038,7 +1043,9 @@ class DbStore:
 
     async def lock_persons(self, now: float, operator: str, reason: str) -> tuple[int, int]:
         async with self.atomic():
-            # The flag first: it takes the row that a connection being made holds shared.
+            # The exclusive lock first: it waits for a connection being made and holds off the
+            # next one until this step has committed.
+            await self._db().execute("SELECT pg_advisory_xact_lock($1)", PERSON_LOCK)
             await self.set_person_lock(True, operator, reason, now)
             rows = await self._db().fetch(
                 "UPDATE m365_person_grants SET state = 'locked', lease_id = NULL,"

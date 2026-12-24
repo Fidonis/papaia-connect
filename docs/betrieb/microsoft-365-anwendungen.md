@@ -299,3 +299,8 @@ Laufzeit (meist etwa eine Stunde). Das Kontingent erkennt und stoppt einen
 Dienst, der zu oft fragt; es begrenzt nicht den Schaden einer einzelnen
 Zusicherung. Schalten Sie an den Audit-Geräten des Schlüsseldienstes kein
 `log_raw` ein.
+
+## Anwendungen für Personen
+
+`kind: person` legt eine Anwendung für die Anmeldung von Personen an (nur delegierte Rechte);
+ihre Zusicherung wird nie an einen Dienst übergeben. Siehe `microsoft-365-personen.md`.

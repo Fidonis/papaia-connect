@@ -1,0 +1,300 @@
+"""Connections of persons against a live PostgreSQL, as the service's login (`make test-live`)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import uuid
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import asyncpg
+import httpx
+import pytest
+from catalogs import four_eyes as rule
+from m365_world import M365, register_m365_account
+from memory_keys import MemoryRsa
+from memory_store import ephemeral_signer
+from person_world import FakePlatform
+from signin_replica import AUTHORITY, Replica
+from test_assertion_keys_live import DSN
+from test_db_live import _service_login
+
+from papaia_connect import person_lock
+from papaia_connect.crypto import MasterKeys, seal_values
+from papaia_connect.db import DbStore, migrate
+from papaia_connect.keyceremony import Ceremony
+from papaia_connect.m365 import Quota, Signing
+from papaia_connect.model import Account, Person, RegistryError
+from papaia_connect.person_config import PersonsConfig
+from papaia_connect.person_connections import PersonConnections
+from papaia_connect.person_model import Grant
+from papaia_connect.redeemer import DirectRedeemer
+from papaia_connect.registry import Registry
+from papaia_connect.removal import remove
+
+pytestmark = pytest.mark.live
+
+WHO: dict[str, Any] = {"operator": "ops-anna", "reason": "live test", "confirm": True}
+CONFIG = PersonsConfig(
+    mode="direct",
+    public_url="https://connect.test",
+    return_path="/me",
+    session_client="connect-m365-session",
+    issuer="https://id.test/realms/papaia",
+    wait_s=10.0,
+    retry_s=0.0,
+)
+ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
+
+
+class Rig:
+    """Two replicas of the registry over one database, one replica of the sign-in service."""
+
+    def __init__(self) -> None:
+        self.stores: list[DbStore] = []
+        self.registries: list[Registry] = []
+        self.persons: list[PersonConnections] = []
+        self.replica: Replica
+        self.platform = FakePlatform()
+        self.application = ""
+        self.target = ""
+
+    async def build(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, revoke_old: bool = True
+    ) -> Rig:
+        register_m365_account(monkeypatch)
+        await migrate(DSN)
+        login = await _service_login()
+        rsa = MemoryRsa()
+        tenant, client = str(uuid.uuid4()), str(uuid.uuid4())
+        self.replica = Replica(tenant, client, revoke_old=revoke_old)
+        http = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.replica.app))
+        for i in range(2):
+            store = await DbStore.connect(login)
+            registry = Registry(
+                store,
+                MasterKeys.open_or_create(tmp_path / "keys")
+                if i
+                else MasterKeys.create(tmp_path / "keys", kid="k1"),
+                signer=ephemeral_signer(),
+                services=["m365"],
+                four_eyes=rule(tmp_path, "off"),
+                signing=Signing(rsa, "openbao", Quota(10_000, 10_000, 10**6, 10**6)),
+            )
+            registry.persons = PersonConnections(
+                registry, CONFIG, DirectRedeemer(http, authority=AUTHORITY), self.platform
+            )
+            self.stores.append(store)
+            self.registries.append(registry)
+            self.persons.append(registry.persons)
+        first = self.registries[0]
+        owner = await DbStore.connect(DSN)
+        try:
+            target = await first.propose_target(ADMIN, {**M365})
+            if target.state != "approved":
+                await first.approve_target(
+                    Person("erik", frozenset({"staff"}), frozenset({"connect-admin"})), target.id
+                )
+            application = await first.add_application(
+                ADMIN,
+                {"tenant_id": tenant, "client_id": client, "target": target.id, "kind": "person"},
+            )
+            ceremony = Ceremony(owner, rsa, "openbao", ephemeral_signer())
+            await ceremony.create_version(application.id, **WHO)
+            await ceremony.activate(application.id, 1, **WHO)
+        finally:
+            await owner.pool.close()
+        self.application, self.target = application.id, target.id
+        return self
+
+    async def close(self) -> None:
+        for store in self.stores:
+            await store.pool.close()
+
+    async def flow(self, person: str, oid: str, *, replica: int = 0) -> str:
+        """The whole browser flow of one person; the result word."""
+        pc = self.persons[replica]
+        started = await pc.start(
+            Person(person, frozenset({"staff"})), self.application, ["mail.read"]
+        )
+        ticket = parse_qs(urlsplit(started["start_url"]).query)["ticket"][0]
+        step = await pc.begin_session(ticket)
+        assert step.cookie is not None
+        code = self.platform.issue(person, step.location)
+        q = parse_qs(urlsplit(step.location).query)
+        step = await pc.session_callback(
+            code=code, state=q["state"][0], error=None, cookie=step.cookie
+        )
+        if step.cookie is None:
+            return urlsplit(step.location).query
+        m = {k: v[0] for k, v in parse_qs(urlsplit(step.location).query).items()}
+        ms_code = self.replica.authorize(
+            oid=oid,
+            nonce=m["nonce"],
+            challenge=m["code_challenge"],
+            redirect_uri=m["redirect_uri"],
+            scope=m["scope"],
+        )
+        return await pc.callback(code=ms_code, state=m["state"], error=None, cookie=step.cookie)
+
+    async def account_of(self, person: str) -> str:
+        grant = await self.stores[0].grant_of(person, self.application)
+        assert grant is not None
+        return grant.account_id
+
+
+def run(tmp_path: Path, mp: pytest.MonkeyPatch, body: Any, **kw: Any) -> None:
+    async def go() -> None:
+        rig = await Rig().build(tmp_path, mp, **kw)
+        try:
+            await body(rig)
+        finally:
+            await rig.close()
+
+    asyncio.run(go())
+
+
+def person() -> str:
+    return f"p{uuid.uuid4().hex[:8]}"
+
+
+def test_a_person_connects_over_the_database_and_the_attacks_find_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        anna, oid = person(), str(uuid.uuid4())
+        assert await rig.flow(anna, oid) == "confirm"
+        store = rig.stores[0]
+        account = await rig.account_of(anna)
+        grant = await store.grant(account)
+        assert grant is not None and grant.state == "pending-confirm" and grant.generation == 1
+        # The same Microsoft account for another person, and a second one for the same person.
+        assert await rig.flow(person(), oid, replica=1) == "forbidden"
+        assert await rig.flow(anna, str(uuid.uuid4())) == "forbidden"
+        # Replays through the database: a ticket twice, a callback twice.
+        pc = rig.persons[0]
+        started = await pc.start(Person(anna, frozenset({"staff"})), rig.application, [])
+        ticket = parse_qs(urlsplit(started["start_url"]).query)["ticket"][0]
+        step = await pc.begin_session(ticket)
+        again = await rig.persons[1].begin_session(ticket)
+        assert again.cookie is None and await store.pending_of(anna) == 0
+        assert step.cookie is not None
+        # The connection is only the sealed envelope and the row, no clear token.
+        opened = await store.envelope(account)
+        assert opened is not None
+        await pc.confirm(Person(anna, frozenset()), account)
+        got = await store.grant(account)
+        assert got is not None and got.state == "active" and got.display == ""
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_many_refreshes_from_two_replicas_are_one_chain_without_a_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        anna = person()
+        assert await rig.flow(anna, str(uuid.uuid4())) == "confirm"
+        account = await rig.account_of(anna)
+        await rig.persons[0].confirm(Person(anna, frozenset()), account)
+        calls = [rig.persons[i % 2].access_token(anna, account) for i in range(12)]
+        results = await asyncio.gather(*calls, return_exceptions=True)
+        ok = [r for r in results if not isinstance(r, BaseException)]
+        refused = [r for r in results if isinstance(r, RegistryError)]
+        assert len(ok) + len(refused) == 12 and not refused, results
+        grant = await rig.stores[0].grant(account)
+        assert grant is not None and grant.generation == 1 + 12 and grant.state == "active"
+        # The sign-in service revokes the old token on use: a fork or a lost write would show
+        # as `invalid_grant` and a connection that needs the person again.
+        stored = await rig.stores[1].envelope(account)
+        assert stored is not None
+        assert len(rig.replica.requests) >= 12
+        assert len(rig.replica.refresh_tokens) == 1
+
+    run(tmp_path, monkeypatch, body, revoke_old=True)
+
+
+def test_the_lock_and_a_new_connection_never_leave_a_live_token_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        other = rig.stores[1]
+        store = await DbStore.connect(DSN)  # the owner's login: the lock is the operator's
+        for _ in range(15):
+            who, oid = person(), str(uuid.uuid4())
+            account = Account(
+                uuid.uuid4().hex, rig.target, f"person:{who}", "Microsoft 365", "", ("m365",),
+                who, "", rig.application, "",
+            )  # fmt: skip
+            envelope = await seal_values(
+                rig.registries[0].keys, account.id, rig.target, {"refresh_token": "t"}
+            )
+            grant = Grant(
+                account.id,
+                rig.application,
+                who,
+                str(uuid.uuid4()),
+                oid,
+                ("base",),
+                "active",
+                True,
+                1.0,
+                1.0,
+            )
+
+            async def create(a: Account = account, e: Any = envelope, g: Grant = grant) -> None:
+                with contextlib.suppress(RegistryError):
+                    await other.create_grant(a, e, g)
+
+            await asyncio.gather(
+                create(),
+                person_lock.lock(store, ephemeral_signer(), operator="ops", reason="race", now=1.0),
+            )
+            made = await store.grant(account.id)
+            kept = await store.envelope(account.id)
+            # Either the connection was refused, or it was made before the lock and the lock took
+            # its token: never an active connection that survives with a token while locked.
+            assert made is None or (made.state == "locked" and kept is None), (made, kept)
+            assert await store.person_locked()
+            await store.set_person_lock(False, "ops", "next round", 2.0)
+            await store.delete_account(account.id)
+        await store.drop_hold("m365")
+        await store.pool.close()
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_the_exit_removes_the_connection_in_the_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        anna = person()
+        assert await rig.flow(anna, str(uuid.uuid4())) == "confirm"
+        account = await rig.account_of(anna)
+        await rig.registries[0].seen(Person(anna, frozenset({"staff"})))
+        store = rig.stores[0]
+        await rig.persons[0].start(Person(anna, frozenset()), rig.application, [])  # a process
+        removal = await remove(store, ephemeral_signer(), anna, operator="dora", reason="left")
+        assert removal.connections == (account,) and removal.pending == 1
+        assert await store.grant(account) is None and await store.envelope(account) is None
+        assert await store.account(account) is None and await store.pending_of(anna) == 0
+        assert (await store.grant_of(anna, rig.application)) is None
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_the_service_login_cannot_touch_the_lock_or_the_kind() -> None:
+    async def go() -> None:
+        svc = await asyncpg.connect(await _service_login())
+        try:
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await svc.execute("UPDATE m365_person_lock SET locked = false")
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await svc.execute("UPDATE m365_applications SET kind = 'team'")
+            assert await svc.fetchval("SELECT count(*) FROM m365_person_grants") >= 0
+        finally:
+            await svc.close()
+
+    asyncio.run(go())

@@ -38,6 +38,7 @@ from papaia_connect.keyceremony import (
 )
 from papaia_connect.m365 import Signing, quota_from_env, upkeep
 from papaia_connect.model import RegistryError
+from papaia_connect.person_config import ConfigError, persons_config
 from papaia_connect.registry import Registry
 from papaia_connect.removal import (
     plan_removal,
@@ -1249,6 +1250,13 @@ def main() -> None:  # noqa: PLR0915
     code = command(sys.argv[1:], env)
     if code is not None:
         sys.exit(code)
+    try:
+        persons = persons_config(env)
+    except ConfigError as exc:
+        print(f"not started: {exc} is wrong")  # noqa: T201
+        sys.exit(2)
+    if persons.on:
+        logging.getLogger(__name__).info("connections of persons to m365: %s", persons.mode)
     dsn = env["CONNECT_DB_URL"]
     # Migrations run as the owner of the schema in the init container
     # (`migrate`); the service itself as a member of connect_app, which

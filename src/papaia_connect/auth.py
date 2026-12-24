@@ -25,7 +25,11 @@ import httpx
 import jwt
 
 from papaia_connect.api import Caller
-from papaia_connect.service_accounts import check_gates, check_service_clients
+from papaia_connect.service_accounts import (
+    PLATFORM_ACCOUNTS,
+    ServiceAccounts,
+    check_gates,
+)
 
 ALGORITHMS = ["RS256", "PS256", "ES256", "ES384", "PS384", "EdDSA"]
 FETCH_TIMEOUT_S = 3.0
@@ -71,12 +75,14 @@ class TokenVerifier:
         person_clients: set[str] | frozenset[str],
         service_clients: Mapping[str, str],
         delegate_clients: Mapping[str, str] | None = None,
+        known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
     ) -> None:
-        check_service_clients(service_clients)
+        known_accounts.check_service_clients(service_clients)
         check_gates(delegate_clients or {})
         self.issuer, self.audience, self.keys = issuer, audience, keys
         self.person_clients = frozenset(person_clients)
         self.service_clients = dict(service_clients)
+        self.known_accounts = known_accounts
         # Gates of services that exchange a person's grant for a token meant
         # only for this registry: the person is `sub`, the service the gate's.
         self.delegate_clients = dict(delegate_clients or {})
@@ -113,7 +119,10 @@ class TokenVerifier:
             )
         if client in self.service_clients:
             caller = Caller.service(
-                self.service_clients[client], client=client, subject=str(claims["sub"])
+                self.service_clients[client],
+                client=client,
+                subject=str(claims["sub"]),
+                known_accounts=self.known_accounts,
             )
             return caller if caller.account else None
         if client in self.person_clients:

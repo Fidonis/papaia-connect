@@ -61,6 +61,7 @@ class MemoryStore:
                 set(self._ended),
                 list(self.audit_rows),
                 dict(self._persons),
+                dict(self._holds),
             )
             token = self._inside.set(True)
             try:
@@ -75,6 +76,7 @@ class MemoryStore:
                     self._ended,
                     self.audit_rows,
                     self._persons,
+                    self._holds,
                 ) = state
                 raise
             finally:
@@ -110,6 +112,15 @@ class MemoryStore:
         self._accounts.pop(account_id, None)
         self._envelopes.pop(account_id, None)
         await self.drop_mandates(account_id, ())
+
+    async def unbind_service(self, service: str) -> None:
+        for ident, account in list(self._accounts.items()):
+            if account.service_owner is None and service in account.services:
+                kept = tuple(s for s in account.services if s != service)
+                self._accounts[ident] = replace(account, services=kept)
+        for key in [k for k in self._mandates if k[1] == service]:
+            del self._mandates[key]
+            self._ended.discard(key)
 
     async def put_mandate(self, account_id: str, service: str, expires: float | None) -> None:
         self._mandates[(account_id, service)] = expires

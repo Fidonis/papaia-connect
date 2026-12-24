@@ -1,68 +1,110 @@
-"""Service accounts of the callers, from the naming register of the platform kit.
+"""Service accounts of the callers, from the naming register of the platform kit
+and from the installation register of the core.
 
 A service calls with the token of its service account; the client the token
 was issued to (`azp`) is that account's client and carries its name. The
 registry names a service in its journal and its audit rows by this service
-account, and only when the kit's register lists it as one
+account, and only when one of the registers lists it as one
 (`papaia_kit.names`, kind `service-account`, `svc-<module>-<purpose>` or an
-existing registered name such as `flow-control`). A client the register does
-not list is refused; no field of a request names an account.
+existing registered name such as `flow-control`). A client neither lists is
+refused; no field of a request names an account.
+
+The kit's register lists the accounts of the platform. The installation
+register (`installation.py`) lists those of add-ons installed from a catalog.
 
 The installation maps clients to the services persons choose for their
 accounts (`CONNECT_SERVICE_CLIENTS`, `CONNECT_DELEGATE_CLIENTS`).
-Each entry must belong to the module of its service in the register, so a
-client of one module cannot act as another.
+Each entry must belong to the module of its service, so a client of one module
+cannot act as another. An account of the platform belongs to the module
+`papaia-<service>`; an account of an installed add-on belongs to the add-on
+that bears the service's name, and never to a service of the platform. Gates
+are clients of the platform only.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 
-from papaia_kit.names import MAX_NAME_LENGTH, Kind, lookup
+from papaia_kit.names import MAX_NAME_LENGTH, InstallationRegister, Kind, lookup
+from papaia_kit.names.layers import platform_modules
 
 from papaia_connect.model import RegistryError
 
-
-def service_account(client: object) -> str | None:
-    """The registered service account of a client, or None when the register lists none."""
-    if not isinstance(client, str) or not 0 < len(client) <= MAX_NAME_LENGTH:
-        return None
-    entry = lookup(client, Kind.SERVICE_ACCOUNT)
-    return None if entry is None else entry.name
-
-
-def is_service_account(name: object) -> bool:
-    """Whether the register lists `name` as a service account."""
-    return service_account(name) is not None
+_PLATFORM_MODULES = platform_modules()
 
 
 def _module(service: str) -> str:
     return f"papaia-{service}"
 
 
-def belongs_to(account: object, service: str) -> bool:
-    """Whether `account` is a registered service account of the module of `service`."""
-    name = service_account(account)
-    entry = None if name is None else lookup(name, Kind.SERVICE_ACCOUNT)
-    return entry is not None and entry.owner == _module(service)
+def _platform_service(service: str) -> bool:
+    """Whether `service` is a module of the platform, with or without its prefix."""
+    return service in _PLATFORM_MODULES or _module(service) in _PLATFORM_MODULES
+
+
+@dataclass(frozen=True)
+class ServiceAccounts:
+    """The service accounts the registry knows: the platform's and the installed add-ons'."""
+
+    installed: InstallationRegister = field(default_factory=lambda: InstallationRegister(()))
+
+    def account(self, client: object) -> str | None:
+        """The registered service account of a client, or None when no register lists one."""
+        if not isinstance(client, str) or not 0 < len(client) <= MAX_NAME_LENGTH:
+            return None
+        entry = lookup(client, Kind.SERVICE_ACCOUNT) or self.installed.lookup(
+            client, Kind.SERVICE_ACCOUNT
+        )
+        return None if entry is None else entry.name
+
+    def belongs_to(self, account: object, service: str) -> bool:
+        """Whether `account` is a registered service account of the module of `service`."""
+        name = self.account(account)
+        if name is None:
+            return False
+        entry = lookup(name, Kind.SERVICE_ACCOUNT)
+        if entry is not None:
+            return entry.owner == _module(service)
+        own = self.installed.lookup(name, Kind.SERVICE_ACCOUNT)
+        return own is not None and own.owner == service and not _platform_service(service)
+
+    def check_service_clients(self, clients: Mapping[str, str]) -> None:
+        """Every client is a registered service account of its service's module.
+
+        Raises `CONNECT-INVALID` naming the first client that is not; the
+        registry does not start with such a configuration.
+        """
+        for client, service in clients.items():
+            if self.account(client) is None:
+                raise RegistryError(
+                    "CONNECT-INVALID", f"service client {client!r} is no registered service account"
+                )
+            if not self.belongs_to(client, service):
+                raise RegistryError(
+                    "CONNECT-INVALID",
+                    f"service account {client!r} does not belong to the module of service"
+                    f" {service!r}",
+                )
+
+
+# The accounts of the platform alone: an installation without add-on accounts.
+PLATFORM_ACCOUNTS = ServiceAccounts()
+
+
+def service_account(client: object) -> str | None:
+    """The service account of the kit's register for a client, or None."""
+    return PLATFORM_ACCOUNTS.account(client)
+
+
+def is_service_account(name: object) -> bool:
+    """Whether the kit's register lists `name` as a service account."""
+    return service_account(name) is not None
 
 
 def check_service_clients(clients: Mapping[str, str]) -> None:
-    """Every client is a registered service account of its service's module.
-
-    Raises `CONNECT-INVALID` naming the first client that is not; the
-    registry does not start with such a configuration.
-    """
-    for client, service in clients.items():
-        if not is_service_account(client):
-            raise RegistryError(
-                "CONNECT-INVALID", f"service client {client!r} is no registered service account"
-            )
-        if not belongs_to(client, service):
-            raise RegistryError(
-                "CONNECT-INVALID",
-                f"service account {client!r} does not belong to the module of service {service!r}",
-            )
+    """`ServiceAccounts.check_service_clients` against the kit's register alone."""
+    PLATFORM_ACCOUNTS.check_service_clients(clients)
 
 
 def check_gates(gates: Mapping[str, str]) -> None:

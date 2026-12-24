@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release notes are generated automatically by [release-drafter](https://github.com/release-drafter/release-drafter)
 based on merged pull requests; this file mirrors the published releases.
 
+## [Unreleased]
+
+### Added
+
+- **Service accounts of installed add-ons** (#28): the registry reads the
+  installation register of the platform core, mounted read-only at
+  `/etc/papaia/names`, and accepts the service accounts it lists for the
+  service of the add-on's name, so an add-on owns accounts and fetches them
+  like a service of the platform. A register that is not accepted stops the
+  start.
+- **Removal of an uninstalled service** (`remove-service SERVICE`): the
+  accounts of its service accounts with their credentials, its bindings on the
+  accounts of persons and teams, its mandates and a hold on it, with one
+  journal entry and one audit row. Dry run unless confirmed.
+
 ## [0.2.0] - 2026-12-23
 
 The registry takes the sources of a document ingester: further protocols and

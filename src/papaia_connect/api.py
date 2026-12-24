@@ -60,7 +60,7 @@ from papaia_connect.model import (
     Target,
 )
 from papaia_connect.registry import NONCE_MAX, Registry
-from papaia_connect.service_accounts import service_account
+from papaia_connect.service_accounts import PLATFORM_ACCOUNTS, ServiceAccounts
 
 log = logging.getLogger("papaia_connect.api")
 
@@ -106,8 +106,8 @@ class Caller:
     `client` is the client the token was issued to and `subject` the subject
     of a service's token; both only name the caller in the audit row.
     `account` is the service account of a service, taken from the naming
-    register of the kit by its client; empty when the register lists none,
-    and such a service is not signed in.
+    register of the kit, or of the installed add-ons, by its client; empty
+    when no register lists one, and such a service is not signed in.
     """
 
     kind: str
@@ -133,8 +133,15 @@ class Caller:
         )
 
     @classmethod
-    def service(cls, name: str, *, client: str = "", subject: str = "") -> Caller:
-        account = service_account(client) or ""
+    def service(
+        cls,
+        name: str,
+        *,
+        client: str = "",
+        subject: str = "",
+        known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
+    ) -> Caller:
+        account = known_accounts.account(client) or ""
         return cls("service", name, client=client, subject=subject, account=account)
 
     @classmethod

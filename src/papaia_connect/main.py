@@ -8,7 +8,7 @@ import logging
 import os
 import signal
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,22 +21,26 @@ import uvicorn
 from papaia_kit.audit.transport import ThreadedIngestTransport
 
 from papaia_connect.api import create_app
-from papaia_connect.approvals import FourEyes, SettingsFollower
+from papaia_connect.approvals import CATALOG_PATH, FourEyes, SettingsFollower
 from papaia_connect.audit import transport_from_env
 from papaia_connect.auth import TokenVerifier
 from papaia_connect.crypto import KeyProvider, MasterKeys, OpenBaoTransit
 from papaia_connect.db import DbStore, MigrationError, grant_service, migrate
+from papaia_connect.installation import NAMES_FILE, read_installed
 from papaia_connect.journal import FileSigner, OpenBaoSigner, Signer, verify_journal
 from papaia_connect.model import RegistryError
 from papaia_connect.registry import Registry
 from papaia_connect.removal import (
     plan_removal,
+    plan_service_removal,
     remove,
     valid_operator,
     valid_reason,
+    valid_service,
     valid_subject,
 )
-from papaia_connect.service_accounts import check_gates, check_service_clients
+from papaia_connect.removal import remove_service as remove_held_by_service
+from papaia_connect.service_accounts import PLATFORM_ACCOUNTS, ServiceAccounts, check_gates
 from papaia_connect.store import Store
 from papaia_connect.tls import openssl_conf_for, server_context
 from papaia_connect.worm import (
@@ -617,15 +621,17 @@ REMOVE_USAGE = (
 REMOVE_FLAGS = {"--dry-run": False, "--confirm": False, "--operator": True, "--reason": True}
 
 
-def remove_person_args(args: list[str]) -> tuple[str, dict[str, str]] | None:
-    """(subject, options) of `remove-person`, or None when they do not fit.
+def _removal_args(
+    args: list[str], valid_name: Callable[[str], str]
+) -> tuple[str, dict[str, str]] | None:
+    """(name, options) of a removal command, or None when they do not fit.
 
     Every option once; `--confirm` needs operator and reason and excludes
-    `--dry-run`; subject, operator and reason are checked as the removal checks them.
+    `--dry-run`; name, operator and reason are checked as the removal checks them.
     """
     if not args:
         return None
-    subject, rest, options = args[0], args[1:], {}
+    name, rest, options = args[0], args[1:], {}
     while rest:
         flag = rest.pop(0)
         if flag not in REMOVE_FLAGS or flag in options:
@@ -641,14 +647,19 @@ def remove_person_args(args: list[str]) -> tuple[str, dict[str, str]] | None:
     ):
         return None
     try:
-        valid_subject(subject)
+        valid_name(name)
         if "--operator" in options:
             valid_operator(options["--operator"])
         if "--reason" in options:
             valid_reason(options["--reason"])
     except RegistryError:
         return None
-    return subject, options
+    return name, options
+
+
+def remove_person_args(args: list[str]) -> tuple[str, dict[str, str]] | None:
+    """(subject, options) of `remove-person`, or None when they do not fit."""
+    return _removal_args(args, valid_subject)
 
 
 async def remove_person(store: Store, signer: Signer, args: list[str]) -> int:
@@ -684,13 +695,14 @@ async def remove_person(store: Store, signer: Signer, args: list[str]) -> int:
     return 0
 
 
-async def remove_person_command(env: Mapping[str, str], args: list[str]) -> int:
-    """`remove-person` with the owner's login, as `migrate`; arguments are checked first."""
-    if remove_person_args(args) is None:
-        print(REMOVE_USAGE)  # noqa: T201
-        return 2
+async def _with_owner_login(
+    env: Mapping[str, str],
+    command_name: str,
+    run: Callable[[Store, Signer], Coroutine[Any, Any, int]],
+) -> int:
+    """A removal with the owner's login, as `migrate`; the signer of the journal marks."""
     if not env.get(OWNER_URL):
-        print(f"not removed: remove-person runs with the owner's login; set {OWNER_URL}")  # noqa: T201
+        print(f"not removed: {command_name} runs with the owner's login; set {OWNER_URL}")  # noqa: T201
         return 1
     try:
         store = await DbStore.connect(env[OWNER_URL], max_size=2)
@@ -699,12 +711,99 @@ async def remove_person_command(env: Mapping[str, str], args: list[str]) -> int:
         return 1
     try:
         signer = await signer_from_env(env, store)
-        return await remove_person(store, signer, args)
+        return await run(store, signer)
     except RegistryError as exc:
         print(f"not removed: {exc}")  # noqa: T201
         return 1
     finally:
         await store.pool.close()
+
+
+async def remove_person_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`remove-person` with the owner's login; arguments are checked first."""
+    if remove_person_args(args) is None:
+        print(REMOVE_USAGE)  # noqa: T201
+        return 2
+    return await _with_owner_login(
+        env, "remove-person", lambda store, signer: remove_person(store, signer, args)
+    )
+
+
+REMOVE_SERVICE_USAGE = (
+    "usage: remove-service SERVICE [--dry-run]\n"
+    "       remove-service SERVICE --confirm --operator NAME --reason TEXT\n"
+    "SERVICE is the name in CONNECT_SERVICE_CLIENTS (flow), not the module (papaia-flow)."
+)
+
+
+def configured_services(env: Mapping[str, str]) -> frozenset[str]:
+    """The services the installation still maps a client or a gate to."""
+    return frozenset(
+        service
+        for name in ("CONNECT_SERVICE_CLIENTS", "CONNECT_DELEGATE_CLIENTS")
+        for service in _pairs(env.get(name, "")).values()
+    )
+
+
+async def remove_service(
+    store: Store, signer: Signer, args: list[str], *, configured: frozenset[str]
+) -> int:
+    """`remove-service`: a dry run unless confirmed; prints counts and ids, never a value.
+
+    A service the installation still maps a client to is not removed: its new
+    accounts would name it again.
+    """
+    parsed = _removal_args(args, valid_service)
+    if parsed is None:
+        print(REMOVE_SERVICE_USAGE)  # noqa: T201
+        return 2
+    service, options = parsed
+    still = (
+        f"{service} is still configured (CONNECT_SERVICE_CLIENTS or CONNECT_DELEGATE_CLIENTS);"
+        " take it out and restart the registry first"
+    )
+    if "--confirm" not in options:
+        planned = await plan_service_removal(store, service)
+        if planned.empty:
+            print(f"nothing to remove for service {service}")  # noqa: T201
+            return 0
+        print(f"dry run, nothing removed: {planned.counts()}")  # noqa: T201
+        for account_id in planned.accounts:
+            print(f"  remove account {account_id}")  # noqa: T201
+        for account_id in planned.unbound:
+            print(f"  take the service from account {account_id}")  # noqa: T201
+        if service in configured:
+            print(f"a confirmed run is refused: {still}")  # noqa: T201
+        print("to remove: add --confirm --operator NAME --reason TEXT")  # noqa: T201
+        return 0
+    if service in configured:
+        print(f"not removed: {still}")  # noqa: T201
+        return 1
+    try:
+        removal = await remove_held_by_service(
+            store, signer, service, operator=options["--operator"], reason=options["--reason"]
+        )
+    except RegistryError as exc:
+        print(f"not removed: {exc}")  # noqa: T201
+        return 1
+    if removal.empty:
+        print(f"nothing to remove for service {service}")  # noqa: T201
+        return 0
+    print(f"removed: {removal.counts()}")  # noqa: T201
+    return 0
+
+
+async def remove_service_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`remove-service` with the owner's login; arguments are checked first."""
+    if _removal_args(args, valid_service) is None:
+        print(REMOVE_SERVICE_USAGE)  # noqa: T201
+        return 2
+    configured = configured_services(env)
+    return await _with_owner_login(
+        env,
+        "remove-service",
+        lambda store, signer: remove_service(store, signer, args, configured=configured),
+    )
 
 
 def command(args: list[str], env: Mapping[str, str]) -> int | None:
@@ -728,6 +827,8 @@ def command(args: list[str], env: Mapping[str, str]) -> int | None:
         return asyncio.run(migrate_command(env))
     if args[:1] == ["remove-person"]:
         return asyncio.run(remove_person_command(env, args[1:]))
+    if args[:1] == ["remove-service"]:
+        return asyncio.run(remove_service_command(env, args[1:]))
     return None
 
 
@@ -750,14 +851,30 @@ async def service_store(env: Mapping[str, str], dsn: str) -> DbStore:
     return store
 
 
-def registered_callers(services: Mapping[str, str], gates: Mapping[str, str]) -> None:
-    """Stop the start unless the kit's naming register lists every caller.
+def installed_accounts(env: Mapping[str, str], *, path: str | Path = NAMES_FILE) -> ServiceAccounts:
+    """The service accounts of the platform and of installed add-ons; exit 1 when the
+    installation register of the core is not accepted."""
+    catalog = Path(env.get("CONNECT_PLATFORM_CATALOG", "") or CATALOG_PATH)
+    try:
+        return ServiceAccounts(read_installed(path, also=catalog))
+    except RegistryError as exc:
+        start_log.error("not started: %s", exc)
+        raise SystemExit(1) from None
 
-    Service clients must be service accounts, gates clients with token
-    exchange, each of the module of its service; exit 1 otherwise.
+
+def registered_callers(
+    services: Mapping[str, str],
+    gates: Mapping[str, str],
+    known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
+) -> None:
+    """Stop the start unless the registers list every caller.
+
+    Service clients must be service accounts of the kit's register or of an
+    installed add-on, gates clients with token exchange of the kit's register,
+    each of the module of its service; exit 1 otherwise.
     """
     try:
-        check_service_clients(services)
+        known_accounts.check_service_clients(services)
         check_gates(gates)
     except RegistryError as exc:
         start_log.error("not started: %s", exc)
@@ -789,7 +906,8 @@ def main() -> None:
     four_eyes = FourEyes.from_env(env)
     services = _pairs(env.get("CONNECT_SERVICE_CLIENTS", ""))
     mandate_days, person_token_services, gates = person_rules(env)
-    registered_callers(services, gates)
+    known_accounts = installed_accounts(env)
+    registered_callers(services, gates, known_accounts)
     profile = env["CONNECT_PROFILE"]
     tls = server_context(env)
     audience = env.get("CONNECT_AUDIENCE", "papaia-connect")
@@ -806,6 +924,7 @@ def main() -> None:
             person_clients=set(filter(None, env.get("CONNECT_PERSON_CLIENTS", "").split(","))),
             service_clients=services,
             delegate_clients=gates,
+            known_accounts=known_accounts,
         )
         keys = await keys_from_env(env, store, http)
         signer = await signer_from_env(env, store)
@@ -821,6 +940,7 @@ def main() -> None:
             person_token_services=person_token_services,
             # A service client is the service account it is named after.
             service_accounts=services,
+            known_accounts=known_accounts,
         )
         config = uvicorn.Config(
             create_app(registry, verifier, audience=audience),

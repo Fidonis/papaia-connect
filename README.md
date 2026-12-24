@@ -39,10 +39,11 @@ rights.
   token was issued to, and a hold of the brake the account whose call
   tripped it. The audit row carries the same account as `service_account`.
   Every client in `CONNECT_SERVICE_CLIENTS` must be a registered service
-  account of its service's module and every gate in
-  `CONNECT_DELEGATE_CLIENTS` a registered client with token exchange,
-  otherwise the registry does not start; a token of any other client is
-  refused (401). No field of a request names an account.
+  account of its service's module, or of an installed add-on of the
+  service's name ([installed add-ons](#accounts-of-installed-add-ons)), and
+  every gate in `CONNECT_DELEGATE_CLIENTS` a registered client with token
+  exchange, otherwise the registry does not start; a token of any other
+  client is refused (401). No field of a request names an account.
 - **The person's own token.** A service's gate exchanges the person's
   standing grant for a token meant only for the registry
   (`CONNECT_DELEGATE_CLIENTS`); the person then comes from the token, not
@@ -568,9 +569,10 @@ no person, no gate acting as a person and no other service does. Decision
 record: [ADR 0003](docs/adr/0003-accounts-owned-by-a-service.md).
 
 **Who may own accounts.** A service account that `CONNECT_SERVICE_CLIENTS`
-maps to its service and that the naming register of papaia-kit lists for that
-service's module (`svc-<module>-<purpose>`). The account's owner is
-`service:<service account>`.
+maps to its service and that a register lists for it: the naming register of
+papaia-kit for that service's module (`svc-<module>-<purpose>`), or the
+installation register for an add-on of the service's name. The account's owner
+is `service:<service account>`.
 
 **Required setting.** A service that only reads its own accounts, such as an
 ingester, also goes into `CONNECT_PERSON_TOKEN_SERVICES`. Being a service
@@ -648,6 +650,61 @@ async with client.use_own(account_id, correlation_id=run_id) as credentials:
 The steps for operators (German):
 [`docs/betrieb/konten-fuer-dienste.md`](docs/betrieb/konten-fuer-dienste.md).
 
+### Accounts of installed add-ons
+
+An add-on installed from a catalog brings its own names, which the kit's
+register does not know. The platform core records them in the installation
+register `names-installation.json` (format `papaia.names-installation/1`) and
+mounts its folder read-only at `/etc/papaia/names`. The registry reads it once,
+at start:
+
+- **The file** is a regular file, no link, not writable by group or others, and
+  owned by root or by the account the core writes its files with (the owner of
+  the mounted folder or of the platform catalog). An installation without the
+  file has no add-on names.
+- **The names** are checked by the loader of papaia-kit: roles, service
+  accounts and audiences only (no token exchange), each in the namespace of its
+  add-on, never a name or module of the platform. A file that fails any of
+  this is refused as a whole, and the registry does not start.
+- **Who is who.** A service account listed for the add-on `acme` may be mapped
+  to the service `acme` only (`CONNECT_SERVICE_CLIENTS=svc-acme-sync=acme`),
+  never to a service of the platform and never to another add-on. Gates stay
+  clients of the platform.
+- **Default choice.** An add-on's service is a service persons may choose for
+  their accounts, and new accounts choose all services by default. An add-on
+  that only reads its own accounts goes into
+  `CONNECT_PERSON_TOKEN_SERVICES`, like every such service.
+- **Changes** to the register take effect with the next start of the registry.
+
+## Removal of a service
+
+When a service is uninstalled for good, the operator removes what the registry
+holds for it, so that a service of the same name installed later starts without
+it. Run it with the owner's login like `remove-person`, after the service left
+`CONNECT_SERVICE_CLIENTS` and `CONNECT_DELEGATE_CLIENTS` and the registry
+restarted (a confirmed run is refused while either still maps it):
+
+```sh
+python -m papaia_connect.main remove-service SERVICE
+python -m papaia_connect.main remove-service SERVICE --confirm --operator NAME --reason TEXT
+```
+
+`SERVICE` is the name in `CONNECT_SERVICE_CLIENTS` (`flow`), not the module
+(`papaia-flow`). Without `--confirm` it is a dry run that prints counts and
+account ids, never a credential, label or user name. It removes:
+
+- the accounts of its service accounts, with their credentials (encrypted
+  record and wrapped data key);
+- the service from the accounts of persons and teams; the accounts stay;
+- its mandates, ended ones included, and a hold on it.
+
+Other services, persons, targets, keys and the journal are not touched. The
+removal, one journal entry `service-removed` (service, counts, removed account
+ids, operator, reason) and one audit row (`config_changed`, writer
+`papaia-connect/remove-service`) commit together. A second run finds nothing
+and exits 0. The steps for operators (German):
+[`docs/betrieb/dienste-entfernen.md`](docs/betrieb/dienste-entfernen.md).
+
 ## Minimum standard of the credential store
 
 | Rule | How the registry keeps it |
@@ -658,6 +715,7 @@ The steps for operators (German):
 | Every use recorded | journal entry and audit row in the transaction of the hand-over; a hand-over that cannot be recorded does not happen |
 | Key change in one step | `python -m papaia_connect.main rotate-keys` |
 | Removal of a person who left | `python -m papaia_connect.main remove-person SUBJECT` (dry run; `--confirm` removes) |
+| Removal of an uninstalled service | `python -m papaia_connect.main remove-service SERVICE` (dry run; `--confirm` removes) |
 
 **Key change.** `rotate-keys` makes a new master key (key files), seals every
 stored credential again with a new data key and a new nonce under the active

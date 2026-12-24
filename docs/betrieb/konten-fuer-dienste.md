@@ -14,6 +14,19 @@ Verwaltung nicht.
   Dienstes eingetragen (`svc-<Modul>-<Zweck>`) und in
   `CONNECT_SERVICE_CLIENTS` dem Dienst zugeordnet. Sonst startet das Register
   nicht bzw. nimmt das Dienstkonto nicht als Eigentümer an.
+- **Add-ons aus einem Katalog** stehen nicht im Register von papaia-kit. Ihre
+  Namen hält der Core im Installationsregister (`names-installation.json`,
+  nur lesbar unter `/etc/papaia/names` eingebunden). Das Dienstkonto eines
+  Add-ons `acme` lässt sich nur dem Dienst `acme` zuordnen
+  (`CONNECT_SERVICE_CLIENTS=svc-acme-sync=acme`). Das Register liest die Datei
+  beim Start: eine reguläre Datei, kein Link, nicht für Gruppe oder andere
+  schreibbar, Eigentümer root oder das Konto, das die Dateien des Core
+  schreibt. Eine Datei, die das nicht erfüllt oder die der Kit ablehnt
+  (Token-Tausch, Name oder Modul der Plattform), wird als Ganzes abgelehnt und
+  das Register startet nicht. Änderungen wirken erst nach einem Neustart.
+  Neue Konten von Personen wählen standardmäßig alle Dienste, also auch den
+  eines Add-ons; ein Add-on, das nur eigene Konten liest, gehört deshalb in
+  `CONNECT_PERSON_TOKEN_SERVICES`.
 - Der Dienst steht zusätzlich in `CONNECT_PERSON_TOKEN_SERVICES`. Als
   Dienst der Plattform kann er sonst an Konten von Personen ausgewählt werden
   (neue Konten wählen standardmäßig alle Dienste) und sie über eine Vollmacht

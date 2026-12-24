@@ -72,7 +72,7 @@ def test_an_administrator_lists_and_ends_connections_without_seeing_tokens_or_ac
     assert w.call("DELETE", f"/api/v1/m365/connections/{account}", "dora").status_code == 404
 
 
-def test_the_lock_deletes_every_token_and_nothing_but_a_release_lifts_it(
+def test_the_lock_deletes_every_token_and_nothing_but_a_resume_lifts_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     w = make(tmp_path, monkeypatch)
@@ -96,7 +96,7 @@ def test_the_lock_deletes_every_token_and_nothing_but_a_release_lifts_it(
     asyncio.run(w.registry.release_service(ADMIN, "m365"))
     assert w.start("anna").status_code == 409
     asyncio.run(
-        person_lock.release(w.store, w.signer, operator="ops", reason="done", now=w.clock.now)
+        person_lock.resume(w.store, w.signer, operator="ops", reason="done", now=w.clock.now)
     )
     # Released: nobody is connected again by themselves. The person connects (generation 2);
     # one exchange makes it 3.
@@ -104,7 +104,7 @@ def test_the_lock_deletes_every_token_and_nothing_but_a_release_lifts_it(
     assert Browser(w, "anna", OID_ANNA).connect() == "connected"
     assert isinstance(w.token("anna", a), Access)
     assert asyncio.run(w.store.grant(a)).generation == 3  # type: ignore[union-attr]
-    assert w.journal("m365.persons.released")
+    assert w.journal("m365.persons.resumed")
 
 
 def test_a_lock_during_an_exchange_leaves_no_token_behind(
@@ -133,8 +133,8 @@ def test_the_lock_command_needs_its_arguments() -> None:
     assert persons_args(["lock"]) == ("lock", {})
     assert persons_args(["lock", "--confirm", "--operator", "ops", "--reason", "x y"]) is not None
     assert persons_args(["lock", "--confirm"]) is None
-    assert persons_args(["release", "--operator", "ops"]) is None
-    assert persons_args(["release", "--operator", "ops", "--reason", "done"]) is not None
+    assert persons_args(["resume", "--operator", "ops"]) is None
+    assert persons_args(["resume", "--operator", "ops", "--reason", "done"]) is not None
     assert persons_args(["status", "--confirm"]) is None
     assert persons_args(["drop"]) is None and persons_args([]) is None
     assert persons_args(["lock", "--confirm", "--operator", "a b", "--reason", "x"]) is None

@@ -1091,11 +1091,15 @@ class Registry:
         keys = await self.store.assertion_keys()
         return self.signing.render(keys, datetime.fromtimestamp(self.wall(), UTC)) + persons
 
-    async def person_assertion(self, application: Application) -> str:
+    async def person_assertion(
+        self, application: Application, person: str, account_id: str | None = None
+    ) -> str:
         """The client assertion of a person application for one request to the token endpoint.
 
         Made here, with the key of the application, and passed to whoever redeems; it is never
-        stored and never handed to a caller of the registry.
+        stored and never handed to a caller of the registry. Each one is journalled with its
+        `jti`, as the signature of a team account is: the id, the key, the person, and the
+        account where there is one (not yet, for the first exchange of a connection).
         """
         if application.kind != "person":
             raise RegistryError("CONNECT-INVALID", "application")
@@ -1116,6 +1120,17 @@ class Registry:
             host=target.host,
             fmt=application.assertion_format,
         )
+        facts = {
+            "application": application.id,
+            "jti": built.jti,
+            "key": key.label,
+            "key_version": key.inner_version,
+            "alg": built.alg,
+        }
+        if account_id:
+            facts["account"] = account_id
+        async with self.store.atomic():
+            await self._log("m365.assertion.signed", person, facts)
         return built.token
 
     async def own_signatures(

@@ -56,6 +56,7 @@ class MemoryStore:
     _pending: dict[str, Pending] = field(default_factory=dict)
     _grants: dict[str, Grant] = field(default_factory=dict)
     _person_lock: bool = False
+    _exchanges: dict[str, list[float]] = field(default_factory=dict)
     # (application, caller, time) of every counted attempt; they survive a rollback,
     # as a committed transaction of its own does.
     attempts: list[tuple[str, str, float]] = field(default_factory=list)
@@ -458,6 +459,7 @@ class MemoryStore:
         self._pending.pop(pending_id, None)
 
     async def drop_pending_of(self, person: str) -> int:
+        self._exchanges.pop(person, None)
         gone = [i for i, p in self._pending.items() if p.person == person]
         for i in gone:
             del self._pending[i]
@@ -474,6 +476,22 @@ class MemoryStore:
         for i in gone:
             del self._pending[i]
         return len(gone)
+
+    async def take_exchange(self, person: str, now: float, window: float, limit: int) -> bool:
+        seen = [t for t in self._exchanges.get(person, []) if t > now - window]
+        if len(seen) >= limit:
+            self._exchanges[person] = seen
+            return False
+        self._exchanges[person] = [*seen, now]
+        return True
+
+    async def purge_exchanges(self, before: float) -> int:
+        gone = 0
+        for person, times in list(self._exchanges.items()):
+            kept = [t for t in times if t > before]
+            gone += len(times) - len(kept)
+            self._exchanges[person] = kept
+        return gone
 
     async def grant(self, account_id: str) -> Grant | None:
         return self._grants.get(account_id)

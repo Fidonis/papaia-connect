@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import random
-import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -95,7 +94,7 @@ def test_two_refreshes_at_once_make_one_exchange_and_the_other_waits_or_is_asked
         return [*refused, await first]
 
     answers = asyncio.run(main())
-    assert isinstance(answers[0], RegistryError) and answers[0].code == "CONNECT-RATE"
+    assert isinstance(answers[0], RegistryError) and answers[0].code == "CONNECT-STATE"
     assert isinstance(answers[1], Access)
     assert w.replica.entered == 1 and grant_of(w, account).generation == 2
 
@@ -210,9 +209,7 @@ def test_a_crash_before_the_write_keeps_the_old_token_and_the_lease_ends_by_itse
     w.store.store_rotated = real  # type: ignore[method-assign]
     assert w.refresh_token_of(account) == token and grant_of(w, account).lease_id
     # The lease of a dead exchange blocks for thirty seconds, no longer.
-    assert w.token("anna", account) == "CONNECT-RATE" or isinstance(
-        w.token("anna", account), Access
-    )
+    assert w.token("anna", account) == "CONNECT-STATE"
     w.clock.now += 31
     assert isinstance(w.token("anna", account), Access)
 
@@ -240,7 +237,7 @@ def test_the_checks_before_an_exchange(tmp_path: Path, monkeypatch: pytest.Monke
     assert isinstance(w.token("anna", account, ("mail.read",)), Access)
     assert isinstance(w.token("anna", account), Access)
     assert w.token("anna", account) == "CONNECT-RATE"  # the third within the hour
-    w.registry.clock = lambda: time.monotonic() + 7200.0
+    w.clock.now += 7200.0
     assert isinstance(w.token("anna", account), Access)
     asyncio.run(w.registry.hold_service("svc-m365-graph", "m365"))
     assert w.token("anna", account) == "CONNECT-SERVICE-HELD"

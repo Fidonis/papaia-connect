@@ -46,6 +46,8 @@ QUOTA_LOCK = 0x7061_7061_6961_0004
 # Shared by every step that makes or renews a person's connection, exclusive for the operator's
 # lock: whichever comes second waits for the first to commit and then sees its result.
 PERSON_LOCK = 0x7061_7061_6961_0005
+# First key of the advisory locks of the exchange count of one person (second: its hash).
+EXCHANGE_LOCK = 0x7061_7062
 # First key of the advisory locks of the ceremony of one application (second: its hash).
 CEREMONY_LOCK = 0x7061_7061
 SESSION = {
@@ -835,6 +837,7 @@ class DbStore:
         await self._db().execute("DELETE FROM m365_person_pending WHERE id = $1", pending_id)
 
     async def drop_pending_of(self, person: str) -> int:
+        await self._db().execute("DELETE FROM m365_person_exchanges WHERE person = $1", person)
         done = await self._db().execute("DELETE FROM m365_person_pending WHERE person = $1", person)
         return int(done.rsplit(" ", 1)[-1])
 
@@ -852,6 +855,34 @@ class DbStore:
         done = await self._db().execute(
             "DELETE FROM m365_person_pending WHERE expires_at <= $1", now
         )
+        return int(done.rsplit(" ", 1)[-1])
+
+    async def take_exchange(self, person: str, now: float, window: float, limit: int) -> bool:
+        """Count one exchange of the person unless `limit` happened within `window` seconds.
+
+        The count of one person is serialised with an advisory lock, so replicas share it.
+        """
+        async with self.atomic():
+            await self._db().execute(
+                "SELECT pg_advisory_xact_lock($1::int, hashtext($2))", EXCHANGE_LOCK, person
+            )
+            await self._db().execute(
+                "DELETE FROM m365_person_exchanges WHERE person = $1 AND at <= $2",
+                person,
+                now - window,
+            )
+            seen = await self._db().fetchval(
+                "SELECT count(*) FROM m365_person_exchanges WHERE person = $1", person
+            )
+            if seen >= limit:
+                return False
+            await self._db().execute(
+                "INSERT INTO m365_person_exchanges (person, at) VALUES ($1, $2)", person, now
+            )
+            return True
+
+    async def purge_exchanges(self, before: float) -> int:
+        done = await self._db().execute("DELETE FROM m365_person_exchanges WHERE at <= $1", before)
         return int(done.rsplit(" ", 1)[-1])
 
     async def grant(self, account_id: str) -> Grant | None:

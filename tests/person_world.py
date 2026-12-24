@@ -34,6 +34,7 @@ class FakePlatform:
     def __init__(self) -> None:
         self.codes: dict[str, tuple[str, str, str, str]] = {}
         self.count = 0
+        self.checked = 0  # how often a code was redeemed
 
     def authorize_url(self, *, state: str, nonce: str, challenge: str, redirect_uri: str) -> str:
         return (
@@ -51,6 +52,7 @@ class FakePlatform:
     async def subject(
         self, *, code: str, verifier: str, redirect_uri: str, nonce_digest: str, digest: Any
     ) -> str:
+        self.checked += 1
         sub, nonce, challenge, redirect = self.codes.pop(code, ("", "", "", ""))
         if (
             not sub

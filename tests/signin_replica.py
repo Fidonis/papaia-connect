@@ -39,6 +39,7 @@ class Replica:
         self.entered = 0
         self.revoked_users: set[str] = set()
         self.omit_refresh = False  # answer a refresh without a new refresh token
+        self.refresh_pad = 0  # characters added to every refresh token issued from now on
         self.app = self._app()
 
     def _next(self, prefix: str) -> str:
@@ -88,7 +89,7 @@ class Replica:
         return code
 
     def issue(self, oid: str) -> str:
-        token = self._next("rt")
+        token = self._next("rt") + "x" * self.refresh_pad
         self.refresh_tokens[token] = oid
         return token
 

@@ -19,8 +19,12 @@ selbst auf. Falsche Einstellungen stoppen den Start:
 | `CONNECT_M365_SESSION_CLIENT` | Öffentlicher Client des Realms der Plattform für die stille Prüfung der Plattform-Sitzung; Redirect-URI `<Adresse>/api/v1/m365/connect/session`. |
 | `CONNECT_M365_RETURN_PATH` | Pfad der Oberfläche auf demselben Host, zu dem der Browser zurückkehrt (Standard `/`). |
 | `CONNECT_M365_PERSON_IDLE_DAYS` | Tage ohne erfolgreiche Nutzung, nach denen die Person neu verbinden muss (Standard 90, 1 bis 365). |
-| `CONNECT_M365_PERSON_EXCHANGES_PER_HOUR` | Höchstzahl Token-Erneuerungen je Person und Stunde (0: keine Grenze). |
+| `CONNECT_M365_PERSON_CONFIRM_DAYS` | Tage, nach denen eine nie bestätigte Verbindung samt Token endet (Standard 7, 1 bis 90). |
+| `CONNECT_M365_PERSON_EXCHANGES_PER_HOUR` | Höchstzahl Token-Erneuerungen je Person und Stunde (0: keine Grenze). Gezählt wird in der Datenbank: dieselbe Grenze für alle Replikas, auch nach einem Neustart. |
 | `CONNECT_M365_ALLOW_GUESTS` | `1` erlaubt Gäste (B2B). Standard: Gäste werden abgewiesen. |
+
+Der Identitätsdienst der Plattform (`CONNECT_OIDC_ISSUER`) muss `https` sein; `http` nimmt
+nur der Entwicklungsschalter `CONNECT_M365_PERSONS_DEV=1` an.
 
 Der Start der Verbindung und der Rückweg liegen auf **demselben Host** wie die öffentliche
 Adresse des Registers; dieser Host muss für den Browser der Person erreichbar sein. Die drei
@@ -47,14 +51,25 @@ Konto eines Dienstes kann sie nicht nennen.
    der Plattform. Nur wenn dort **dieselbe Person** angemeldet ist, ersetzt es den Cookie-Wert
    und leitet zu Microsoft weiter. Jede Abweichung löscht den Vorgang, bevor etwas an
    Microsoft geht (Schutz gegen Login-CSRF: ein Angreifer kann sein Ticket nicht in der
-   Sitzung des Opfers einlösen).
+   Sitzung des Opfers einlösen). Gelöscht wird nur, wenn der Aufrufer den Vorgang mit seinem
+   geheimen `state` belegt: wer nur die Kennung kennt (die steht in jeder Adresse), kann
+   nichts löschen und nichts ändern; solche Aufrufe werden gezählt
+   (`unproven` in `connect_m365_person_connect_total`) und nach wenigen Zeilen nicht mehr
+   protokolliert.
 3. Microsoft: Authorization-Code-Fluss mit PKCE (S256), `state`, `nonce`, genau der
    Redirect-URI. Das Register prüft Cookie und `state`, löst den Code mit einer Client-Zusicherung
    ein und validiert das id_token (Signatur, Aussteller, Zielgruppe, `nonce`, Zeiten, Mandant).
 4. Mandant und Konto werden an die Person gebunden: ein zweites Microsoft-Konto derselben
    Person und ein Konto, das einer anderen Person gehört, werden abgewiesen. Ohne Verknüpfung im
    Identitätsdienst bleibt die Verbindung `pending-confirm`, bis die Person das angezeigte Konto
-   bestätigt (`POST .../connections/{id}/confirm`).
+   bestätigt (`POST .../connections/{id}/confirm`). Eine Verbindung, die nie bestätigt wird,
+   endet nach `CONNECT_M365_PERSON_CONFIRM_DAYS` samt Token (Journal `m365.grant.revoked`,
+   `by: expired`).
+
+**Verknüpfung mit dem Identitätsdienst (noch nicht verdrahtet):** Das Register kennt die
+Stelle, an der der Identitätsdienst der Plattform das erwartete Microsoft-Konto einer Person
+nennen würde. Sie ist heute **nicht angeschlossen**. Damit läuft **jede** Verbindung über die
+Bestätigung durch die Person, und der Modus mit Verknüpfung ist noch nicht möglich.
 
 Der Browser kehrt immer mit einem festen Wort zurück (`?m365=connected`, `confirm`, `denied`,
 `session`, `invalid`, `forbidden`, `guest`, `locked`, `failed`, `unavailable`). Das Register
@@ -68,7 +83,12 @@ Widerruf oder der Austritt die Verbindung, wird das neue Token verworfen und nie
 gelöschtes wiederhergestellt. Zwei gleichzeitige Erneuerungen laufen nacheinander, nie
 zugleich. Nur eine ausdrückliche Ablehnung (`invalid_grant`, `interaction_required`,
 `consent_required`) oder die Inaktivität beendet die Verbindung (`reconnect`, Token gelöscht,
-`CONNECT-CONSENT-MISSING`); jeder andere Fehler ändert nichts (`CONNECT-KEYS`, wiederholbar).
+`CONNECT-CONSENT-MISSING`); jeder andere Fehler ändert nichts (`CONNECT-KEYS`, wiederholbar). Läuft eine Erneuerung
+derselben Verbindung noch und endet das Warten darauf (`wait_s`), antwortet das Register
+mit `CONNECT-STATE`; die Grenze je Person und Stunde meldet `CONNECT-RATE`. Jede Zusicherung,
+die das Register für eine Person signiert, steht mit ihrer `jti` im Journal
+(`m365.assertion.signed`: Anwendung, `jti`, Schlüssel, Version, Verfahren und, wo es sie
+gibt, das Konto), wie beim Konto eines Dienstes.
 Die Übergabe eines Zugangstokens an einen Aufrufer gibt es **nicht**; wer das Token einlöst
 und in welcher Form es das Register verlässt, ist offen und hier nicht festgelegt.
 
@@ -82,9 +102,9 @@ und in welcher Form es das Register verlässt, ist offen und hier nicht festgele
 - **Der Betreiber:** `python -m papaia_connect.main m365-persons lock --confirm --operator NAME
   --reason TEXT` (mit dem Login des Eigentümers, ohne `--confirm` nur eine Vorschau) löscht
   **jedes** Token, beendet offene Vorgänge, hält den Dienst `m365` an und setzt eine Sperre.
-  Bis `m365-persons release --operator NAME --reason TEXT` gibt es keine neue und keine erneuerte
+  Bis `m365-persons resume --operator NAME --reason TEXT` gibt es keine neue und keine erneuerte
   Verbindung, auch nicht durch die Freigabe des Dienstes (`/services/m365/release`), die
-  getrennt bleibt. Nach der Freigabe verbindet jede Person erneut. `status` zeigt den Stand.
+  getrennt bleibt. Nach `resume` verbindet jede Person erneut. `status` zeigt den Stand.
 - **Austritt:** `remove-person` nimmt die Verbindung und offene Vorgänge mit dem Konto; das
   Journal (`person-removed`) nennt nur Anzahl und Konto-Ids (`connections`, `connection_ids`,
   `open_processes`), nichts, was das Microsoft-Konto benennt.
@@ -95,6 +115,28 @@ Administrator des Kunden im Mandanten die Sitzungen der Person zurück
 (`revokeSignInSessions`, Recht `User.RevokeSessions.All` beim Kunden) und deaktiviert das Konto;
 das ist ein Schritt im Betrieb des Kunden, nicht des Registers. Bei Gästen wirkt das nicht:
 dort ist das Löschen im Register die einzige Sperre, die der Kunde selbst in der Hand hat.
+
+## Sicherungen und Ausgang ins Netz
+
+**Sicherungen enthalten Refresh-Tokens.** Die Datenbank hält das Refresh-Token versiegelt;
+eine Sicherung der Datenbank (auch WAL und Replikas) enthält es weiter, auch nachdem die
+Verbindung im Register endete. Wer eine Sicherung **und** den Hauptschlüssel besitzt, besitzt
+gültige Refresh-Tokens: Sie gelten bis zu 90 Tage, eine Rotation macht ältere nicht
+ungültig, und das Register kann sie bei Microsoft nicht widerrufen. Folgen für den Betrieb:
+
+- Die Aufbewahrung der Datenbanksicherungen soll **nicht länger sein als die Lebensdauer der
+  Tokens** (90 Tage), und der Hauptschlüssel gehört nicht zu denselben Sicherungen.
+- Nach einem Vorfall oder nach `lock` bleibt eine Kopie gültig, bis der Administrator des
+  Kunden die Sitzungen der betroffenen Personen zurückruft (`revokeSignInSessions`) oder die
+  Anwendung ihre Zustimmungen verliert.
+
+**Ausgehender Verkehr.** Der direkte Einlöser (`direct`) spricht nur mit
+`login.microsoftonline.com` (Token-Endpunkt und Schlüssel des Mandanten, der immer eine
+GUID ist) und mit dem Identitätsdienst der Plattform. Er übernimmt **keine** Proxy- und
+Zertifikatseinstellungen aus der Umgebung (`trust_env` aus) und folgt keinen Weiterleitungen.
+Das Netz des Registers muss diese beiden Ziele daher direkt oder über eine ausdrückliche
+Regel der Plattform erreichen; ein Pflicht-Proxy der Umgebung wird nicht stillschweigend
+benutzt.
 
 ## Auskunft und Export
 

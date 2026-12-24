@@ -1,0 +1,272 @@
+"""What a stranger who knows only the name of a process cannot do, the limit per person across
+replicas, what is kept when a rotated token is too long, and the lifetime of a connection
+nobody confirmed."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import jwt
+import person_store_checks
+import pytest
+from person_world import COOKIE, OID_ANNA, OID_BERT, Browser, PersonWorld
+from test_m365_person_rotation import grant_of, link, make
+from test_m365_signin import CLIENT, OID, TENANT, digest, run
+from test_m365_signin import make as make_replica
+
+from papaia_connect.idtoken import IdTokenError, validate_platform
+from papaia_connect.model import RegistryError
+from papaia_connect.person_connections import (
+    UNPROVEN_LOGGED,
+    Access,
+    PersonConnections,
+    pending_id_of,
+)
+
+DAY = 86400.0
+STRANGER_STATE = "{id}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+
+def _process_id(url: str) -> str:
+    ticket = parse_qs(urlsplit(url).query)["ticket"][0]
+    pid = pending_id_of(ticket)
+    assert pid is not None
+    return pid
+
+
+# --- a stranger who knows the name of a process -------------------------------------------
+
+
+def test_a_stranger_with_only_the_name_of_a_process_ends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    started = w.start().json()["start_url"]
+    pid = _process_id(started)
+    victim = Browser(w, "anna", OID_ANNA)
+    location = victim.step_start(started)
+    state2 = parse_qs(urlsplit(location).query)["state"][0]
+    assert state2.startswith(pid)
+    stranger = STRANGER_STATE.format(id=pid)
+    # The name is in every address; with it and no secret, nothing is ended or changed.
+    for url in (
+        f"/api/v1/m365/connect/session?code=x&state={stranger}",
+        f"/api/v1/m365/connect/session?error=login_required&state={stranger}",
+        f"/api/v1/m365/connect/callback?code=x&state={stranger}",
+    ):
+        for cookies in ({}, {COOKIE: "guess"}, dict(victim.cookies)):
+            r = w.raw(url, cookies)
+            assert r.status_code == 303
+    assert w.pending() == 1
+    # The person whose process it is goes on and connects.
+    back = victim.get(victim.step_platform(location)).headers["location"]
+    done = victim.get(victim.step_microsoft(back)).headers["location"]
+    assert victim.word(done) in ("confirm", "connected") and len(w.grants()) == 1
+
+
+def test_the_secret_of_the_process_with_a_wrong_cookie_still_ends_it_and_asks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    victim = Browser(w, "anna", OID_ANNA)
+    location = victim.step_start(w.start().json()["start_url"])
+    victim.cookies[COOKIE] = "not-the-cookie"
+    back = victim.get(victim.step_platform(location))
+    assert victim.word(back.headers["location"]) == "session"
+    # The right state with a wrong cookie ends the process, and the platform was not asked.
+    assert w.pending() == 0 and w.platform.checked == 0 and w.replica.requests == []
+
+
+def test_many_calls_without_the_secret_are_not_logged_without_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    started = w.start().json()["start_url"]
+    pid = _process_id(started)
+    stranger = STRANGER_STATE.format(id=pid)
+    with caplog.at_level(logging.WARNING, logger="papaia_connect.persons"):
+        for _ in range(30):
+            w.raw(f"/api/v1/m365/connect/session?code=x&state={stranger}")
+    assert w.pending() == 1
+    warnings = [r for r in caplog.records if r.name == "papaia_connect.persons"]
+    assert len(warnings) == UNPROVEN_LOGGED
+    assert pid not in caplog.text
+    # The process still works for its person after the calls.
+    assert Browser(w, "anna", OID_ANNA).step_start(started)
+
+
+# --- the check of the platform's id token ------------------------------------------------
+
+
+def test_the_id_token_of_the_platform_must_carry_the_nonce_asked_for() -> None:
+    replica, redeemer = make_replica()
+    issuer = f"https://login.microsoftonline.com/{TENANT}/v2.0"
+
+    async def keys(kid: str):  # type: ignore[no-untyped-def]
+        return await redeemer.signing_key(TENANT, kid)
+
+    def check(token: str) -> str:
+        return str(
+            run(
+                validate_platform(
+                    token,
+                    keys,
+                    issuer=issuer,
+                    client_id=CLIENT,
+                    nonce_digest=digest("n1"),
+                    digest=digest,
+                )
+            )
+        )
+
+    assert check(replica.id_token(OID, "n1")) == f"pair-{OID}"
+    for other in ("n2", ""):
+        with pytest.raises(IdTokenError):
+            check(replica.id_token(OID, other))
+    no_nonce = replica.id_token(OID, "n1")
+    claims = _without(no_nonce, replica, "nonce")
+    with pytest.raises(IdTokenError):
+        check(claims)
+
+
+def _without(token: str, replica, claim: str) -> str:  # type: ignore[no-untyped-def]
+    body = jwt.decode(token, options={"verify_signature": False})
+    body.pop(claim)
+    return jwt.encode(body, replica.key, algorithm="RS256", headers={"kid": "k1"})
+
+
+# --- the limit per person is in the database ---------------------------------------------
+
+
+def _replica_of(w: PersonWorld) -> PersonConnections:
+    """Another process on the same database: its own memory, the same store."""
+    return PersonConnections(
+        w.registry, w.config, w.redeemer, w.platform, expected_oid=link({"anna": OID_ANNA})
+    )
+
+
+def test_the_limit_per_person_holds_across_replicas_and_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, account = make(tmp_path, monkeypatch, exchanges_per_hour=3)
+    first, second = w.registry.persons, _replica_of(w)
+    assert first is not None
+
+    async def one(replica: PersonConnections) -> object:
+        try:
+            return await replica.access_token("anna", account)
+        except RegistryError as exc:
+            return exc.code
+
+    async def go() -> list[object]:
+        got = [await one(first), await one(second), await one(first)]
+        got.append(await one(second))  # the fourth in the hour, on the replica that saw one
+        got.append(await one(_replica_of(w)))  # a restart: a process that saw none
+        return got
+
+    got = asyncio.run(go())
+    assert all(isinstance(g, Access) for g in got[:3])
+    assert got[3:] == ["CONNECT-RATE", "CONNECT-RATE"]
+    # Only the exchanges made are counted: the hour passes and the person may go on.
+    w.clock.now += 3601
+    assert isinstance(asyncio.run(one(second)), Access)
+
+
+def test_the_count_of_a_refused_person_does_not_use_up_the_limit_of_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, account = make(tmp_path, monkeypatch, exchanges_per_hour=1)
+    assert isinstance(w.token("anna", account), Access)
+    assert w.token("anna", account) == "CONNECT-RATE"
+    other = w.connect_anna("bert", OID_BERT)
+    assert isinstance(w.token("bert", other), Access)
+
+
+def test_housekeeping_drops_old_counts_and_ends_connections_nobody_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch, confirm_days=7, expected=link({"bert": OID_BERT}))
+    assert Browser(w, "anna", OID_ANNA).connect() == "confirm"
+    [grant] = w.grants()
+    token = w.refresh_token_of(grant.account_id)
+    assert token
+    persons = w.registry.persons
+    assert persons is not None
+    w.clock.now += 6 * DAY
+    asyncio.run(persons.housekeeping())
+    assert [g.state for g in w.grants()] == ["pending-confirm"]
+    w.clock.now += 2 * DAY
+    asyncio.run(persons.housekeeping())
+    # The connection ends with its token; the journal names the account, not the person's.
+    assert w.grants() == [] and asyncio.run(w.store.envelope(grant.account_id)) is None
+    [entry] = w.journal("m365.grant.revoked")
+    assert entry.facts["by"] == "expired" and entry.facts["account"] == grant.account_id
+    # A confirmed connection is not touched.
+    other = w.connect_anna("bert", OID_BERT)
+    assert grant_of(w, other).state == "active"
+    w.clock.now += 30 * DAY
+    asyncio.run(persons.housekeeping())
+    assert len(w.grants()) == 1
+
+
+# --- a rotated token that is too long is not kept ----------------------------------------
+
+
+def test_a_rotated_token_that_is_too_long_is_not_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, account = make(tmp_path, monkeypatch)
+    before = w.refresh_token_of(account)
+    w.replica.refresh_pad = 9000  # longer than the limit
+    assert isinstance(w.token("anna", account), Access)
+    # The old token stays, the lease is gone, and the connection works on.
+    assert w.refresh_token_of(account) == before
+    g = grant_of(w, account)
+    assert not g.lease_id and g.generation == 1
+    w.replica.refresh_pad = 0
+    assert isinstance(w.token("anna", account), Access)
+    assert w.refresh_token_of(account) != before and grant_of(w, account).generation == 2
+
+
+# --- every assertion is journalled with its jti ------------------------------------------
+
+
+def test_every_assertion_for_a_person_is_journalled_with_its_jti(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, account = make(tmp_path, monkeypatch)
+    assert isinstance(w.token("anna", account), Access)
+    entries = w.journal("m365.assertion.signed")
+    assert len(entries) == 2  # the code exchange and the refresh
+    assert "account" not in entries[0].facts and entries[1].facts["account"] == account
+    sent = [r["client_assertion"] for r in w.replica.requests]
+    jtis = [jwt.decode(t, options={"verify_signature": False})["jti"] for t in sent]
+    assert [e.facts["jti"] for e in entries] == jtis
+    assert all(
+        e.facts.keys() >= {"application", "jti", "key", "key_version", "alg"} for e in entries
+    )
+    assert all(t not in str([e.facts for e in entries]) for t in sent)
+
+
+# --- the properties of the store, here against the in-memory store -------------------------
+
+
+def test_the_store_consumes_a_process_only_in_its_phase_and_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    asyncio.run(person_store_checks.pending_phase_and_time(w.store, w.app_id))
+
+
+def test_the_store_rotates_only_for_the_lease_and_the_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    asyncio.run(
+        person_store_checks.rotation_needs_lease_and_generation(
+            w.store, w.registry.keys, w.target_id, w.app_id
+        )
+    )

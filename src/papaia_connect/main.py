@@ -861,13 +861,13 @@ async def remove_service_command(env: Mapping[str, str], args: list[str]) -> int
 PERSONS_USAGE = (
     "usage: m365-persons status\n"
     "       m365-persons lock [--confirm --operator NAME --reason TEXT]\n"
-    "       m365-persons release --operator NAME --reason TEXT"
+    "       m365-persons resume --operator NAME --reason TEXT"
 )
 
 
 def persons_args(args: list[str]) -> tuple[str, dict[str, str]] | None:
     """(action, options) of `m365-persons`, or None when they do not fit."""
-    if not args or args[0] not in ("status", "lock", "release"):
+    if not args or args[0] not in ("status", "lock", "resume"):
         return None
     action, rest, options = args[0], args[1:], {}
     while rest:
@@ -883,7 +883,7 @@ def persons_args(args: list[str]) -> tuple[str, dict[str, str]] | None:
     named = {"--operator", "--reason"} <= set(options)
     if (
         (action == "status" and options)
-        or (action == "release" and (not named or "--confirm" in options))
+        or (action == "resume" and (not named or "--confirm" in options))
         or (action == "lock" and options and ("--confirm" not in options or not named))
     ):
         return None
@@ -932,10 +932,10 @@ async def persons_command(env: Mapping[str, str], args: list[str]) -> int:
             )
             print(f"locked: {done[0]} connections, {done[1]} processes")  # noqa: T201
         else:
-            await person_lock.release(
+            await person_lock.resume(
                 store, signer, operator=options["--operator"], reason=options["--reason"], now=now
             )
-            print("released: every person connects again; the hold of the service is separate")  # noqa: T201
+            print("resumed: every person connects again; the hold of the service is separate")  # noqa: T201
         return 0
     except RegistryError as exc:
         print(f"not done: {exc}")  # noqa: T201
@@ -1456,7 +1456,7 @@ def main() -> None:  # noqa: PLR0915
         async def tick() -> None:
             await registry.flush_refusals()
             if registry.persons is not None:
-                await store.purge_pending(registry.wall())
+                await registry.persons.housekeeping()
 
         following = asyncio.create_task(follower.run(stop))
         upkeeping = asyncio.create_task(

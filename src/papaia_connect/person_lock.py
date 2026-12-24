@@ -2,7 +2,7 @@
 
 `lock` deletes every person's refresh token, moves the connections to `locked`, ends every
 process of a connection that is not finished, holds the service `m365` and sets a flag that
-nothing but `release` clears: until then no connection is made or renewed, whoever asks and
+nothing but `resume` clears: until then no connection is made or renewed, whoever asks and
 whatever the platform's settings say. Releasing the hold of the service does not lift it.
 It is a host command (`m365-persons`), run with the owner's login like `remove-person`; the
 journal names the operator and the reason and the counts, never a person.
@@ -63,14 +63,14 @@ async def lock(
     return connections, processes
 
 
-async def release(store: Store, signer: Signer, *, operator: str, reason: str, now: float) -> None:
-    """Release the lock. The hold of the service stays as it is: it is released as ever, by a
-    person. Connections stay `locked`; every person connects again."""
+async def resume(store: Store, signer: Signer, *, operator: str, reason: str, now: float) -> None:
+    """Resume connections: clear the lock. The hold of the service stays as it is: it is
+    released as ever, by a person. Connections stay `locked`; every person connects again."""
     operator, reason = valid_operator(operator), valid_reason(reason)
     async with store.atomic():
         if not await store.person_locked():
             raise RegistryError("CONNECT-STATE", "not locked")
         await store.set_person_lock(False, operator, reason, now)
         await _record(
-            store, signer, "m365.persons.released", {"operator": operator, "reason": reason}
+            store, signer, "m365.persons.resumed", {"operator": operator, "reason": reason}
         )

@@ -19,6 +19,8 @@ START_PATH = "/api/v1/m365/connect/start"
 CLIENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 IDLE_DAYS = 90
 IDLE_MAX_DAYS = 365
+CONFIRM_DAYS = 7
+CONFIRM_MAX_DAYS = 90
 HOST_PORT_MAX = 65535
 
 
@@ -35,6 +37,8 @@ class PersonsConfig:
     session_client: str = ""
     issuer: str = ""
     idle_days: int = IDLE_DAYS
+    # A connection nobody confirmed within this time ends, with its token.
+    confirm_days: int = CONFIRM_DAYS
     allow_guests: bool = False
     exchanges_per_hour: int = 0
     lease_s: float = 30.0
@@ -111,7 +115,7 @@ def persons_config(env: Mapping[str, str]) -> PersonsConfig:
     if not CLIENT.fullmatch(client):
         raise ConfigError("CONNECT_M365_SESSION_CLIENT")
     issuer = env.get("CONNECT_OIDC_ISSUER", "")
-    if not issuer.startswith(("https://", "http://")):
+    if not (issuer.startswith("https://") or (dev and issuer.startswith("http://"))):
         raise ConfigError("CONNECT_OIDC_ISSUER")
     return PersonsConfig(
         mode=mode,
@@ -120,6 +124,9 @@ def persons_config(env: Mapping[str, str]) -> PersonsConfig:
         session_client=client,
         issuer=issuer,
         idle_days=_number(env, "CONNECT_M365_PERSON_IDLE_DAYS", IDLE_DAYS, 1, IDLE_MAX_DAYS),
+        confirm_days=_number(
+            env, "CONNECT_M365_PERSON_CONFIRM_DAYS", CONFIRM_DAYS, 1, CONFIRM_MAX_DAYS
+        ),
         allow_guests=env.get("CONNECT_M365_ALLOW_GUESTS", "") == "1",
         exchanges_per_hour=_number(env, "CONNECT_M365_PERSON_EXCHANGES_PER_HOUR", 0, 0, 100000),
         dev=dev,

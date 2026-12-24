@@ -130,6 +130,8 @@ class Access:
 
 HOUR_S = 3600.0
 DAY_S = 86400.0
+UNPROVEN_TRACKED = 1024
+UNPROVEN_LOGGED = 3
 POLL_S = 0.02
 
 
@@ -154,7 +156,7 @@ class PersonConnections:
     ) -> None:
         self.registry, self.config = registry, config
         self.redeemer, self.platform, self.expected_oid = redeemer, platform, expected_oid
-        self._exchanges: dict[str, list[float]] = {}
+        self._unproven_calls: dict[str, int] = {}
         self.outcomes: Counter[str] = Counter()
         self.errors: Counter[str] = Counter()
 
@@ -299,35 +301,61 @@ class PersonConnections:
     async def session_callback(
         self, *, code: str | None, state: str | None, error: str | None, cookie: str | None
     ) -> Step:
+        """Back from the platform's identity provider.
+
+        Only a caller that names the process with its secret `state` can end it: the part of
+        `state` that names the process is in every address, so a call without the secret
+        changes nothing. (Such calls are counted, and past a few they are no longer logged.)
+        """
         pending_id = pending_id_of(state or "")
+        pending: Pending | None = None
+        if pending_id is not None:
+            try:
+                pending = await self.store.advance_pending(
+                    pending_id,
+                    key="state2_hash",
+                    digest=digest(state or ""),
+                    phase="session",
+                    now=self._now(),
+                    to_phase="checking",
+                    fields={},
+                )
+            except Exception as exc:  # noqa: BLE001 - the browser gets a fixed word
+                log.error("session check failed: %s", type(exc).__name__)
+                return Step(self.back("session"))
+        if pending is None:
+            self._unproven(pending_id)
+            return Step(self.back("session"))
         try:
-            step = await self._session_callback(pending_id, code, state or "", error, cookie or "")
+            step = await self._session_callback(pending, code, error, cookie or "")
         except Exception as exc:  # noqa: BLE001 - the browser gets a fixed word
             log.error("session check failed: %s", type(exc).__name__)
             step = None
         if step is not None:
             return step
-        if pending_id is not None:
-            await self.store.drop_pending(pending_id)
+        # The secret was right and a later check failed (or the secret was reused or late,
+        # which the store ended already): the process ends here, nothing goes to Microsoft.
+        await self.store.drop_pending(pending.id)
         return Step(self.back("session"))
 
-    async def _session_callback(
-        self, pending_id: str | None, code: str | None, state: str, error: str | None, cookie: str
-    ) -> Step | None:
+    def _unproven(self, pending_id: str | None) -> None:
+        """A call that did not prove the process: nothing changes; the log stays quiet past a
+        few calls for the same process, and the count is bounded."""
         if pending_id is None:
-            return None
-        pending = await self.store.advance_pending(
-            pending_id,
-            key="state2_hash",
-            digest=digest(state),
-            phase="session",
-            now=self._now(),
-            to_phase="checking",
-            fields={},
-        )
+            return
+        seen = self._unproven_calls.pop(pending_id, 0) + 1
+        self._unproven_calls[pending_id] = seen
+        if len(self._unproven_calls) > UNPROVEN_TRACKED:
+            self._unproven_calls.pop(next(iter(self._unproven_calls)))
+        self.outcomes["unproven"] += 1
+        if seen <= UNPROVEN_LOGGED:
+            log.warning("session callback without proof of the process")
+
+    async def _session_callback(
+        self, pending: Pending, code: str | None, error: str | None, cookie: str
+    ) -> Step | None:
         if (
-            pending is None
-            or error
+            error
             or not code
             or len(code) > CODE_MAX
             or not cookie
@@ -446,7 +474,7 @@ class PersonConnections:
                 CodeRequest(
                     application.tenant_id,
                     application.client_id,
-                    await self.registry.person_assertion(application),
+                    await self.registry.person_assertion(application, pending.person),
                     code,
                     opened["verifier"],
                     self.config.redirect_uri,
@@ -617,17 +645,24 @@ class PersonConnections:
         if SERVICE in await self.store.holds():
             raise RegistryError("CONNECT-SERVICE-HELD")
 
-    def _rate(self, person: str) -> None:
-        """At most `exchanges_per_hour` exchanges for one person within an hour (0: no limit)."""
+    async def _rate(self, person: str) -> None:
+        """At most `exchanges_per_hour` exchanges for one person within an hour (0: no limit),
+        counted in the database: the same on every replica, and a restart keeps it."""
         limit = self.config.exchanges_per_hour
-        if not limit:
-            return
-        now = self.registry.clock()
-        seen = [t for t in self._exchanges.get(person, []) if t > now - HOUR_S]
-        if len(seen) >= limit:
-            self._exchanges[person] = seen
+        if limit and not await self.store.take_exchange(person, self._now(), HOUR_S, limit):
             raise RegistryError("CONNECT-RATE")
-        self._exchanges[person] = [*seen, now]
+
+    async def housekeeping(self) -> None:
+        """What the periodic step does: processes past their time go, counted exchanges older
+        than the hour go, and a connection nobody confirmed within `confirm_days` ends with its
+        token (a person who still wants it connects again)."""
+        now = self._now()
+        await self.store.purge_pending(now)
+        await self.store.purge_exchanges(now - HOUR_S)
+        stale = now - self.config.confirm_days * DAY_S
+        for grant in await self.store.grants():
+            if grant.state == "pending-confirm" and grant.connected_at <= stale:
+                await self.registry.revoke_connection(grant.account_id, "system", "expired")
 
     async def _grant_for(self, person: str, account_id: str, classes: Sequence[str]) -> Grant:
         grant: Grant | None = await self.store.grant(account_id)
@@ -658,7 +693,7 @@ class PersonConnections:
             if leased is not None:
                 return leased[0], leased[1], lease_id
             if time.monotonic() >= deadline:
-                raise RegistryError("CONNECT-RATE")
+                raise RegistryError("CONNECT-STATE", "a renewal of this connection is running")
             await asyncio.sleep(POLL_S)
 
     def _idle(self, grant: Grant) -> bool:
@@ -691,7 +726,7 @@ class PersonConnections:
         self._require_on()
         await self._exchange_allowed(person)
         await self._grant_for(person, account_id, classes)
-        self._rate(person)
+        await self._rate(person)
         grant, envelope, lease_id = await self._lease(person, account_id, classes)
         application = await self.store.application(grant.application)
         target = None if application is None else await self.store.target(application.target_id)
@@ -728,7 +763,9 @@ class PersonConnections:
                     RefreshRequest(
                         application.tenant_id,
                         application.client_id,
-                        await self.registry.person_assertion(application),
+                        await self.registry.person_assertion(
+                            application, grant.person, grant.account_id
+                        ),
                         opened["refresh_token"],
                         scope_of(grant.classes),
                     )

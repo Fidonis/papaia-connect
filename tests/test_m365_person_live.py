@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import asyncpg
 import httpx
+import person_store_checks
 import pytest
 from catalogs import four_eyes as rule
 from m365_world import M365, register_m365_account
@@ -298,3 +299,44 @@ def test_the_service_login_cannot_touch_the_lock_or_the_kind() -> None:
             await svc.close()
 
     asyncio.run(go())
+
+
+def test_the_database_consumes_a_process_only_in_its_phase_and_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        await person_store_checks.pending_phase_and_time(rig.stores[0], rig.application)
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_the_database_rotates_only_for_the_lease_and_the_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        await person_store_checks.rotation_needs_lease_and_generation(
+            rig.stores[0], rig.registries[0].keys, rig.target, rig.application
+        )
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_the_limit_per_person_is_shared_by_the_replicas_of_the_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        who = person()
+        a, b = rig.stores
+        now = 1_800_000_000.0
+        # Eight at once from two connections, limit five: exactly five are counted.
+        got = await asyncio.gather(
+            *[(a, b)[i % 2].take_exchange(who, now, 3600.0, 5) for i in range(8)]
+        )
+        assert sorted(got) == [False] * 3 + [True] * 5
+        assert not await b.take_exchange(who, now + 10, 3600.0, 5)
+        assert await a.take_exchange(who, now + 3601, 3600.0, 5)  # the hour has passed
+        assert await a.purge_exchanges(now + 7200) >= 1
+        assert await b.drop_pending_of(who) == 0  # the exit clears the count of the person
+        assert await a.take_exchange(who, now, 3600.0, 1)
+
+    run(tmp_path, monkeypatch, body)

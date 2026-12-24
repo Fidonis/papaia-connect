@@ -111,9 +111,9 @@ retention of 180 days by default (`docs/betrieb/journal-aufbewahrung.md`).
    ADR 0005 decision 5). Whether an installation may want one is open
    (open question 3).
 8. **A maximum age of a connection** (a variable of the installation; default
-   off in `standard`, 30 days under `kritis`, the pattern of ADR 0002 for
-   mandates): after it the person has to connect again even if the token is
-   alive. Set in ADR 0009 for the profiles.
+   off in `standard`, 90 days under a data profile (ADR 0009), 30 days under
+   `kritis`, the pattern of ADR 0002 for mandates): after it the person has to
+   connect again even if the token is alive.
 
 ### Ways to end a connection
 
@@ -141,9 +141,14 @@ retention of 180 days by default (`docs/betrieb/journal-aufbewahrung.md`).
     removing the person's assignment ends the token or its use. The registry
     learns of it at the next exchange as a refusal (decision 6), not before; an
     access token already handed out lives on until it expires or is rejected by
-    continuous access evaluation (up to 28 hours for a token that takes part; the
-    recorded latency of events is up to about 15 minutes). The operator guide says
-    this in these words and gives the leaver steps from Microsoft's procedure.
+    continuous access evaluation, which applies only if the client declared `cp1`
+    (ADR 0005 decision 9; then a token may live up to 28 hours and events act
+    within about 15 minutes; without `cp1`, about one hour). An administrator
+    resetting a password in the Microsoft 365 admin center also revokes the
+    tokens of a confidential client; other resets do not. `revokeSignInSessions`
+    needs `User.RevokeSessions.All` and does not act for external users. The
+    operator guide says this in these words and gives the leaver steps from
+    Microsoft's procedure.
 12. **By the operator of the platform: `lock` for person accounts.** The
     operator command `m365-persons lock` (a host command like `remove-person`,
     owner login, `--operator NAME --reason TEXT`, dry run without `--confirm`)
@@ -154,15 +159,21 @@ retention of 180 days by default (`docs/betrieb/journal-aufbewahrung.md`).
     ADR 0004 (open question 3) of which identity the lock uses: the operator name
     given to a command on the host. The hold route and the identity `papaia-ctl
     m365 lock` uses for the **hold** stay as ADR 0004 left them. After `lock` every
-    person has to connect again (mode B connects them again by itself where it is
-    allowed, ADR 0008). A milder step, only the hold, is the existing one and keeps
+    person has to connect again, and **no connection of any kind starts until the
+    operator releases it**: `lock` sets a persistent flag, the start route and the
+    callback refuse while it is set (also mode B and a person's own start), and only
+    `m365-persons resume` (same form as `lock`, journalled) clears it. The release of
+    the service hold does not clear it. A milder step, only the hold, is the existing one and keeps
     the tokens.
 13. **The race with the lease.** `lock` and the other deletions change the row;
     the guarded write of decision 3 then fails and drops the new token. A grant in
-    `locked` is left only by a new connection, never by the release of the hold.
+    `locked` is left only by a new connection **after** the operator has resumed
+    connections, never by the release of the hold and never by an automatic
+    connection while the flag is set.
 14. **What none of these can do:** recall an access token that was handed out, or
     delete a copy of a refresh token somebody else made. The first is bounded by
-    the lifetime of access tokens and by continuous access evaluation; the second
+    the lifetime of access tokens (about an hour without `cp1`) and, with `cp1`, by
+    continuous access evaluation; the second
     does not exist in the chosen design.
 
 ### Exit of a person

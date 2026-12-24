@@ -1,6 +1,6 @@
 # 0005: Person accounts for Microsoft 365 and who holds the refresh token
 
-Status: proposed (amends ADR 0004 decisions 3, 7 and 8 for person accounts)
+Status: proposed (supersedes in part ADR 0004 on outbound connections of the registry, for person accounts only; amends its decisions 3, 7 and 8)
 Date: 2026-12-24
 
 ## Context
@@ -28,9 +28,19 @@ What the documentation of Microsoft says (references at the end):
   rotation keeps working until it expires or is revoked at Microsoft.
 - A confidential client proves itself at the token endpoint with a secret or a
   signed assertion. A refresh token alone buys nothing; it needs the client's
-  authentication as well. The page that describes the refresh request shows a
-  client secret in its example. That an assertion is accepted in the refresh
-  grant is **not shown there** and has to be tried (open question 1).
+  authentication as well. The page on certificate credentials says that client
+  assertions can be used wherever a client secret would be used, which covers
+  the refresh grant; the example on the refresh page shows only a secret. This
+  is documented and still to be confirmed against a customer's tenant (open
+  question 1).
+- **Consent accumulates per client and resource.** Microsoft's library
+  documentation says that when a client asks for an access token for a resource,
+  all scopes the person consented to for that resource are returned, whatever
+  scope was asked for. A refresh request for a subset of scopes therefore does not
+  narrow what the token can do.
+- How long an access token lives is decided by the **client**: about one hour by
+  default, up to 28 hours if the client declares the capability `cp1` and the
+  resource takes part in continuous access evaluation.
 - A password change by the person does not revoke the tokens of a confidential
   client. "Admin revokes all refresh tokens for a user" and "user revokes
   their refresh tokens" do.
@@ -84,21 +94,25 @@ speaks to the sign-in endpoint with it.
    limit, checked on writing and failing closed, not the 4 KiB of the other
    fields, until the real size is known.
 
-4. **Hand-over of an access token.** `POST /api/v1/use` (the route of ADR 0002)
-   serves an account of a person application; route, body and sealed answer
-   keep their form. The sealed `values` hold `access_token`, `expires_in`,
-   `scope`, `tenant_id` and `cloud`. The body names, from a closed list, the
-   scope classes the call needs (for example `mail.read`, `mail.write`,
-   `calendar.read`); Connect asks Microsoft for that subset only (the refresh
-   request accepts a subset of the consented scopes) and refuses a class the
-   grant has not been given. The caller is the add-on's gate client acting as
-   the person (ADR 0002, kind 3): the person is the `sub` of the token and a
-   different person named in the body is refused. The answer is sealed to the
-   caller's key of this call, as today. What Connect does on every call, in
-   this order: the person is not removed, the grant is `active`, the service is
-   not held, the brake of persons per hour (`_brake`), the rate per person
-   (decision 6), the lease (ADR 0007), then the exchange.
-
+4. **Hand-over of an access token, and what it cannot do.** `POST /api/v1/use`
+   (the route of ADR 0002) serves an account of a person application; route,
+   body and sealed answer keep their form. The sealed `values` hold
+   `access_token`, `expires_in`, `scope`, `tenant_id` and `cloud`. The caller is
+   the add-on's gate client acting as the person (ADR 0002, kind 3): the person is
+   the `sub` of the token and a different person named in the body is refused.
+   The answer is sealed to the caller's key of this call. What Connect does on
+   every call, in this order: the person is not removed, the grant is `active`,
+   the service is not held, the brake of persons per hour (`_brake`), the rate per
+   person (decision 6), the lease (ADR 0007), then the exchange.
+   **The token is not narrower than the consent.** Because consent accumulates
+   (see Context), every Graph token Connect obtains for a person carries all the
+   Graph permissions the person has consented to for this application, not only
+   the class of the call. The classes of ADR 0006 therefore work as a **rule of the
+   registry**: the body names the class the call needs and Connect refuses a class
+   the grant was not given; they do not shrink the token. A compromised add-on
+   that holds a token for `mail.read` can use it for everything the person
+   consented to, for the life of that token. This is the central exposure of the
+   design and decision 10 names the choices that reduce it.
 5. **No mandate for person accounts of `m365`.** `m365` stays in
    `CONNECT_PERSON_TOKEN_SERVICES` (ADR 0004 decision 7). The sentence of that
    decision "the service never receives the account of a person" is read as
@@ -114,17 +128,32 @@ speaks to the sign-in endpoint with it.
    cannot drive Microsoft's own throttling or lock-out against a person's
    account. Refusals are journalled once per window as in ADR 0004 decision 16.
 
-7. **Egress of Connect: one host.** Connect needs a way out to
-   `login.microsoftonline.com` (the token endpoint and the key set of the
-   sign-in service, ADR 0006) and to no other host, with the exact path of the
-   token endpoint, TLS verified, no redirects followed, no proxy that rewrites
-   the host. It needs this for the redemption of the authorization code in any
-   variant (ADR 0006), so the egress is not a price of this decision alone.
-   How the core gives a core module an exit (the single exit `papaia-egress`
-   lists hosts per add-on today, not per core service) is outside this
-   repository and open (open question 3). If the core will not give the
-   registry an exit, variant D below is the fallback.
-
+7. **Egress of Connect: one host, by an explicit change of ADR 0004.** ADR 0004
+   keeps the registry "free of content and of outbound connections of this kind".
+   Variant B gives the registry a lasting outbound connection to
+   `login.microsoftonline.com` (the token endpoint and the key set of the sign-in
+   service), with the exact path, TLS verified, no redirects followed and no other
+   host. It needs this for the redemption of the authorization code in every
+   variant (ADR 0006), so the connection is a consequence of any design in which
+   the registry receives the redirect. This is a decision, not a question, and has
+   two ways, each with a price:
+   - **Way 1: ADR 0004 is superseded in part.** The sentence stays true for the
+     team account and for everything that touches content; for the person
+     application the registry may talk to the one host. Price: Connect becomes the
+     place where the refresh tokens of all persons and the key of the person
+     application meet, with a way out to the internet (limited to one host, but a
+     way out); a compromise of the Connect process yields all of it at once. The
+     core has to give a core module an exit (the single exit `papaia-egress` lists
+     hosts per add-on today, not per core service), which is outside this
+     repository.
+   - **Way 2: variant D.** A second process of the core, built from the same image,
+     holds the egress and the person application's key and does the exchanges;
+     the registry itself stays without outbound connections. Price: the process
+     needs the database rows and the key anyway, so the concentration is the same
+     and there is one more unit to run and to secure; the benefit is only that the
+     registry's API process has no way out.
+   Recommended: way 1, because way 2 moves the concentration without removing it;
+   it is for people to decide (see the decisions at the end).
 8. **What the add-on loses and keeps.** The add-on keeps its two egress hosts
    and gets a second token source beside the one for assertions: it asks the
    registry for an access token and caches it in memory only, as it does for the
@@ -133,61 +162,85 @@ speaks to the sign-in endpoint with it.
    the refresh request. It never sees a refresh token, an assertion of the
    person application or the id token.
 
+9. **`cp1` is a decision of its own.** The default is: Connect does **not**
+   declare `cp1`, so access tokens live about an hour and the add-on never holds a
+   token it cannot judge. With `cp1` and a resource that takes part, tokens live up
+   to 28 hours, revocation events (account disabled, password reset, sessions
+   revoked by an administrator, high risk) reach the resource within about 15
+   minutes, and the resource answers a revoked token with a claims challenge that
+   the add-on must pass back to Connect and Connect must hand to Microsoft. Choose
+   `cp1` only when the add-on handles challenges end to end and the customer wants
+   faster revocation at the price of longer-lived tokens in the add-on's memory.
+   Guest accounts are not covered by continuous access evaluation either way (ADR
+   0006 decision 10).
+
+10. **Choosing how much a compromised add-on may get.** Three ways, from least to
+    most work: (B) as designed, with the registry rule of decision 4, one-hour
+    tokens, the brake and the hold; (E) one application per class of rights, so
+    that a token of the read application carries read rights only (more consents,
+    more grants per person, more keys); (F) the registry or a sibling process
+    performs the Graph call on the add-on's behalf from a positive list of
+    paths and methods, so the add-on never holds a token (content then passes
+    through a platform process, which ADR 0003's separation of credentials from
+    content argues against unless it is a process of its own). The proposal is B for
+    installations under the standard profile and a decision per customer for the
+    data profiles of ADR 0009, where E or F is expected.
+
 ## The variants
 
-| | A: add-on redeems | B: Connect redeems | C: B and bound to the caller | D: redeemer container |
-|---|---|---|---|---|
-| Who talks to the sign-in endpoint | add-on | registry | registry | a second process of the core, same image |
-| What a compromised add-on can get | refresh token and an assertion of the person application at the same moment, for every person it can name; a copy lives 90 days | access tokens for the persons it can name, scoped, short | the same as B, narrower scope per call | as B |
-| What `lock` and `remove-person` reach | the copy at the registry only; a copy in the add-on's memory or a dump stays valid at Microsoft | everything: no copy exists outside | as B | as B |
-| Egress | registry none for redemption; but see below | registry: one host | registry: one host | redeemer: one host; registry none |
-| Availability | add-on needs registry and Entra | registry needs Entra on the person path only | as B | one more process to keep up |
-| Race on rotation | write-back after lock revives a deleted token; two redeemers fork the chain | one place, one lease | as B | as B |
-| Check of `tid`/`oid` at rotation | not possible: the id token of a refresh response is unsigned and arrives at the add-on | possible: direct TLS to Microsoft | as B | as B |
-| Effort | new write-back route with lease and generation, a second hand-over shape, the add-on's own token logic | an outbound client, a lease, a new source in the add-on | B plus scope classes (small) | B plus a deployment unit and a core egress rule |
+| | A: add-on redeems | B: Connect redeems | C: B, sealed to the caller | D: sibling process redeems | E: one application per class | F: Graph go-between |
+|---|---|---|---|---|---|---|
+| Who talks to the sign-in endpoint | add-on | registry | registry | sibling process | registry | registry or sibling |
+| What a compromised add-on gets | refresh token plus an assertion of the person application, per nameable person; a copy valid 90 days, redeemable for every consented resource | access tokens with **all** consented permissions of the application, per nameable person, about an hour each, renewable while the gate works | as B | as B | tokens with the permissions of one class only | no token; only what the positive list allows |
+| What `lock` and `remove-person` reach | the registry's copy only | everything: no copy outside | as B (tokens in flight live on) | as B | as B | as B, and nothing in flight |
+| Egress | none for the registry, but the callback needs it (below) | registry: one host | registry: one host | sibling: one host | registry: one host | registry or sibling: login host and graph host |
+| Availability | add-on needs registry and Entra | registry needs Entra on the person path | as B | one more process | as B | the go-between is in every call |
+| Race on rotation | late write-back revives a deleted token; two redeemers fork the chain | one place, one lease | as B | as B | as B, per grant | as B |
+| Check of `tid`/`oid` | cannot be made at write-back | made once at the callback (signed id token) and kept in the grant row; no check at rotation is needed | as B | as B | as B | as B |
+| Effort | write-back route with lease and generation, second hand-over shape, token logic in the add-on | outbound client, lease, new token source in the add-on | B plus nothing the token enforces | B plus a unit and a core egress rule | B times the number of classes: consents, keys, grants | B plus a proxy with a positive list for every Graph path the add-on uses |
 
-Why A does not hold:
+Why A does not hold, in order of weight:
 
-- **The refresh token and an assertion would meet in the add-on.** Each alone is
-  worthless; together they are a long-lived way to act as the person from
-  anywhere (the add-on is at least the place where a memory dump, a log or a
-  crash report could catch both). The assertion of ADR 0004 is worth two
-  minutes plus the lifetime of one access token to a thief (decision 11 there);
-  a refresh token is worth 90 days and the fork cannot be recalled, because
-  Microsoft does not revoke the old token when a new one is issued.
-- **Rotation gives no containment.** The registry's copy is replaced; the
-  attacker's copy is not. After a theft the registry's `lock` deletes its own
-  token and the attacker's chain goes on. Only a revocation at Microsoft
-  (sessions revoked by an administrator or the person) ends it.
-- **The write-back cannot be checked.** The registry cannot read an opaque
-  refresh token, and the id token of a refresh response is documented as
-  unsigned and not to be relied on for authorization. It cannot tell whether the
-  returned token belongs to the same person, or to anyone, so a compromised
-  add-on could poison an account.
-- **Egress is not saved.** Connect receives the redirect of the browser (ADR
-  0006) and must redeem the code with its verifier and check the signed id
-  token against Microsoft's keys. That is a connection to the sign-in service in
-  every variant unless the redirect points to the add-on, in which case the
-  first refresh token, the code verifier and the id token pass through the add-on
-  too and the registry's check of `tid` and `oid` rests on what the add-on passes
-  back.
-- **Lifecycle work moves out of Connect.** Inactivity, `invalid_grant`, deletion
-  at exit and a gentle expiry are state of the grant; keeping it where the token
-  is keeps one writer.
+- **A copy that `lock` cannot reach.** A refresh token is bound to user and client,
+  not to a resource or tenant, and Microsoft does not revoke the old one when a new
+  one is issued. The add-on would hold, for any person it can name, a refresh token
+  and an assertion of the person application at the same moment: a way to act as
+  the person from anywhere, for 90 days, for every consented resource. Deleting the
+  registry's copy does not touch it; only a revocation at Microsoft does.
+- **A write-back that cannot be checked.** The id token of a refresh response is
+  documented as unsigned and not to be relied on for authorization, so the registry
+  cannot tell whether a written-back token belongs to the same person. A write-back
+  after a `lock` brings a deleted grant back unless a generation check stops it
+  (ADR 0007).
+- **Egress is not saved.** The browser returns to the registry (ADR 0006), which
+  redeems the code, verifies the id token against Microsoft's keys and stores the
+  first refresh token. That is a connection to the sign-in service in every variant,
+  unless the redirect points to the add-on, which would then see the code, the
+  verifier, the id token and the first refresh token.
+- **Lifecycle work moves out of Connect.** Inactivity, `invalid_grant`, exit and
+  expiry are state of the grant; they belong where the token is kept.
+
+What B does **not** do, said plainly: it does not narrow the add-on's access to a
+person's data. A compromised add-on gets, for each person it can name through the
+gate, nearly full delegated access to what that person consented to, for an hour
+per token and for as long as the gate hands it tokens. The reduction against A is
+that the access ends with the tokens and with the hold, not that it is small.
+E and F are the ways to make it small; each costs in a different place.
 
 Why B and not D: the registry already holds the keys and the tokens; a second
-process with the same access to both has the same blast radius and one more
-thing to run. D is the fallback if the core cannot give the registry an exit but
-can give a sibling process one.
+process with the same access to both has the same blast radius and one more thing
+to run. D is the fallback if the core cannot give the registry an exit but can give
+a sibling process one.
 
-Why C is B with small parts, not a variant of its own: **Microsoft documents no
-binding of an access token to its holder** for this case (no sender-constrained
-tokens were found in the pages read; this is not shown). An access token handed
-to the add-on is a bearer token for its lifetime. What the registry can do is
-what B already allows: seal it to the call's key, ask for the narrowest scope
-per call, record the hand-over with its correlation id, and keep the token short.
-Those measures are part of decision 4, and nothing here claims that Graph
-enforces who presents the token.
+Why C is not a variant of its own: Microsoft documents no binding of an access token
+to its holder for this case (none found in the pages read; not shown). A token
+handed to the add-on is a bearer token for its lifetime. Sealing it to the call's
+key, the correlation id and the journal are part of decision 4; none of them is
+enforced by Graph.
+
+A variant that was considered and is dropped in one sentence: encrypting the
+refresh token to a non-exportable key of the add-on. Microsoft does not bind the
+token to that key, so whoever controls the add-on has the key use it.
 
 ## What this costs against variant A
 
@@ -217,11 +270,17 @@ the only real stop of a stolen chain in the operator guide.
 
 - **Compromised add-on.** In B it can ask for access tokens, only as a person
   whose token the gate can exchange (the person present, or a standing grant,
-  ADR 0002), only in the scope classes the grant has, only up to the brake, the
-  rate per person and the hold. A token it obtained lives until it expires (an
-  hour by default; up to 28 hours when the resource takes part in continuous
-  access evaluation, which reacts within minutes to the events listed in the
-  references). It cannot keep a credential that outlives the hold. In A it could.
+  ADR 0002), up to the brake, the rate per person and the hold. **Each token
+  carries every permission the person consented to for the application** (decision
+  4), lives about an hour (decision 9) and can be asked for again as long as the
+  gate works. It cannot keep a credential that outlives the hold. In A it could.
+- **Compromised Connect.** Holds every refresh token and the key of the person
+  application at one place with a way out to one host. Measures: the key in
+  OpenBao or PKCS#11 as for the team key (ADR 0004 decision 4), refresh tokens
+  opened only inside the lease window and never logged, the hourly brake, a
+  separate database role that cannot read envelopes outside the exchange path is
+  not available today and is not claimed. This concentration is the price of
+  decision 7.
 - **Compromised workflow.** A workflow reaches a person account only through the
   add-on's checks on the person it runs for; unchanged from ADR 0004 decision 7.
   The person account has no binding to a workflow, and no run without a person
@@ -266,7 +325,7 @@ the only real stop of a stolen chain in the operator guide.
   fixed in code; the exchange with lease and generation; the scope classes; the
   operation in the catalog entry (the tests compare it with the routes); the
   second token source in the add-on; the German operator pages.
-- Before this ADR is accepted: open questions 1 to 3.
+- Before this ADR is accepted: the decisions at the end and open questions 1 to 4.
 - Amends ADR 0004: decision 3 (an account of target `m365` has no secret, except
   the person kind), decision 7 (the sentence on persons), decision 8 (the hold
   and the per-person limits apply to both kinds). ADR 0004 is not edited by this
@@ -274,32 +333,53 @@ the only real stop of a stolen chain in the operator guide.
 - Tests the change brings: a team application cannot redeem a refresh token and
   a person application never yields an assertion; the refresh token appears in
   no log line, error, audit row, metric or sealed answer; a person other than
-  the token's `sub` is refused; a class not granted is refused; two parallel
+  the token's `sub` is refused; a class not granted is refused (and the test says plainly that the token still carries the consented scopes); two parallel
   requests produce one exchange; a lock between exchange and write refuses the
   late write; the egress client refuses another host or path and a redirect.
 
 ## Open questions
 
-1. **Does Entra accept a client assertion in the refresh grant** for a
-   confidential client, with the algorithm and thumbprint header of ADR 0004? The
-   documentation shows it for the code grant and a secret for the refresh grant.
-   To be tried against a test tenant; if refused, only a secret would work and
-   the whole approach changes.
+1. **Does a customer's tenant accept a client assertion in the refresh grant** with
+   the algorithm and thumbprint header of ADR 0004? Documented ("wherever a secret
+   would be used"); to be confirmed once, kept as a contract test.
 2. **How large is a refresh token?** Not documented. The limit and the column are
    set after measuring.
-3. **How does a core module get an exit** limited to one host, and may it?
-   Decided by the core, not here. Without it: variant D, or a different
-   decision.
-4. **Is "90 days" a sliding window?** To be shown by test; the lifecycle in ADR
-   0007 does not depend on it for correctness, only for the warning time.
+3. **Is "90 days" a sliding window?** To be shown by test; ADR 0007 depends on it
+   only for the warning time.
+4. **Does Microsoft really hand out a Graph token with all consented scopes** to a
+   client that asked for a subset, in this tenant setup? Documented for the
+   library; confirm once, because variant E depends on the answer.
 5. **Is a person account ever to be used without the person?** Default no.
-6. **Which Microsoft application permissions and consent settings does the
-   customer need** for the scope classes? The classes are fixed in ADR 0006; the
-   customer's consent policy is outside the registry.
+6. **Which permissions and consent settings does the customer need** for the
+   classes? Read at set-up (ADR 0006).
+
+## Decisions for people, by weight
+
+1. **How much may a compromised add-on get:** B as designed, E (one application per
+   class of rights) or F (a go-between, the add-on never holds a token). Decides the
+   architecture and the effort. (Decision 10.)
+2. **May the registry speak to Microsoft:** supersede ADR 0004 in part (way 1) or a
+   sibling process (way 2, variant D). (Decision 7.)
+3. **`cp1`:** about one hour of exposure, no claims handling, or up to 28 hours with
+   faster revocation and claims handling in the add-on. (Decision 9.)
+4. **After a lock, are persons connected again by themselves?** Proposal: no; nothing
+   connects until the operator releases it (ADR 0007 decision 13, ADR 0008).
+5. **Guests (B2B):** excluded by default; allowing them means that only deletion in
+   the registry works for them (ADR 0006 decision 10).
+6. **The profile variable:** a second setting, more values, or none (ADR 0009).
+7. **Maximum age of a connection:** off in the standard profile, 90 days under a data
+   profile, 30 under `kritis` (ADR 0007 decision 8, ADR 0009).
+8. **Start and callback on the same host as the interface:** not needed with the
+   start by navigation proposed in ADR 0006; confirm that the platform's proxy
+   serves the registry's public host for a browser.
+9. **Unattended use of a person account:** no (decision 5).
+10. **The basis for mode B and the federation direction** (ADR 0008).
 
 ## References
 
 - Refresh tokens: https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens
+- Certificate credentials: https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials
+- Scopes and consent per resource (library documentation): https://learn.microsoft.com/en-us/entra/msal/javascript/browser/resources-and-scopes
 - Authorization code flow, refresh grant, certificate credentials:
   https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow
 - Continuous access evaluation, application side:

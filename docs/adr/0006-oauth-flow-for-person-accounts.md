@@ -47,18 +47,25 @@ Keycloak subject), not through Microsoft.
    exists. The assertion is built per request and never stored, as in ADR
    0004.
 
-2. **Start.** `POST /api/v1/me/m365/connections` with the person's own token
-   (never a service's) names the application and the scope classes wanted
-   (decision 6) and returns the authorization URL. The registry stores a pending
-   record: the person's subject, the application, the scope classes, a `state`
-   of 256 random bits (only its hash is kept), a `nonce` of 256 random bits, the
-   PKCE `code_verifier` (43 to 128 characters of 256 random bits, kept sealed
-   like a credential), a second secret for the browser (decision 4), the mode
-   (ADR 0008) and an expiry of ten minutes. One pending record per person and
-   application; a new start replaces the old one. The URL carries
-   `response_type=code`, `code_challenge` with `S256`, `state`, `nonce`,
-   `response_mode=query`, the exact redirect URI and the scopes. `plain` is never
-   sent.
+2. **Start, in two steps, so that the browser binding works on every
+   installation.** Step one: `POST /api/v1/me/m365/connections` with the person's
+   own token (never a service's) names the application and the scope classes
+   wanted (decision 6) and returns a **start URL** with a one-time ticket of 256
+   random bits that lives 60 seconds. The registry stores a pending record: the
+   person's subject, the application, the scope classes, the ticket (hash only), a
+   `state` and a `nonce` of 256 random bits each (hashes only for `state`), the
+   PKCE `code_verifier` (43 to 128 characters of 256 random bits, kept sealed like
+   a credential), a second secret for the browser (decision 4), the mode (ADR 0008)
+   and an expiry of ten minutes. One pending record per person and application; a
+   new start replaces the old one. The journal gets `m365.connect.started` with the
+   application, the mode and the redirect URI used (the URI names no person).
+   Step two: the interface sends the **browser** to the start URL (a top-level
+   navigation, not a background request). The registry exchanges the ticket once,
+   sets the cookie of decision 4 in that first-party response and answers a
+   redirect to the authorization URL, which carries `response_type=code`,
+   `code_challenge` with `S256`, `state`, `nonce`, `response_mode=query`, the exact
+   redirect URI and the scopes. `plain` and `form_post` are never used (a
+   `SameSite=Lax` cookie is not sent on a cross-site POST).
 
 3. **Redirect URI.** One URI per application, fixed by the installation:
    `https://<public host of the registry>/api/v1/m365/connect/callback`, https
@@ -73,18 +80,22 @@ Keycloak subject), not through Microsoft.
    - the `state` finds a pending record that has not expired and is used at most
      once (the record is consumed in the same transaction that starts the
      redemption, so a replay finds nothing);
-   - the browser presents the second secret of the record, set by the start
-     response as a cookie with `Secure`, `HttpOnly`, `SameSite=Lax`, the
-     `__Host-` prefix and the callback's path, which the registry compares to the
-     record. Without it the flow is refused. This is what stops **login CSRF**:
+   - the browser presents the second secret of the record, set by the
+     response to the start navigation (decision 2) as the cookie `__Host-m365-bind`
+     with `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/` and no `Domain` (the
+     `__Host-` prefix requires `Path=/`; a cookie with a narrower path is dropped
+     by the browser), which the registry compares to the record. Without it the flow is refused. This is what stops **login CSRF**:
      an attacker who starts a flow in their own session and sends the link to a
      victim would otherwise connect the victim's Microsoft account to the
      attacker's person (RFC 6749 section 10.12);
    - after redemption, `tid` and `oid` of the signed id token are compared with
      what is expected for the person (decision 5).
-   Whether the cookie works through the platform's proxy and the Me area, which
-   starts the flow from a page that talks to the registry by bearer token, is
-   open (open question 1).
+   Because the cookie is set in a response to a navigation to the registry's own
+   host, it is a first-party cookie whether or not that host is the host of the
+   interface, and `SameSite=Lax` sends it on the top-level `GET` that brings the
+   browser back from Microsoft. No installation precondition on hosts is needed;
+   the registry's public host must be reachable by the person's browser, which the
+   redirect URI requires anyway. The cookie is deleted at the callback.
 
 5. **Which `tid` and `oid` are expected.** The id token is validated: signature
    against the key set of the sign-in service for the tenant of the application,
@@ -103,29 +114,39 @@ Keycloak subject), not through Microsoft.
       account. The first confirmed `oid` is then **fixed for the person**; a later
       connection with another `oid` is refused until an administrator clears it.
    No other source. Trust on first use without the browser binding of decision 4
-   and without a confirmation is not allowed. A mismatch is refused with the code
+   and without a confirmation is not allowed. **A confirmation by the person is
+   weaker than a link:** it is given by the platform's person, so it protects
+   against slips, not against someone who starts a flow in their own platform
+   session and gets the target to sign in at Microsoft in the attacker's browser.
+   That needs a deception of the target outside this flow and is named as a
+   residual risk; mode B accepts only a link (ADR 0008). A mismatch is refused with the code
    `CONNECT-FORBIDDEN`, writes a journal entry without `oid` or `tid`, and
    deletes the pending record, the code and everything redeemed.
 
-6. **Scopes: minimal and by class.** The application is given delegated
-   permissions in classes; each class is a closed list in the registry, never
-   typed by a caller:
+6. **Scopes: classes as a rule of the registry.** The application is given
+   delegated permissions in classes; each class is a closed list in the registry,
+   never typed by a caller. **A class limits what the registry hands out, not what
+   a token can do:** Microsoft returns, for a resource, all permissions the person
+   consented to for the application, so once a person has consented to a broad
+   class, every Graph token for that person carries it (ADR 0005 decision 4).
+   Consent is therefore asked for the classes a customer needs and no more, and
+   the broad classes are marked in the table:
 
    | Class | Permissions (Microsoft Graph, delegated) | First asked |
    |---|---|---|
    | `base` | `openid`, `profile`, `offline_access`, `User.Read` | always |
    | `mail.read` | `Mail.Read` | with `base` in mode A |
-   | `mail.shared.read` | `Mail.Read.Shared` | on request |
+   | `mail.shared.read` | `Mail.Read.Shared` (mail of other mailboxes the person may open) | on request; broad |
    | `mail.write` | `Mail.ReadWrite` (it also deletes: the add-on's positive list of operations is the limit) | on request |
    | `calendar.read`, `calendar.write` | `Calendars.Read`, `Calendars.ReadWrite` | on request |
-   | `files.read` | `Files.Read.All` | on request |
+   | `files.read` | `Files.Read.All` (every file the person can reach, including shared sites; `Files.Read` reaches the person's own files only) | on request; broad |
 
    `Mail.Send` and the directory are not in the table. They are added by a later
    ADR with their own review. A person is asked only for the classes of what
    they connect for; a further class is **another run of the flow** (incremental
    consent) with the classes already granted plus the new one, never a silent
-   enlargement. Every access token is later asked for only the classes of its
-   call (ADR 0005 decision 4). The names of the permissions and whether one needs
+   enlargement. The registry refuses a call for a class the grant was not given
+   (ADR 0005 decision 4). The names of the permissions and whether one needs
    administrator consent are read from the customer's tenant when the
    application is checked; this ADR does not assume which do.
 
@@ -141,7 +162,9 @@ Keycloak subject), not through Microsoft.
 
 8. **Redemption.** The callback exchanges the code with the `code_verifier`, the
    same `redirect_uri` and a client assertion, over TLS to the token endpoint of
-   the tenant named by the application (ADR 0005 decision 7: one host, one
+   the tenant named by the application (the `/{tenant}` path with that tenant's
+   id, never `common` or `organizations`, so that an account of another tenant
+   cannot come back) (ADR 0005 decision 7: one host, one
    path). On success it checks decision 5, stores the refresh token in the
    envelope and the grant row (state `active`, generation 1), journals
    `m365.grant.connected` with account, application, mode, scope classes and no
@@ -157,6 +180,16 @@ Keycloak subject), not through Microsoft.
    `unauthorized_client`) are shown to the person as a fixed text with the next
    step (retry, ask the administrator) and counted; none of them changes a
    grant.
+
+10. **Guests (B2B) are not connected by default.** A guest's refresh tokens are
+    not revoked in the resource tenant (they must be revoked in the home tenant),
+    `revokeSignInSessions` does not revoke sessions of external users, and
+    continuous access evaluation does not support guests. For a guest the deletion
+    in the registry would be the only stop the customer holds. The registry
+    therefore refuses a connection whose id token shows a guest (an `idp` claim that
+    differs from the issuer; to be confirmed in a test tenant) and writes a refusal
+    entry. An installation switch can allow guests; it is journalled and the
+    operator guide states the three limits above. Default: no.
 
 ## Alternatives considered
 
@@ -193,8 +226,9 @@ Keycloak subject), not through Microsoft.
 - **Compromised workflow.** No role in the flow.
 - **Malicious insider with operator rights.** Can change the redirect URI of an
   installation only by changing the application at Microsoft and in the registry's
-  settings; the journal records a change of the application's data (ADR 0004
-  decision 22). Cannot complete a flow without a person's browser.
+  settings; the redirect URI used is journalled with every start (decision 2), so
+  a changed host shows in the journal. Cannot complete a flow without a person's
+  browser.
 - **Stolen backup.** Pending records hold sealed verifiers and hashes of states
   and expire in ten minutes; the grant row holds personal data (ADR 0007).
 - **Race.** One pending record per person and application, consumed once; a second
@@ -209,8 +243,8 @@ Keycloak subject), not through Microsoft.
   bearer authentication, with its own limits and no CORS), the JWKS fetch with a
   cache and a bound on its size, the id token validation, the classes table, the
   catalog entries for the new routes.
-- The Me area gets a page or a call that starts the flow and receives the result
-  word (outside this repository).
+- The Me area gets a call that obtains the start URL, a navigation to it, and a
+  page for the result word (outside this repository).
 - The customer registers one redirect URI and, if it wants no dialog, grants
   consent for the organisation and requires assignment.
 - Tests: a callback without the browser secret, with a used or foreign `state`,
@@ -221,10 +255,9 @@ Keycloak subject), not through Microsoft.
 
 ## Open questions
 
-1. **Can the browser secret travel through the proxy and the Me area?** The start
-   is a call with a bearer token from a page; the cookie must be set on the host
-   the callback uses. If the platform's proxy forbids it, another binding is
-   needed (for example the start done by a navigation that carries the session).
+1. **Does the platform's proxy serve the registry's public host and path to a
+   browser** (the start navigation and the callback)? Expected yes; the redirect
+   URI needs it.
 2. **Where does the expected `oid` come from** when the identity provider knows
    the link: a claim in the person's token, or a read of the identity provider?
    Depends on the federation (ADR 0008).
@@ -233,7 +266,9 @@ Keycloak subject), not through Microsoft.
    path? Expected yes; not yet shown.
 4. **Which of the permission classes need administrator consent** in a customer's
    tenant, and which does the customer want to allow? Read at set-up.
-5. **Do refresh and id token of a federated person look the same** as those of a
+5. **Does the id token of a guest carry an `idp` that differs from the issuer?**
+   Documented for the claim; to be confirmed.
+6. **Do refresh and id token of a federated person look the same** as those of a
    cloud-only person? The refresh-token page lists lifetimes by federation type;
    for confidential clients all are 90 days except e-mail one-time passcodes (24
    hours). Not tried here.
@@ -246,7 +281,9 @@ Keycloak subject), not through Microsoft.
   https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference
 - User and administrator consent:
   https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/user-admin-consent-overview
-- Refresh tokens: https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens
+- Refresh tokens (guests, revocation): https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens
+- Scopes and consent per resource: https://learn.microsoft.com/en-us/entra/msal/javascript/browser/resources-and-scopes
+- Cookie prefixes: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie
 - RFC 6749 (OAuth 2.0), section 10.12; RFC 7636 (PKCE); RFC 7523 (assertions);
   RFC 9700 (OAuth 2.0 security best current practice).
-- ADR 0002, ADR 0004 (decisions 5 and 22), ADR 0005, ADR 0008.
+- ADR 0002, ADR 0004 (decision 5), ADR 0005, ADR 0008.

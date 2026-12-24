@@ -57,8 +57,12 @@ The facts that carry the proposal (references at the end):
    `login_required` or `consent_required` (fall back to mode A, shown as a button,
    and no further automatic attempt for that person for a period the installation
    sets, so that no loop forms); or the person has opted out (decision 5, never
-   tried). The connection still goes through every check of ADR 0006, including
-   the browser secret and the expected `oid`. **Mode B is allowed only when**
+   tried). The connection goes through the same flow as in mode A (ADR 0006: ticketed start
+   navigation, `state`, `nonce`, PKCE, the browser binding, the expected `oid`),
+   and mode B accepts only an expected `oid` that comes from a **link** of the
+   identity provider; without a link there is no mode B (decision 6). While a
+   `lock` of person connections is in force (ADR 0007 decision 12) mode B starts
+   nothing and falls back to nothing: it waits until the operator resumes. **Mode B is allowed only when**
    - the administrator of the installation has confirmed the **basis** and the
      registry has journalled who, when and which (`m365.mode.basis`): either "an
      agreement with the employee representatives exists" or, where there is none,
@@ -91,9 +95,8 @@ The facts that carry the proposal (references at the end):
    decision 5 comes from a link of the identity provider where one exists, or
    from the person's confirmation. Which of the two applies depends on how the
    platform's identity provider and the customer's Microsoft tenant are connected;
-   that is the open question 1 below. Mode B without a link is allowed only with
-   the confirmation step, which makes it semi-automatic (the person confirms in
-   one click).
+   that is the open question 1 below. Mode B without a link is **not** allowed: a confirmation by the person does not
+   protect against a flow that someone else started (ADR 0006 decision 5).
 7. **Mode and profile.** The profile `kritis` refuses modes B and C (ADR 0009);
    the profiles for professional secrecy and health data restrict B and refuse C.
    The registry reads the profile from the installation and refuses to start a
@@ -105,8 +108,9 @@ The facts that carry the proposal (references at the end):
 
 ## Federation: what "both directions" can mean
 
-Testing "both federation directions" before mode B has been asked for. The
-documents read do not say what they are. The plausible
+Mode B depends on how the platform's identity provider and the customer's
+Microsoft tenant are connected, and "federation" can mean more than one direction.
+The documents read do not define them. The plausible
 readings, none of them confirmed:
 
 - **Microsoft is the identity provider of the platform.** People sign in to the

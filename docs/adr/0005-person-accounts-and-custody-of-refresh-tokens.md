@@ -199,6 +199,9 @@ speaks to the sign-in endpoint with it.
 | Check of `tid`/`oid` | cannot be made at write-back | made once at the callback (signed id token) and kept in the grant row; no check at rotation is needed | as B | as B | as B | as B |
 | Effort | write-back route with lease and generation, second hand-over shape, token logic in the add-on | outbound client, lease, new token source in the add-on | B plus nothing the token enforces | B plus a unit and a core egress rule | B times the number of classes: consents, keys, grants | B plus a proxy with a positive list for every Graph path the add-on uses |
 
+The table and the first reason below overstate the reach of a stolen refresh token in
+variant A; ADR 0010 corrects this.
+
 Why A does not hold, in order of weight:
 
 - **A copy that `lock` cannot reach.** A refresh token is bound to user and client,

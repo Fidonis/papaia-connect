@@ -282,6 +282,7 @@ class Registry:
         # The connections of persons to m365: set by the service when the function is on.
         self.persons: PersonConnections | None = None
         self.resource_findings: dict[str, int] = {}
+        self._periodic_runs = 0
         # The journal marks need the installation's key; there is no fallback
         # key, so a registry without one cannot mark its journal at random.
         self.signer: Signer = signer
@@ -1103,15 +1104,24 @@ class Registry:
     async def periodic(self) -> None:
         """The steps of the periodic tick. Each stands alone: one that fails is logged and
         the others still run (the scan reads every account, so it comes last)."""
-        steps: list[Callable[[], Awaitable[None]]] = [self.flush_refusals]
+        steps: list[tuple[str, Callable[[], Awaitable[None]]]] = [
+            ("flush_refusals", self.flush_refusals)
+        ]
         if self.persons is not None:
-            steps.append(self.persons.housekeeping)
-        steps.append(self.scan_resources)
-        for step in steps:
+            steps.append(("housekeeping", self.persons.housekeeping))
+        steps.append(("scan_resources", self.scan_resources))
+        self._periodic_runs += 1
+        run = self._periodic_runs
+        for name, step in steps:
             try:
                 await step()
             except Exception as exc:  # noqa: BLE001 - the next tick tries again
-                log.error("periodic step failed: %s", type(exc).__name__)
+                # The name of the step and the type of the failure, never its text.
+                log.error(
+                    "periodic run=%d step=%s result=error type=%s", run, name, type(exc).__name__
+                )
+            else:
+                log.debug("periodic run=%d step=%s result=ok", run, name)
 
     async def scan_resources(self) -> None:
         """Count the accounts by the state of their stored `resources` (for the gauge)."""

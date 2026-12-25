@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import random
 from pathlib import Path
 from typing import Any
@@ -308,3 +309,24 @@ def test_a_polling_caller_writes_one_entry_an_hour_for_a_cause_and_a_new_cause_a
     fresh = w.journal("m365.assertion.refused")
     assert len(fresh) == before + 1 and fresh[-1].facts["cause"] == "unreadable"
     assert CAUSE_WINDOW_S >= 3600
+
+
+def test_the_periodic_log_names_the_step_the_run_and_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+
+    async def broken() -> None:
+        raise RuntimeError("tenant 00000000-0000-4000-8000-000000000001 secret-token")
+
+    w.registry.scan_resources = broken  # type: ignore[method-assign]
+    with caplog.at_level(logging.DEBUG, logger="papaia_connect.journal"):
+        asyncio.run(w.registry.periodic())
+        asyncio.run(w.registry.periodic())
+    lines = [r.getMessage() for r in caplog.records if "periodic" in r.getMessage()]
+    assert "periodic run=1 step=flush_refusals result=ok" in lines
+    assert "periodic run=1 step=housekeeping result=ok" in lines
+    assert "periodic run=1 step=scan_resources result=error type=RuntimeError" in lines
+    assert "periodic run=2 step=scan_resources result=error type=RuntimeError" in lines
+    # Only the name of the step and the type of the failure: nothing from the failure itself.
+    assert "secret-token" not in caplog.text and "00000000-0000" not in caplog.text

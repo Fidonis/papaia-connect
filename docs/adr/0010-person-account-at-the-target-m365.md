@@ -95,8 +95,11 @@ the registry's deletion "does not touch it". **That overstates it.** With a
 confidential client every redemption needs the client's authentication ([A]), and the
 assertion that provides it is signed only by Connect. `lock`, the hold of the service
 and the exit of a person stop Connect from signing, and so reach a stolen refresh
-token indirectly: it is dead as soon as the assertions Connect issued have run out and
-the add-on has been cleaned. A thief who holds only a refresh token cannot use it.
+token indirectly: it is unusable for as long as Connect signs nothing, but it is not
+dead, because Microsoft does not revoke it before it expires (point 1 below). "A thief
+who holds only a refresh token cannot use it" holds only while "Allow public client
+flows" is off, and whether Microsoft redeems a refresh token without client
+authentication in that case is open (open question 3).
 
 **What A actually adds to the risk**, compared with B:
 
@@ -161,7 +164,7 @@ chosen" hold.
 | **Race on rotation** | two writers of one chain; a late write-back after `lock` or exit must be stopped by the generation; the write-back cannot be checked for identity | as A | one place, one lease, one generation | as B |
 | **Logs and diagnostics** | token and assertion pass the add-on's stack: more exclusions needed | as A | only Connect; an error carries a short code | as B |
 | **Memory dump** | the add-on holds refresh tokens (and assertions) of those being served | as A | Connect holds refresh tokens and, briefly, the access tokens it hands out; it holds the key and the database anyway | as B |
-| **Route to Microsoft** | the add-on needs it; Connect needs it for the first redemption (the browser returns to Connect), so none is saved | as A | Connect: one host | the sibling: one host |
+| **Route to Microsoft** | the add-on needs it; Connect needs it for the first redemption (the browser returns to Connect), so none is saved; this assumes a **yes** to question 3, and with D it holds for the sibling process instead | as A | Connect: one host | the sibling: one host |
 | **Availability** | add-on needs Connect and Microsoft at every exchange | as A | Connect becomes part of every person access (about one per person per access-token life); a disturbance on the route to Microsoft stops the person path; the add-on needs Connect | one more unit to run |
 | **`lock`** (0007 number 12) | deletes Connect's copy and stops the signing; cannot delete a token already in the add-on | as A | deletes every token; only access tokens in flight live on | as B |
 | **Exit and revocation** (0007 number 15) | account and grant go; the add-on is not told; real stop of a copy: the customer's administrator revokes the sessions | as A | account, grant and tokens go; an access token in flight lives on; a copy made earlier is stopped only by the revocation of sessions | as B |
@@ -176,7 +179,10 @@ theft from anywhere: it is not. The price of B is that Connect carries the
 person path and holds all refresh tokens and the key of the person application in one
 process, and that a compromised add-on still gets, per person it can name, access
 tokens with all permissions the person consented to for the application. Narrowing
-that is a separate decision (question 2). The decision is for a person.
+that is a separate decision (question 2). B has two further costs: Connect now parses
+responses from Microsoft, a new input surface in the process that holds the keys, and
+proxy and TLS settings of the outbound route belong to the operation of Connect (the
+operator guide states them). The decision is for a person.
 
 ### If A is chosen
 
@@ -323,8 +329,10 @@ These hold in every variant.
 7. **Maximum age of a connection:** off in the standard profile, 90 days under a data
    profile, 30 under `kritis`, or none; not built (0005 decision for people 7, 0007
    number 8).
-8. **Retention of database backups:** the controller's decision (0009); the operator
-   guide states that sealed refresh tokens in a backup stay valid up to 90 days and
-   cannot be revoked by the registry.
+8. **What does the operator guide recommend to the controller for database backups:**
+   (a) kept at most 90 days, the longest life of a refresh token in them, or (b) kept
+   longer, with key and backups held apart and a written statement of that. The
+   retention itself stays the controller's decision (0009); sealed refresh tokens in a
+   backup stay valid until they expire and cannot be revoked by the registry.
 9. **Mode B:** is the link between the identity provider and the Microsoft account to be
    built, and who owns it?

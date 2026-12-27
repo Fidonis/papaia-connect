@@ -497,19 +497,19 @@ def test_a_refused_start_says_when_to_come_back(
     assert refused.headers["retry-after"] == str(body["retry_after"])
 
 
-def _ask(w: PersonWorld, person: str, times: int, per_minute: int, minutes: int) -> list[str]:
+def _ask(
+    w: PersonWorld, person: str, times: int, per_minute: int, minutes: int
+) -> tuple[list[str], list[float], float]:
     """`times` assertions a minute for `minutes` minutes, the clock moving on; all answers."""
     now = w.store.attempt_clock
     start = now()
-    w.start_time = start  # type: ignore[attr-defined]
     clock = [start]
     w.store.attempt_clock = lambda: clock[0]
     got: list[str] = []
     for _ in range(minutes):
         got += _flood(w, person, min(times, per_minute))
         clock[0] += 60
-    w.clock_now = clock  # type: ignore[attr-defined]
-    return got
+    return got, clock, start
 
 
 def test_refused_attempts_do_not_count_so_a_person_is_served_again_after_the_window(
@@ -519,12 +519,11 @@ def test_refused_attempts_do_not_count_so_a_person_is_served_again_after_the_win
     ceiling = registry.PERSON_QUOTA.ceiling_caller
     # 30 a minute for 20 minutes: the first ten minutes use up the ceiling, the next ten are
     # refused, and the person keeps asking all the time
-    got = _ask(w, "anna", 30, 30, 20)
+    got, clock, start = _ask(w, "anna", 30, 30, 20)
     assert got.count("ok") == ceiling and got[-1] == "CONNECT-RATE"
     # When the served minutes have left the window, what was refused in between must not
     # be what keeps the person out.
-    clock = w.clock_now  # type: ignore[attr-defined]
-    clock[0] = w.start_time + 4150
+    clock[0] = start + 4150
     assert _flood(w, "anna", 1) == ["ok"]
 
 
@@ -532,7 +531,7 @@ def test_the_ceiling_of_one_person_is_300_an_hour(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     w = PersonWorld(tmp_path, monkeypatch)
-    got = _ask(w, "anna", 29, 29, 12)
+    got, _, _ = _ask(w, "anna", 29, 29, 12)
     assert got.count("ok") == 300 and got.count("CONNECT-RATE") == 12 * 29 - 300
 
 

@@ -50,4 +50,6 @@ groups:
         expr: increase(connect_m365_person_signatures_refused_total{reason="application"}[10m]) > 0
         labels: {severity: warning}
         annotations:
-          summary: The ceiling of the signatures of the person application is reached; every person is refused until the window ends.
+          summary: >-
+            The ceiling of the signatures of the person application is reached;
+            every person is refused until the window ends.

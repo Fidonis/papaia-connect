@@ -211,7 +211,9 @@ class MemoryStore:
             count(1, caller, rate_s) + 1 > rate_caller
         ):
             why = (
-                "application" if count(0, application, rate_s) + 1 > rate_application else "person"
+                "application_minute"
+                if count(0, application, rate_s) + 1 > rate_application
+                else "person_minute"
             )
             return Attempts(count(0, application, rate_s) + 1, limited=True, reason=why)
         if refuse_above is not None and (
@@ -219,9 +221,9 @@ class MemoryStore:
             or count(1, caller, ceiling_s) + 1 > refuse_above[1]
         ):
             why = (
-                "application"
+                "application_hour"
                 if count(0, application, ceiling_s) + 1 > refuse_above[0]
-                else "person"
+                else "person_hour"
             )
             return Attempts(count(0, application, ceiling_s) + 1, limited=True, reason=why)
         self.attempts.append((application, caller, at))

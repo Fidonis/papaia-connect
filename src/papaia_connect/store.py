@@ -32,7 +32,7 @@ class Attempts:
     caller_ceiling: int = 0
     held: bool = False
     limited: bool = False
-    # Why `limited`: "person" (the rate or the ceiling of the caller) or "application".
+    # Why `limited`: person_minute, person_hour, application_minute or application_hour.
     reason: str = ""
 
 

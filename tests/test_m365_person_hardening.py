@@ -635,16 +635,18 @@ def test_the_alert_rule_is_for_the_hourly_ceiling_only_and_matches_the_metric(
     rules = (Path(__file__).parent.parent / "deploy" / "alerts" / "m365.rules.yaml").read_text()
     block = rules[rules.index("alert: ConnectM365PersonApplicationQuotaReached") :]
     match = re.search(
-        r"expr: sum\(increase\((connect_m365_person_signatures_refused_total\{[^}]*\})", block
+        r"expr: (?:>-)?\s*sum\(increase\((connect_m365_person_signatures_refused_total\{[^}]*\})",
+        block,
     )
     assert match is not None  # summed over the replicas: one message
-    assert 'reason="application_hour"' in match.group(1)
+    selector = re.sub(r"\s+", "", match.group(1))
+    assert 'reason="application_hour"' in selector
     assert re.search(r"\n\s+for: \d+m", block.split("- alert:")[0]) is not None
     monkeypatch.setattr(registry, "PERSON_QUOTA", Quota(60, BIG, BIG, 3600, 1, BIG))
     w = PersonWorld(tmp_path, monkeypatch)
     _flood(w, "anna", 1)
     _flood(w, "bert", 1)
     # the series the rule selects exists in what the scraper reads, with a value above zero
-    name, labels = match.group(1).rstrip("}").split("{")
+    name, labels = selector.rstrip("}").split("{")
     line = next(ln for ln in _metrics(w).splitlines() if ln.startswith(name) and labels in ln)
     assert float(line.rsplit(" ", 1)[1]) >= 1

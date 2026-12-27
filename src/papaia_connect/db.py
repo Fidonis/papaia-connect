@@ -505,7 +505,7 @@ class DbStore:
                 float(rate_s),
             )
             if int(r[0]) + 1 > rate_application or int(r[1]) + 1 > rate_caller:
-                why = "application" if int(r[0]) + 1 > rate_application else "person"
+                why = "application_minute" if int(r[0]) + 1 > rate_application else "person_minute"
                 return Attempts(int(r[0]) + 1, int(r[1]) + 1, limited=True, reason=why)
             if refuse_above is not None:
                 c = await db.fetchrow(
@@ -518,7 +518,7 @@ class DbStore:
                     float(ceiling_s),
                 )
                 if int(c[0]) + 1 > refuse_above[0] or int(c[1]) + 1 > refuse_above[1]:
-                    why = "application" if int(c[0]) + 1 > refuse_above[0] else "person"
+                    why = "application_hour" if int(c[0]) + 1 > refuse_above[0] else "person_hour"
                     return Attempts(int(c[0]) + 1, int(c[1]) + 1, limited=True, reason=why)
             await db.execute(
                 "INSERT INTO m365_signatures (application, service_account) VALUES ($1, $2)",

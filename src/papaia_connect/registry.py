@@ -113,7 +113,7 @@ NONCE_MAX = 128
 HOUR_S = 3600.0
 # The service whose quota and hold the signatures of persons share with those of the teams.
 PERSON_SERVICE = "m365"
-PERSON_REFUSAL_REASONS = ("person", "application")
+PERSON_REFUSAL_REASONS = ("person_minute", "person_hour", "application_minute", "application_hour")
 PERSON_REFUSAL_LOG_S = 60.0
 # The quota of the signatures of persons, apart from the one of the teams. Per person: 30 a
 # minute (a burst of parallel refreshes passes) and 300 an hour, which holds the exchanges and
@@ -1535,7 +1535,7 @@ class Registry:
         if attempts.held:
             raise RegistryError("CONNECT-SERVICE-HELD")  # the hold of an administrator
         if attempts.limited:
-            self._person_refused(attempts.reason or "person")
+            self._person_refused(attempts.reason or "person_minute")
             raise RegistryError("CONNECT-RATE")  # not counted: only what was served counts
 
     async def _hand_over_m365(self, call: _Call, application: Application) -> Handed:

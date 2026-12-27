@@ -23,6 +23,7 @@ from test_assertion_keys_live import DSN
 from test_db_live import _service_login
 
 from papaia_connect import person_lock
+from papaia_connect import registry as registry_module
 from papaia_connect.crypto import MasterKeys, seal_values
 from papaia_connect.db import DbStore, migrate
 from papaia_connect.keyceremony import Ceremony
@@ -349,5 +350,137 @@ def test_the_database_deletes_only_what_is_unconfirmed(
         await person_store_checks.only_the_unconfirmed_are_deleted(
             rig.stores[0], rig.registries[0].keys, rig.target, rig.application
         )
+
+    run(tmp_path, monkeypatch, body)
+
+
+# --- the quota of the signatures of persons, in the SQL of the store --------------------------
+
+OPEN = {"rate_s": 60, "ceiling_s": 3600, "rate_application": 10**6, "rate_caller": 10**6}
+
+
+def test_the_database_refuses_past_the_ceiling_of_one_person_and_counts_only_what_it_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        store, app, who = rig.stores[0], uuid.uuid4().hex, f"person:{person()}"
+        served = []
+        for _ in range(8):
+            got = await store.record_attempt("m365", app, who, **OPEN, refuse_above=(10**6, 5))
+            served.append(not got.limited)
+        assert served == [True] * 5 + [False] * 3
+        # The three refused did not count: with a ceiling of six the next one is the sixth.
+        sixth = await store.record_attempt("m365", app, who, **OPEN, refuse_above=(10**6, 6))
+        assert not sixth.limited and sixth.caller_ceiling == 6
+        assert (
+            await store.record_attempt("m365", app, who, **OPEN, refuse_above=(10**6, 6))
+        ).limited
+        assert await store.holds() == set()  # nothing here holds the service
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_the_database_refuses_past_the_ceiling_of_the_application_without_a_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        store, app = rig.stores[0], uuid.uuid4().hex
+        got = [
+            await store.record_attempt(
+                "m365", app, f"person:{person()}", **OPEN, refuse_above=(4, 10**6)
+            )
+            for _ in range(7)
+        ]
+        assert [g.limited for g in got] == [False] * 4 + [True] * 3
+        other = await store.record_attempt(  # another application is not touched
+            "m365", uuid.uuid4().hex, f"person:{person()}", **OPEN, refuse_above=(4, 10**6)
+        )
+        assert not other.limited
+        assert await store.holds() == set()
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_forty_calls_at_once_get_exactly_the_ceiling_across_two_connections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        app, who = uuid.uuid4().hex, f"person:{person()}"
+        got = await asyncio.gather(
+            *[
+                rig.stores[i % 2].record_attempt("m365", app, who, **OPEN, refuse_above=(10**6, 12))
+                for i in range(40)
+            ]
+        )
+        assert sum(not g.limited for g in got) == 12
+        by_app = uuid.uuid4().hex
+        got = await asyncio.gather(
+            *[
+                rig.stores[i % 2].record_attempt(
+                    "m365", by_app, f"person:{person()}", **OPEN, refuse_above=(15, 10**6)
+                )
+                for i in range(40)
+            ]
+        )
+        assert sum(not g.limited for g in got) == 15
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_forty_assertions_of_one_person_at_once_are_the_ceiling_of_the_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quota = Quota(
+        rate_s=60, rate_application=10**6, rate_caller=10**6, ceiling_s=3600,
+        ceiling_application=10**6, ceiling_caller=9,
+    )  # fmt: skip
+    monkeypatch.setattr(registry_module, "PERSON_QUOTA", quota)
+
+    async def body(rig: Rig) -> None:
+        application = await rig.stores[0].application(rig.application)
+        assert application is not None
+        who = person()
+
+        async def ask(i: int) -> str:
+            try:
+                await rig.registries[i % 2].person_assertion(application, who)
+            except RegistryError as exc:
+                return exc.code
+            return "ok"
+
+        got = await asyncio.gather(*[ask(i) for i in range(40)])
+        assert got.count("ok") == 9 and got.count("CONNECT-RATE") == 31
+        assert await rig.stores[0].holds() == set()
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_the_ceiling_counts_the_window_of_the_ceiling_and_not_the_rate_or_older_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        app, recent, old = uuid.uuid4().hex, f"person:{person()}", f"person:{person()}"
+        owner = await asyncpg.connect(DSN)
+        try:
+            for who, age in ((recent, 600), (old, 7000)):  # ten minutes, nearly two hours
+                for _ in range(5):
+                    await owner.execute(
+                        "INSERT INTO m365_signatures (application, service_account, at)"
+                        " VALUES ($1, $2, now() - make_interval(secs => $3))",
+                        app,
+                        who,
+                        float(age),
+                    )
+        finally:
+            await owner.close()
+        store = rig.stores[0]
+        # five within the hour but outside the minute of the rate: they still count
+        assert (
+            await store.record_attempt("m365", app, recent, **OPEN, refuse_above=(10**6, 5))
+        ).limited
+        # five older than the hour do not
+        assert not (
+            await store.record_attempt("m365", app, old, **OPEN, refuse_above=(10**6, 5))
+        ).limited
 
     run(tmp_path, monkeypatch, body)

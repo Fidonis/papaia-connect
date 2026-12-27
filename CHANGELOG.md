@@ -24,6 +24,10 @@ based on merged pull requests; this file mirrors the published releases.
   accounts of persons and teams, its mandates and a hold on it, with one
   journal entry and one audit row. Dry run unless confirmed.
 
+### Changed
+
+- The connection register builds and checks with papaia-kit 0.6.0.
+
 ## [0.2.0] - 2026-12-23
 
 The registry takes the sources of a document ingester: further protocols and

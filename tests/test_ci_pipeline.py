@@ -135,14 +135,14 @@ def test_the_vendored_kit_matches_kit_lock_and_uv_lock() -> None:
 
 # Release build record of the kit this repository binds: version, commit,
 # SOURCE_DATE_EPOCH and the SHA-256 of the wheel of that build: the release
-# v0.5.0 of the kit (its kit.lock).
+# v0.6.0 of the kit (its kit.lock).
 KIT_RELEASE = {
-    "version": "0.5.0",
-    "commit": "6ca6c8a91867895c4e6a6b13b1eb94abf8d2682a",
-    "source_date_epoch": 1797984482,
+    "version": "0.6.0",
+    "commit": "a4323c74623e9545e0b014f4bb838183bb75cb4e",
+    "source_date_epoch": 1798395509,
     "files": {
-        "papaia_kit-0.5.0-py3-none-any.whl": (
-            "8b812f9b704752923124ad444800136f05f9de0a88ea20ed743c5a3552ce09ef"
+        "papaia_kit-0.6.0-py3-none-any.whl": (
+            "183be0ffb13ba4c50b887849581d8ade1d00d1068fd4df0b9d6cce7688bf282b"
         ),
     },
 }

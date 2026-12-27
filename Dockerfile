@@ -33,7 +33,7 @@ LABEL org.opencontainers.image.title="papaia-connect" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}" \
-      org.opencontainers.image.papaia-kit="0.5.0"
+      org.opencontainers.image.papaia-kit="0.6.0"
 # Security fixes from the Debian security archive that the base digest does
 # not carry yet (deploy/fixed-packages.json, checked by `make image-packages`):
 # libzstd1 1.5.7+dfsg-1+deb13u1 (CVE-2026-124851), libc6 and libc-bin

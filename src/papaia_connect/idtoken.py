@@ -21,13 +21,22 @@ from papaia_connect.assertion import GUID, LOGIN_HOST
 LEEWAY_S = 60
 DISPLAY_MAX = 120
 PRINTABLE = re.compile(r"^[^\x00-\x1f\x7f]*$")
-# Control, format (direction marks, zero-width characters) and line or paragraph separators.
-UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+# Control characters and line or paragraph separators, and the characters that change the
+# direction of text around them (overrides, embeddings, isolates) or show nothing and need no
+# script (zero width space, word joiner, byte order mark, invisible operators, fillers).
+# The joiners and non-joiners, the direction marks and the soft hyphen stay: scripts need them.
+UNSAFE_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
+UNSAFE_CHARACTERS = frozenset(
+    {chr(c) for c in range(0x202A, 0x202F)}
+    | {chr(c) for c in range(0x2066, 0x206A)}
+    | {chr(c) for c in range(0x2061, 0x2065)}
+    | {chr(c) for c in (0x200B, 0x2060, 0xFEFF, 0x3164, 0x115F, 0x1160, 0xFFA0, 0x180E, 0x2800)}
+)
 
 
 def _safe_text(value: str) -> bool:
     return PRINTABLE.fullmatch(value) is not None and not any(
-        unicodedata.category(c) in UNSAFE_CATEGORIES for c in value
+        c in UNSAFE_CHARACTERS or unicodedata.category(c) in UNSAFE_CATEGORIES for c in value
     )
 
 

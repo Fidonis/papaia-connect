@@ -19,6 +19,7 @@ from test_m365_person_rotation import grant_of, link, make
 from test_m365_signin import CLIENT, OID, TENANT, digest, env, run
 from test_m365_signin import make as make_replica
 
+from papaia_connect import registry
 from papaia_connect.idtoken import IdTokenError, validate_platform
 from papaia_connect.model import RegistryError
 from papaia_connect.person_config import PersonsConfig, persons_config
@@ -408,3 +409,85 @@ def test_the_rate_per_person_is_on_by_default_and_off_only_when_set_to_zero(
         config = persons_config(env(CONNECT_M365_PERSON_EXCHANGES_PER_HOUR="0"))
     assert config.exchanges_per_hour == 0
     assert "CONNECT_M365_PERSON_EXCHANGES_PER_HOUR" in caplog.text and "unlimited" in caplog.text
+
+
+def _flood(w: PersonWorld, person: str, times: int) -> list[str]:
+    """Assertions asked for one person; what each got: "ok" or the code of the refusal."""
+    application = asyncio.run(w.store.application(w.app_id))
+    assert application is not None
+    got = []
+    for _ in range(times):
+        try:
+            asyncio.run(w.registry.person_assertion(application, person))
+            got.append("ok")
+        except RegistryError as exc:
+            got.append(exc.code)
+    return got
+
+
+def _team_account(w: PersonWorld) -> str:
+    app = w.application(w.target_id, client="10000000-0000-4000-8000-0000000000aa")
+    w.key(app)
+    return w.account(w.target_id, app)
+
+
+def test_a_person_who_asks_too_often_gets_the_rate_and_never_holds_the_team_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    team = _team_account(w)
+    got = _flood(w, "anna", 400)  # far past any rate and any ceiling of one person
+    assert got[0] == "ok" and set(got) == {"ok", "CONNECT-RATE"}
+    assert asyncio.run(w.store.holds()) == set()
+    assert w.use_own(team)[0].status_code == 200  # the hand-over of the team goes on
+
+
+def test_persons_asking_for_hours_at_the_pace_of_the_rate_never_hold_the_team_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    team = _team_account(w)
+    now = [w.store.attempt_clock()]
+    w.store.attempt_clock = lambda: now[0]
+    for _ in range(60):  # an hour, a minute at a time, six persons each asking ten times
+        for person in ("p1", "p2", "p3", "p4", "p5", "p6"):
+            _flood(w, person, 10)
+        now[0] += 60
+    assert asyncio.run(w.store.holds()) == set()
+    assert w.use_own(team)[0].status_code == 200
+
+
+def test_a_person_who_asks_too_often_does_not_starve_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    assert "CONNECT-RATE" in _flood(w, "anna", 400)
+    assert _flood(w, "bert", 3) == ["ok", "ok", "ok"]
+
+
+def test_the_ceiling_of_the_person_application_is_out_of_reach_of_one_person() -> None:
+    quota = registry.PERSON_QUOTA
+    assert quota.ceiling_application >= 20 * quota.ceiling_caller
+    assert quota.rate_application >= 20 * quota.rate_caller
+
+
+def test_the_redemption_of_a_code_has_its_own_rate_per_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch, exchanges_per_hour=2, expected=link({"anna": OID_ANNA}))
+    now = w.clock.now
+    for _ in range(2):  # the redemptions of this person in the hour are used up
+        assert asyncio.run(w.store.take_exchange("redeem:anna", now, 3600.0, 2))
+    assert Browser(w, "anna", OID_ANNA).connect() == "failed"
+    assert w.grants() == []
+    w.clock.now += 3601
+    assert Browser(w, "anna", OID_ANNA).connect() == "connected"
+
+
+def test_a_refused_start_says_when_to_come_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch, exchanges_per_hour=1)
+    assert w.start("anna").status_code == 200
+    refused = w.start("anna")
+    assert refused.status_code == 429 and int(refused.headers["retry-after"]) > 0

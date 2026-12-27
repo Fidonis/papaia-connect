@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -559,3 +560,69 @@ def test_a_setting_above_what_the_fixed_quota_allows_is_warned_about(
     with caplog.at_level(logging.WARNING):
         persons_config(env(CONNECT_M365_PERSON_EXCHANGES_PER_HOUR=str(fit + 1)))
     assert "CONNECT_M365_PERSON_EXCHANGES_PER_HOUR" in caplog.text and "fixed quota" in caplog.text
+
+
+def _metrics(w: PersonWorld) -> str:
+    return asyncio.run(w.registry.m365_metrics())
+
+
+def test_refused_signatures_of_persons_are_counted_by_reason_and_never_by_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    got = _flood(w, "anna-secret-subject", 40)
+    refused = got.count("CONNECT-RATE")
+    assert refused > 0
+    text = _metrics(w)
+    assert f'connect_m365_person_signatures_refused_total{{reason="person"}} {refused}' in text
+    assert 'connect_m365_person_signatures_refused_total{reason="application"} 0' in text
+    assert "anna-secret-subject" not in text
+
+
+def test_a_refusal_by_the_application_is_counted_under_its_own_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small = Quota(
+        rate_s=60, rate_application=1000, rate_caller=1000, ceiling_s=3600,
+        ceiling_application=2, ceiling_caller=1000,
+    )  # fmt: skip
+    monkeypatch.setattr(registry, "PERSON_QUOTA", small)
+    w = PersonWorld(tmp_path, monkeypatch)
+    _flood(w, "anna", 2)
+    assert _flood(w, "bert", 1) == ["CONNECT-RATE"]
+    text = _metrics(w)
+    assert 'connect_m365_person_signatures_refused_total{reason="application"} 1' in text
+    assert 'connect_m365_person_signatures_refused_total{reason="person"} 0' in text
+
+
+def test_refusals_of_persons_leave_a_few_log_lines_without_the_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    with caplog.at_level(logging.WARNING, logger="papaia_connect"):
+        _flood(w, "anna-secret-subject", 400)
+    lines = [r.getMessage() for r in caplog.records if "refused" in r.getMessage()]
+    assert 1 <= len(lines) <= 2  # a burst makes one line, not one per refusal
+    assert all("anna-secret-subject" not in line and "person" in line for line in lines)
+
+
+def test_the_alert_rule_for_the_ceiling_of_the_person_application_matches_the_metric(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rules = (Path(__file__).parent.parent / "deploy" / "alerts" / "m365.rules.yaml").read_text()
+    assert "alert: ConnectM365PersonApplicationQuotaReached" in rules
+    match = re.search(r"increase\((connect_m365_person_signatures_refused_total\{[^}]*\})", rules)
+    assert match is not None
+    selector = match.group(1)
+    small = Quota(
+        rate_s=60, rate_application=1000, rate_caller=1000, ceiling_s=3600,
+        ceiling_application=1, ceiling_caller=1000,
+    )  # fmt: skip
+    monkeypatch.setattr(registry, "PERSON_QUOTA", small)
+    w = PersonWorld(tmp_path, monkeypatch)
+    _flood(w, "anna", 1)
+    _flood(w, "bert", 1)
+    # the series the rule selects exists in what the scraper reads, with a value above zero
+    name, labels = selector.rstrip("}").split("{")
+    line = next(ln for ln in _metrics(w).splitlines() if ln.startswith(name) and labels in ln)
+    assert float(line.rsplit(" ", 1)[1]) >= 1

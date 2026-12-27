@@ -314,6 +314,11 @@ als Halt. Der Ordner wird nur gelesen, wenn das Ziel `m365` benutzt wird.
   `connect_m365_key_service_failures_total`, `connect_m365_key_check_failures_total`,
   `connect_m365_key_check_ok`, `connect_m365_token_renew_failures_total`,
   `connect_m365_token_ttl_seconds`, `connect_m365_certificate_days_left{application}`.
+  Abgewiesene Signaturen von Personen: `connect_m365_person_signatures_refused_total{reason}`
+  mit `reason="person"` (Takt oder Stundengrenze einer Person) und `reason="application"`
+  (Obergrenze der Personen-Anwendung); ohne Kennung der Person. Dazu höchstens eine Logzeile
+  je Minute und Grund, ebenfalls ohne Person. Die Regel `ConnectM365PersonApplicationQuotaReached`
+  meldet die Obergrenze der Anwendung.
   Beispielregeln: `deploy/alerts/m365.rules.yaml`.
 - Keine Zusicherung und kein Token erscheint in Log, Fehlertext, Journal oder
   Metrik.

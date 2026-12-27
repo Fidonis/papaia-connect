@@ -46,3 +46,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: An account holds older resources that version 1 cannot name in full; run m365-resources check.
+      - alert: ConnectM365PersonApplicationQuotaReached
+        expr: increase(connect_m365_person_signatures_refused_total{reason="application"}[10m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: The ceiling of the signatures of the person application is reached; every person is refused until the window ends.

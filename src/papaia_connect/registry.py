@@ -113,6 +113,8 @@ NONCE_MAX = 128
 HOUR_S = 3600.0
 # The service whose quota and hold the signatures of persons share with those of the teams.
 PERSON_SERVICE = "m365"
+PERSON_REFUSAL_REASONS = ("person", "application")
+PERSON_REFUSAL_LOG_S = 60.0
 # The quota of the signatures of persons, apart from the one of the teams. Per person: 30 a
 # minute (a burst of parallel refreshes passes) and 300 an hour, which holds the exchanges and
 # the redemptions (60 an hour each by default) with a retry each. The application as a whole:
@@ -296,6 +298,8 @@ class Registry:
         self._refusals: dict[tuple[str, str, str, str], tuple[float, int]] = {}
         # The connections of persons to m365: set by the service when the function is on.
         self.persons: PersonConnections | None = None
+        self.person_refusals: dict[str, int] = {}
+        self._person_refusal_log: dict[str, tuple[float, int]] = {}
         self.resource_findings: dict[str, int] = {}
         self._periodic_runs = 0
         # The journal marks need the installation's key; there is no fallback
@@ -1155,7 +1159,7 @@ class Registry:
     async def m365_metrics(self) -> str:
         """Counters and gauges of the target m365; empty while the signing keys are not set up."""
         persons = "" if self.persons is None else await self.persons.render()
-        persons += self._findings_text()
+        persons += self._findings_text() + self._person_refusal_text()
         if self.signing is None:
             return (
                 "# TYPE connect_m365_signing_configured gauge\nconnect_m365_signing_configured 0\n"
@@ -1483,6 +1487,32 @@ class Registry:
             log.warning("service %s held: signing ceiling exceeded", call.service)
             raise RegistryError("CONNECT-SERVICE-HELD")
 
+    def _person_refused(self, reason: str) -> None:
+        """Count a refused signature of a person by reason and leave a line now and then.
+
+        No person is named: not in the count, not in the line. A burst makes one line a
+        minute for each reason, with the number refused since the last one.
+        """
+        self.person_refusals[reason] = self.person_refusals.get(reason, 0) + 1
+        now = time.monotonic()
+        last, dropped = self._person_refusal_log.get(reason, (-PERSON_REFUSAL_LOG_S, 0))
+        if now - last < PERSON_REFUSAL_LOG_S:
+            self._person_refusal_log[reason] = (last, dropped + 1)
+            return
+        log.warning(
+            "signatures of persons refused (%s): %d since the last line",
+            reason,
+            dropped + 1,
+        )
+        self._person_refusal_log[reason] = (now, 0)
+
+    def _person_refusal_text(self) -> str:
+        out = ["# TYPE connect_m365_person_signatures_refused_total counter"]
+        for reason in PERSON_REFUSAL_REASONS:
+            n = self.person_refusals.get(reason, 0)
+            out.append(f'connect_m365_person_signatures_refused_total{{reason="{reason}"}} {n}')
+        return "\n".join(out) + "\n"
+
     async def _admit_person(self, person: str, application: str, team: Quota) -> None:
         """Count the signature of a person, apart from those of the teams.
 
@@ -1505,6 +1535,7 @@ class Registry:
         if attempts.held:
             raise RegistryError("CONNECT-SERVICE-HELD")  # the hold of an administrator
         if attempts.limited:
+            self._person_refused(attempts.reason or "person")
             raise RegistryError("CONNECT-RATE")  # not counted: only what was served counts
 
     async def _hand_over_m365(self, call: _Call, application: Application) -> Handed:

@@ -18,6 +18,8 @@ based on merged pull requests; this file mirrors the published releases.
   rate per person, and `CONNECT_M365_PERSON_EXCHANGES_PER_HOUR` defaults to 60. A value of
   `0` still means no limit, only when set on purpose, and is logged as a warning.
 
+- Refused signatures of persons are counted by reason (`connect_m365_person_signatures_refused_total{reason}`, no person named), leave at most one log line a minute for each reason, and the example rules gain `ConnectM365PersonApplicationQuotaReached`.
+
 ### Fixed
 
 - The platform halt is checked again after the signature of an assertion, so a halt that

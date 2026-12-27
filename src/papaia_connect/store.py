@@ -32,6 +32,8 @@ class Attempts:
     caller_ceiling: int = 0
     held: bool = False
     limited: bool = False
+    # Why `limited`: "person" (the rate or the ceiling of the caller) or "application".
+    reason: str = ""
 
 
 class Store(Protocol):

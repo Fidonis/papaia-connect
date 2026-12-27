@@ -566,7 +566,7 @@ def _metrics(w: PersonWorld) -> str:
     return asyncio.run(w.registry.m365_metrics())
 
 
-def test_refused_signatures_of_persons_are_counted_by_reason_and_never_by_person(
+def test_refused_signatures_of_persons_are_counted_never_by_person(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     w = PersonWorld(tmp_path, monkeypatch)
@@ -574,25 +574,48 @@ def test_refused_signatures_of_persons_are_counted_by_reason_and_never_by_person
     refused = got.count("CONNECT-RATE")
     assert refused > 0
     text = _metrics(w)
-    assert f'connect_m365_person_signatures_refused_total{{reason="person"}} {refused}' in text
-    assert 'connect_m365_person_signatures_refused_total{reason="application"} 0' in text
+    assert (
+        f'connect_m365_person_signatures_refused_total{{reason="person_minute"}} {refused}' in text
+    )
     assert "anna-secret-subject" not in text
 
 
-def test_a_refusal_by_the_application_is_counted_under_its_own_reason(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+BIG = 10**6
+REASONS = ("person_minute", "person_hour", "application_minute", "application_hour")
+
+
+@pytest.mark.parametrize(
+    ("reason", "quota"),
+    [
+        (
+            "person_minute",
+            Quota(60, BIG, 1, 3600, BIG, BIG),
+        ),
+        (
+            "person_hour",
+            Quota(60, BIG, BIG, 3600, BIG, 1),
+        ),
+        (
+            "application_minute",
+            Quota(60, 1, BIG, 3600, BIG, BIG),
+        ),
+        (
+            "application_hour",
+            Quota(60, BIG, BIG, 3600, 1, BIG),
+        ),
+    ],
+)
+def test_a_refusal_is_counted_under_the_limit_that_caused_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str, quota: Quota
 ) -> None:
-    small = Quota(
-        rate_s=60, rate_application=1000, rate_caller=1000, ceiling_s=3600,
-        ceiling_application=2, ceiling_caller=1000,
-    )  # fmt: skip
-    monkeypatch.setattr(registry, "PERSON_QUOTA", small)
+    monkeypatch.setattr(registry, "PERSON_QUOTA", quota)
     w = PersonWorld(tmp_path, monkeypatch)
-    _flood(w, "anna", 2)
-    assert _flood(w, "bert", 1) == ["CONNECT-RATE"]
+    assert _flood(w, "anna", 1) == ["ok"]
+    assert _flood(w, "anna" if reason.startswith("person") else "bert", 1) == ["CONNECT-RATE"]
     text = _metrics(w)
-    assert 'connect_m365_person_signatures_refused_total{reason="application"} 1' in text
-    assert 'connect_m365_person_signatures_refused_total{reason="person"} 0' in text
+    for each in REASONS:
+        n = 1 if each == reason else 0
+        assert f'connect_m365_person_signatures_refused_total{{reason="{each}"}} {n}' in text
 
 
 def test_refusals_of_persons_leave_a_few_log_lines_without_the_person(
@@ -606,23 +629,22 @@ def test_refusals_of_persons_leave_a_few_log_lines_without_the_person(
     assert all("anna-secret-subject" not in line and "person" in line for line in lines)
 
 
-def test_the_alert_rule_for_the_ceiling_of_the_person_application_matches_the_metric(
+def test_the_alert_rule_is_for_the_hourly_ceiling_only_and_matches_the_metric(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rules = (Path(__file__).parent.parent / "deploy" / "alerts" / "m365.rules.yaml").read_text()
-    assert "alert: ConnectM365PersonApplicationQuotaReached" in rules
-    match = re.search(r"increase\((connect_m365_person_signatures_refused_total\{[^}]*\})", rules)
-    assert match is not None
-    selector = match.group(1)
-    small = Quota(
-        rate_s=60, rate_application=1000, rate_caller=1000, ceiling_s=3600,
-        ceiling_application=1, ceiling_caller=1000,
-    )  # fmt: skip
-    monkeypatch.setattr(registry, "PERSON_QUOTA", small)
+    block = rules[rules.index("alert: ConnectM365PersonApplicationQuotaReached") :]
+    match = re.search(
+        r"expr: sum\(increase\((connect_m365_person_signatures_refused_total\{[^}]*\})", block
+    )
+    assert match is not None  # summed over the replicas: one message
+    assert 'reason="application_hour"' in match.group(1)
+    assert re.search(r"\n\s+for: \d+m", block.split("- alert:")[0]) is not None
+    monkeypatch.setattr(registry, "PERSON_QUOTA", Quota(60, BIG, BIG, 3600, 1, BIG))
     w = PersonWorld(tmp_path, monkeypatch)
     _flood(w, "anna", 1)
     _flood(w, "bert", 1)
     # the series the rule selects exists in what the scraper reads, with a value above zero
-    name, labels = selector.rstrip("}").split("{")
+    name, labels = match.group(1).rstrip("}").split("{")
     line = next(ln for ln in _metrics(w).splitlines() if ln.startswith(name) and labels in ln)
     assert float(line.rsplit(" ", 1)[1]) >= 1

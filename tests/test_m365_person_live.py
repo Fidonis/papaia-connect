@@ -484,3 +484,34 @@ def test_the_ceiling_counts_the_window_of_the_ceiling_and_not_the_rate_or_older_
         ).limited
 
     run(tmp_path, monkeypatch, body)
+
+
+@pytest.mark.parametrize(
+    ("reason", "quota"),
+    [
+        ("person_minute", Quota(60, 10**6, 1, 3600, 10**6, 10**6)),
+        ("person_hour", Quota(60, 10**6, 10**6, 3600, 10**6, 1)),
+        ("application_minute", Quota(60, 1, 10**6, 3600, 10**6, 10**6)),
+        ("application_hour", Quota(60, 10**6, 10**6, 3600, 1, 10**6)),
+    ],
+)
+def test_the_database_names_the_limit_and_the_metric_counts_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str, quota: Quota
+) -> None:
+    monkeypatch.setattr(registry_module, "PERSON_QUOTA", quota)
+
+    async def body(rig: Rig) -> None:
+        application = await rig.stores[0].application(rig.application)
+        assert application is not None
+        who = person()
+        await rig.registries[0].person_assertion(application, who)
+        other = who if reason.startswith("person") else person()
+        with pytest.raises(RegistryError) as raised:
+            await rig.registries[1].person_assertion(application, other)
+        assert raised.value.code == "CONNECT-RATE"
+        text = await rig.registries[1].m365_metrics()
+        for each in ("person_minute", "person_hour", "application_minute", "application_hour"):
+            n = 1 if each == reason else 0
+            assert f'connect_m365_person_signatures_refused_total{{reason="{each}"}} {n}' in text
+
+    run(tmp_path, monkeypatch, body)

@@ -379,7 +379,7 @@ def test_the_signatures_of_persons_are_counted_like_those_of_teams(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     w = PersonWorld(tmp_path, monkeypatch, expected=link({"anna": OID_ANNA}))
-    assert Browser(w, "anna", OID_ANNA).connect() == "confirm"
+    assert Browser(w, "anna", OID_ANNA).connect() == "connected"
     counted = [caller for _, caller, _ in w.store.attempts]
     assert counted and set(counted) == {"person:anna"}  # shown apart from the service accounts
 

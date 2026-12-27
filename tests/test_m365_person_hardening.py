@@ -16,11 +16,12 @@ import pytest
 from papaia_kit.halt import HaltGuard
 from person_world import COOKIE, OID_ANNA, OID_BERT, Browser, PersonWorld
 from test_m365_person_rotation import grant_of, link, make
-from test_m365_signin import CLIENT, OID, TENANT, digest, run
+from test_m365_signin import CLIENT, OID, TENANT, digest, env, run
 from test_m365_signin import make as make_replica
 
 from papaia_connect.idtoken import IdTokenError, validate_platform
 from papaia_connect.model import RegistryError
+from papaia_connect.person_config import PersonsConfig, persons_config
 from papaia_connect.person_connections import (
     UNPROVEN_LOGGED,
     UNPROVEN_LOGGED_PER_MINUTE,
@@ -372,3 +373,38 @@ def test_a_halt_set_while_the_key_service_signs_stops_the_assertion_of_a_person(
     with pytest.raises(RegistryError) as raised:
         asyncio.run(w.registry.person_assertion(application, "anna"))
     assert raised.value.code == "PK-HALT-001"
+
+
+def test_the_signatures_of_persons_are_counted_like_those_of_teams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch, expected=link({"anna": OID_ANNA}))
+    assert Browser(w, "anna", OID_ANNA).connect() == "confirm"
+    counted = [caller for _, caller, _ in w.store.attempts]
+    assert counted and set(counted) == {"person:anna"}  # shown apart from the service accounts
+
+
+def test_the_start_of_a_connection_has_a_rate_per_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch, exchanges_per_hour=2)
+    assert [w.start("anna").status_code for _ in range(2)] == [200, 200]
+    refused = w.start("anna")
+    assert refused.status_code != 200 and refused.json()["code"] == "CONNECT-RATE"
+    assert w.start("bert").status_code == 200  # another person is not held back
+    w.clock.now += 3601
+    assert w.start("anna").status_code == 200
+
+
+def test_the_rate_per_person_is_on_by_default_and_off_only_when_set_to_zero(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert PersonsConfig().exchanges_per_hour == 60
+    assert persons_config(env()).exchanges_per_hour == 60
+    with caplog.at_level(logging.WARNING):
+        assert persons_config(env()).exchanges_per_hour == 60
+    assert "unlimited" not in caplog.text
+    with caplog.at_level(logging.WARNING):
+        config = persons_config(env(CONNECT_M365_PERSON_EXCHANGES_PER_HOUR="0"))
+    assert config.exchanges_per_hour == 0
+    assert "CONNECT_M365_PERSON_EXCHANGES_PER_HOUR" in caplog.text and "unlimited" in caplog.text

@@ -1500,15 +1500,12 @@ class Registry:
             ceiling_s=quota.ceiling_s,
             rate_application=quota.rate_application,
             rate_caller=quota.rate_caller,
+            refuse_above=(quota.ceiling_application, quota.ceiling_caller),
         )
         if attempts.held:
             raise RegistryError("CONNECT-SERVICE-HELD")  # the hold of an administrator
-        if (
-            attempts.limited
-            or attempts.application_ceiling > quota.ceiling_application
-            or attempts.caller_ceiling > quota.ceiling_caller
-        ):
-            raise RegistryError("CONNECT-RATE")
+        if attempts.limited:
+            raise RegistryError("CONNECT-RATE")  # not counted: only what was served counts
 
     async def _hand_over_m365(self, call: _Call, application: Application) -> Handed:
         """Sign with the version the database names now, outside any transaction (the key

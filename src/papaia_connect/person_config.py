@@ -27,6 +27,9 @@ CONFIRM_MAX_DAYS = 90
 HOST_PORT_MAX = 65535
 # Exchanges and starts per person and hour; 0, set on purpose, means no limit.
 EXCHANGES_PER_HOUR = 60
+# What the fixed quota of the signatures of persons (300 an hour for one person) lets through
+# when an exchange signs twice (one retry): above it the quota refuses, silently for the setting.
+EXCHANGES_PER_HOUR_FIT = 150
 
 
 class ConfigError(ValueError):
@@ -112,7 +115,17 @@ def _exchanges_per_hour(env: Mapping[str, str]) -> int:
     name = "CONNECT_M365_PERSON_EXCHANGES_PER_HOUR"
     value = _number(env, name, EXCHANGES_PER_HOUR, 0, 100000)
     if value == 0:
-        log.warning("%s=0: the rate per person is unlimited", name)
+        log.warning(
+            "%s=0: the rate per person is unlimited; the fixed quota of signatures still applies",
+            name,
+        )
+    elif value > EXCHANGES_PER_HOUR_FIT:
+        log.warning(
+            "%s is above what the fixed quota of signatures of a person allows (%d an hour): "
+            "the fixed quota refuses first",
+            name,
+            EXCHANGES_PER_HOUR_FIT,
+        )
     return value
 
 

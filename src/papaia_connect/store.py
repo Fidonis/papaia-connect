@@ -199,8 +199,13 @@ class Store(Protocol):
         ceiling_s: int,
         rate_application: int,
         rate_caller: int,
+        refuse_above: tuple[int, int] | None = None,
     ) -> Attempts:
         """Count one attempt to sign, in a transaction of its own, before the key service is asked.
+
+        With `refuse_above` (ceiling of the application, ceiling of the caller) an attempt that
+        would pass either is refused as `limited` and not counted: the count of persons holds
+        only what was served.
 
         Serialised across writers, so replicas cannot both pass at the limit. The
         attempt counts whether the call later fails or not. If the service is held at

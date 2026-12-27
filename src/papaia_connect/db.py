@@ -482,6 +482,7 @@ class DbStore:
         ceiling_s: int,
         rate_application: int,
         rate_caller: int,
+        refuse_above: tuple[int, int] | None = None,
     ) -> Attempts:
         async with self.atomic():
             db = self._db()
@@ -505,6 +506,18 @@ class DbStore:
             )
             if int(r[0]) + 1 > rate_application or int(r[1]) + 1 > rate_caller:
                 return Attempts(int(r[0]) + 1, int(r[1]) + 1, limited=True)
+            if refuse_above is not None:
+                c = await db.fetchrow(
+                    "SELECT"
+                    " count(*) FILTER (WHERE application = $1),"
+                    " count(*) FILTER (WHERE service_account = $2)"
+                    " FROM m365_signatures WHERE at > now() - make_interval(secs => $3)",
+                    application,
+                    caller,
+                    float(ceiling_s),
+                )
+                if int(c[0]) + 1 > refuse_above[0] or int(c[1]) + 1 > refuse_above[1]:
+                    return Attempts(int(c[0]) + 1, int(c[1]) + 1, limited=True)
             await db.execute(
                 "INSERT INTO m365_signatures (application, service_account) VALUES ($1, $2)",
                 application,

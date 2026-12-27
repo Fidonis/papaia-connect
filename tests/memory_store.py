@@ -196,6 +196,7 @@ class MemoryStore:
         ceiling_s: int,
         rate_application: int,
         rate_caller: int,
+        refuse_above: tuple[int, int] | None = None,
     ) -> Attempts:
         await asyncio.sleep(0)
         if service in self._holds:
@@ -210,6 +211,11 @@ class MemoryStore:
             count(1, caller, rate_s) + 1 > rate_caller
         ):
             return Attempts(count(0, application, rate_s) + 1, limited=True)
+        if refuse_above is not None and (
+            count(0, application, ceiling_s) + 1 > refuse_above[0]
+            or count(1, caller, ceiling_s) + 1 > refuse_above[1]
+        ):
+            return Attempts(count(0, application, ceiling_s) + 1, limited=True)
         self.attempts.append((application, caller, at))
         return Attempts(
             count(0, application, rate_s),

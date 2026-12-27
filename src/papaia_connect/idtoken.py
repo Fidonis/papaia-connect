@@ -23,13 +23,16 @@ DISPLAY_MAX = 120
 PRINTABLE = re.compile(r"^[^\x00-\x1f\x7f]*$")
 # Control characters and line or paragraph separators, and the characters that change the
 # direction of text around them (overrides, embeddings, isolates) or show nothing and need no
-# script (zero width space, word joiner, byte order mark, invisible operators, fillers).
+# script (zero width space, word joiner, byte order mark, invisible operators, fillers, annotation
+# marks, tag characters). The flag of England is tag characters and goes too, on purpose.
 # The joiners and non-joiners, the direction marks and the soft hyphen stay: scripts need them.
 UNSAFE_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 UNSAFE_CHARACTERS = frozenset(
     {chr(c) for c in range(0x202A, 0x202F)}
     | {chr(c) for c in range(0x2066, 0x206A)}
-    | {chr(c) for c in range(0x2061, 0x2065)}
+    | {chr(c) for c in range(0x2060, 0x2070)}
+    | {chr(c) for c in range(0xFFF9, 0xFFFC)}
+    | {chr(c) for c in range(0xE0000, 0xE0080)}
     | {chr(c) for c in (0x200B, 0x2060, 0xFEFF, 0x3164, 0x115F, 0x1160, 0xFFA0, 0x180E, 0x2800)}
 )
 

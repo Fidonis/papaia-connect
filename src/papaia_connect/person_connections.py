@@ -223,6 +223,7 @@ class PersonConnections:
         chosen = valid_classes(classes)
         found = await self._application(application_id)
         await self._allowed(person.subject)
+        await self._rate(f"start:{person.subject}")
         pending_id = uuid.uuid4().hex
         ticket = _new_secret(pending_id)
         now = self._now()
@@ -491,6 +492,7 @@ class PersonConnections:
         if application is None or target is None or pending.sealed is None:
             return "invalid"
         await self._allowed(pending.person)
+        await self._rate(f"redeem:{pending.person}")
         opened = await open_values(self.registry.keys, pending.sealed, target.id)
         try:
             tokens = await self.redeemer.redeem_code(

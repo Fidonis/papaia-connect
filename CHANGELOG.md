@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release notes are generated automatically by [release-drafter](https://github.com/release-drafter/release-drafter)
 based on merged pull requests; this file mirrors the published releases.
 
+## [Unreleased]
+
+### Changed
+
+- The signatures made for persons count like those of the teams (same rates and ceiling,
+  shown apart under `person:<id>`), the start and the redemption of a connection have a
+  rate per person, and `CONNECT_M365_PERSON_EXCHANGES_PER_HOUR` defaults to 60. A value of
+  `0` still means no limit, only when set on purpose, and is logged as a warning.
+
+### Fixed
+
+- The platform halt is checked again after the signature of an assertion, so a halt that
+  arrives while the key service signs stops the hand-over.
+- A token of the identity provider that is not an access token (`typ` other than
+  `Bearer`) is refused.
+- The display text of a Microsoft account leaves out direction and invisible characters.
+
 ## [0.3.0] - 2026-12-29
 
 An add-on installed from a catalog owns accounts like a service of the

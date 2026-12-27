@@ -7,10 +7,13 @@ a missing client of the platform session, a return address that leaves the host.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
+
+log = logging.getLogger(__name__)
 
 MODES = ("off", "direct")
 CALLBACK_PATH = "/api/v1/m365/connect/callback"
@@ -22,6 +25,8 @@ IDLE_MAX_DAYS = 365
 CONFIRM_DAYS = 7
 CONFIRM_MAX_DAYS = 90
 HOST_PORT_MAX = 65535
+# Exchanges and starts per person and hour; 0, set on purpose, means no limit.
+EXCHANGES_PER_HOUR = 60
 
 
 class ConfigError(ValueError):
@@ -40,7 +45,7 @@ class PersonsConfig:
     # A connection nobody confirmed within this time ends, with its token.
     confirm_days: int = CONFIRM_DAYS
     allow_guests: bool = False
-    exchanges_per_hour: int = 0
+    exchanges_per_hour: int = EXCHANGES_PER_HOUR
     lease_s: float = 30.0
     wait_s: float = 5.0
     ticket_s: float = 60.0
@@ -103,6 +108,14 @@ def _number(env: Mapping[str, str], name: str, default: int, low: int, high: int
     return int(raw)
 
 
+def _exchanges_per_hour(env: Mapping[str, str]) -> int:
+    name = "CONNECT_M365_PERSON_EXCHANGES_PER_HOUR"
+    value = _number(env, name, EXCHANGES_PER_HOUR, 0, 100000)
+    if value == 0:
+        log.warning("%s=0: the rate per person is unlimited", name)
+    return value
+
+
 def persons_config(env: Mapping[str, str]) -> PersonsConfig:
     """The settings; `off` (the default) reads nothing else."""
     mode = env.get("CONNECT_M365_PERSONS", "off") or "off"
@@ -128,6 +141,6 @@ def persons_config(env: Mapping[str, str]) -> PersonsConfig:
             env, "CONNECT_M365_PERSON_CONFIRM_DAYS", CONFIRM_DAYS, 1, CONFIRM_MAX_DAYS
         ),
         allow_guests=env.get("CONNECT_M365_ALLOW_GUESTS", "") == "1",
-        exchanges_per_hour=_number(env, "CONNECT_M365_PERSON_EXCHANGES_PER_HOUR", 0, 0, 100000),
+        exchanges_per_hour=_exchanges_per_hour(env),
         dev=dev,
     )

@@ -21,6 +21,7 @@ from test_m365_signin import make as make_replica
 
 from papaia_connect import registry
 from papaia_connect.idtoken import IdTokenError, validate_platform
+from papaia_connect.m365 import Quota
 from papaia_connect.model import RegistryError
 from papaia_connect.person_config import PersonsConfig, persons_config
 from papaia_connect.person_connections import (
@@ -490,4 +491,72 @@ def test_a_refused_start_says_when_to_come_back(
     w = PersonWorld(tmp_path, monkeypatch, exchanges_per_hour=1)
     assert w.start("anna").status_code == 200
     refused = w.start("anna")
-    assert refused.status_code == 429 and int(refused.headers["retry-after"]) > 0
+    body = refused.json()
+    assert refused.status_code == 429 and body["code"] == "CONNECT-RATE"
+    assert body["retryable"] is True and 1 <= body["retry_after"] <= 3600
+    assert refused.headers["retry-after"] == str(body["retry_after"])
+
+
+def _ask(w: PersonWorld, person: str, times: int, per_minute: int, minutes: int) -> list[str]:
+    """`times` assertions a minute for `minutes` minutes, the clock moving on; all answers."""
+    now = w.store.attempt_clock
+    start = now()
+    w.start_time = start  # type: ignore[attr-defined]
+    clock = [start]
+    w.store.attempt_clock = lambda: clock[0]
+    got: list[str] = []
+    for _ in range(minutes):
+        got += _flood(w, person, min(times, per_minute))
+        clock[0] += 60
+    w.clock_now = clock  # type: ignore[attr-defined]
+    return got
+
+
+def test_refused_attempts_do_not_count_so_a_person_is_served_again_after_the_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    ceiling = registry.PERSON_QUOTA.ceiling_caller
+    # 30 a minute for 20 minutes: the first ten minutes use up the ceiling, the next ten are
+    # refused, and the person keeps asking all the time
+    got = _ask(w, "anna", 30, 30, 20)
+    assert got.count("ok") == ceiling and got[-1] == "CONNECT-RATE"
+    # When the served minutes have left the window, what was refused in between must not
+    # be what keeps the person out.
+    clock = w.clock_now  # type: ignore[attr-defined]
+    clock[0] = w.start_time + 4150
+    assert _flood(w, "anna", 1) == ["ok"]
+
+
+def test_the_ceiling_of_one_person_is_300_an_hour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    got = _ask(w, "anna", 29, 29, 12)
+    assert got.count("ok") == 300 and got.count("CONNECT-RATE") == 12 * 29 - 300
+
+
+def test_the_ceiling_of_the_person_application_refuses_everyone_but_does_not_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small = Quota(
+        rate_s=60, rate_application=1000, rate_caller=1000, ceiling_s=3600,
+        ceiling_application=5, ceiling_caller=1000,
+    )  # fmt: skip
+    monkeypatch.setattr(registry, "PERSON_QUOTA", small)
+    w = PersonWorld(tmp_path, monkeypatch)
+    assert _flood(w, "anna", 3) == ["ok"] * 3
+    assert _flood(w, "bert", 4) == ["ok", "ok", "CONNECT-RATE", "CONNECT-RATE"]
+    assert asyncio.run(w.store.holds()) == set()
+
+
+def test_a_setting_above_what_the_fixed_quota_allows_is_warned_about(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fit = registry.PERSON_QUOTA.ceiling_caller // 2  # an exchange may sign twice
+    with caplog.at_level(logging.WARNING):
+        persons_config(env(CONNECT_M365_PERSON_EXCHANGES_PER_HOUR=str(fit)))
+    assert "fixed quota" not in caplog.text
+    with caplog.at_level(logging.WARNING):
+        persons_config(env(CONNECT_M365_PERSON_EXCHANGES_PER_HOUR=str(fit + 1)))
+    assert "CONNECT_M365_PERSON_EXCHANGES_PER_HOUR" in caplog.text and "fixed quota" in caplog.text

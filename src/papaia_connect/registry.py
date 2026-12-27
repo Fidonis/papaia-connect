@@ -111,6 +111,8 @@ REFUSALS_KEPT = 4096
 log = logging.getLogger("papaia_connect.journal")
 NONCE_MAX = 128
 HOUR_S = 3600.0
+# The service whose quota and hold the signatures of persons share with those of the teams.
+PERSON_SERVICE = "m365"
 DAY_S = 86400.0
 PROFILES = ("standard", "kritis")
 # Fields of a credential: SFTP takes a private key (with its passphrase), S3
@@ -1169,6 +1171,9 @@ class Registry:
         target = await self._target(application.target_id)
         key = self._key_in_use(await self.store.assertion_keys(application.id), signing)
         await signing.verify(ref_of(key))
+        # Counted like the signature of a team, under the name of the person: the same rates
+        # and the same ceiling, and told apart from the service accounts in the count.
+        await self._admit_for(PERSON_SERVICE, f"person:{person}", application.id, signing.quota)
         built = await build_assertion(
             signing.keys,
             ref_of(key),
@@ -1438,10 +1443,13 @@ class Registry:
         its own: an attempt that fails later still counts. Past the ceiling the
         service is held by itself, also in a transaction of its own.
         """
+        await self._admit_for(call.service, call.caller, application, quota)
+
+    async def _admit_for(self, service: str, caller: str, application: str, quota: Quota) -> None:
         attempts = await self.store.record_attempt(
-            call.service,
+            service,
             application,
-            call.caller,
+            caller,
             rate_s=quota.rate_s,
             ceiling_s=quota.ceiling_s,
             rate_application=quota.rate_application,
@@ -1460,11 +1468,9 @@ class Registry:
             reason = f"more than {quota.ceiling_application} signatures for an application or"
             reason += f" {quota.ceiling_caller} for a caller within {quota.ceiling_s} s"
             async with self.store.atomic():
-                if await self.store.put_hold(call.service, reason):  # one hold, one entry
-                    await self._log(
-                        "service.held", call.caller, {"service": call.service, "reason": reason}
-                    )
-            log.warning("service %s held: signing ceiling exceeded", call.service)
+                if await self.store.put_hold(service, reason):  # one hold, one entry
+                    await self._log("service.held", caller, {"service": service, "reason": reason})
+            log.warning("service %s held: signing ceiling exceeded", service)
             raise RegistryError("CONNECT-SERVICE-HELD")
 
     async def _hand_over_m365(self, call: _Call, application: Application) -> Handed:

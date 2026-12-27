@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hmac
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -20,6 +21,14 @@ from papaia_connect.assertion import GUID, LOGIN_HOST
 LEEWAY_S = 60
 DISPLAY_MAX = 120
 PRINTABLE = re.compile(r"^[^\x00-\x1f\x7f]*$")
+# Control, format (direction marks, zero-width characters) and line or paragraph separators.
+UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+def _safe_text(value: str) -> bool:
+    return PRINTABLE.fullmatch(value) is not None and not any(
+        unicodedata.category(c) in UNSAFE_CATEGORIES for c in value
+    )
 
 
 class IdTokenError(Exception):
@@ -42,7 +51,7 @@ def _display(claims: dict[str, Any]) -> str:
     parts = []
     for name in ("name", "preferred_username"):
         value = claims.get(name)
-        if isinstance(value, str) and value and PRINTABLE.fullmatch(value):
+        if isinstance(value, str) and value and _safe_text(value):
             parts.append(value[:DISPLAY_MAX])
     return " ".join(parts)
 

@@ -80,6 +80,13 @@ def test_the_administrator_comes_only_from_the_realm_role() -> None:
         assert c is not None and not c.as_person().admin, claims
 
 
+@pytest.mark.parametrize("typ", ["ID", "Refresh", "Offline", "Logout"])
+def test_a_token_that_is_not_an_access_token_is_refused(typ: str) -> None:
+    assert check(token(sub="anna", azp="assist-web", typ=typ)) is None
+    assert check(token(sub="sa-1", azp="flow-control", typ=typ)) is None
+    assert check(token(sub="anna", azp="assist-web", typ="Bearer")) is not None
+
+
 def test_a_service_by_its_client() -> None:
     c = check(token(sub="sa-1", azp="flow-control"))
     assert c is not None and c.kind == "service" and c.name == "flow"

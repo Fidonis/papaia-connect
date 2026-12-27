@@ -180,6 +180,14 @@ def test_the_display_text_keeps_the_names_a_script_needs(text: str) -> None:
         "a\u3164b",  # hangul filler
         "x\u2028y",  # line separator
         "x\ny",
+        "a\u206ab",  # deprecated format characters
+        "a\u206fb",
+        "a\ufff9b",  # interlinear annotation
+        "a\ufffbb",
+        "a\U000e0041b",  # a tag character
+        # The flag of England is a black flag and tag characters. It is dropped on purpose:
+        # tag characters can carry text no one sees, and a name needs no flag.
+        "x\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007fy",
     ],
 )
 def test_the_display_text_carries_no_direction_or_invisible_characters(text: str) -> None:

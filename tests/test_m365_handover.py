@@ -384,6 +384,24 @@ def test_the_platform_halt_stops_the_hand_over(
         assert w.journal("m365.assertion.refused")[0].facts["code"] == "PK-HALT-001"
 
 
+def test_a_halt_set_while_the_key_service_signs_still_stops_the_hand_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "state"
+    w, _, account = make(tmp_path, monkeypatch, halt=_halt(folder, False))
+    original = w.rsa.sign
+
+    async def sign_then_halt(*args: Any, **kw: Any) -> bytes:
+        made = await original(*args, **kw)
+        _halt(folder, True)  # the halt arrives during the signature
+        return made
+
+    monkeypatch.setattr(w.rsa, "sign", sign_then_halt)
+    r, _ = w.use_own(account)
+    assert r.status_code == 503 and r.json()["code"] == "PK-HALT-001"
+    assert w.journal("account.used") == []
+
+
 def test_a_missing_halt_folder_counts_as_a_halt_and_the_end_of_a_halt_ends_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -149,7 +149,39 @@ def test_a_good_id_token_gives_tenant_and_object_id() -> None:
     assert who.display == "Anna Test anna@example.test"
 
 
-@pytest.mark.parametrize("text", ["rechnung\u202efdp", "a\u200bb", "x\u2066y", "x\u2028y"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",  # Persian, ZWNJ
+        "\u0915\u094d\u200c\u0937",  # Hindi, ZWNJ
+        "\u0d28\u0d4d\u200d\u0d28",  # Malayalam, ZWJ
+        "\U0001f469\u200d\U0001f4bb",  # emoji sequence, ZWJ
+        "\u05e9\u05dc\u05d5\u05dd\u200f",  # Hebrew, RLM
+        "x\u200ey",  # LRM
+        "Anna\u00adTest",  # soft hyphen
+    ],
+)
+def test_the_display_text_keeps_the_names_a_script_needs(text: str) -> None:
+    replica, redeemer = make()
+    who = validate(replica.id_token(OID, "n1", name=text), redeemer)
+    assert who.display == f"{text} anna@example.test"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "rechnung\u202efdp",  # override
+        "x\u202ay",  # embedding
+        "x\u2066y",  # isolate
+        "x\u2069y",
+        "a\u200bb",  # zero width space
+        "a\u2060b",  # word joiner
+        "a\ufeffb",
+        "a\u3164b",  # hangul filler
+        "x\u2028y",  # line separator
+        "x\ny",
+    ],
+)
 def test_the_display_text_carries_no_direction_or_invisible_characters(text: str) -> None:
     replica, redeemer = make()
     who = validate(replica.id_token(OID, "n1", name=text), redeemer)

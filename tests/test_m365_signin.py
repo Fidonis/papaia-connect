@@ -149,6 +149,13 @@ def test_a_good_id_token_gives_tenant_and_object_id() -> None:
     assert who.display == "Anna Test anna@example.test"
 
 
+@pytest.mark.parametrize("text", ["rechnung\u202efdp", "a\u200bb", "x\u2066y", "x\u2028y"])
+def test_the_display_text_carries_no_direction_or_invisible_characters(text: str) -> None:
+    replica, redeemer = make()
+    who = validate(replica.id_token(OID, "n1", name=text), redeemer)
+    assert who.display == "anna@example.test"  # the unsafe value is left out, the rest stays
+
+
 @pytest.mark.parametrize(
     "tamper",
     [

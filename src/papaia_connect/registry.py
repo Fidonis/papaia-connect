@@ -1178,6 +1178,8 @@ class Registry:
             host=target.host,
             fmt=application.assertion_format,
         )
+        if signing.halted():
+            raise RegistryError(HALT_CODE)  # a halt that came during the signature: not passed on
         facts = {
             "application": application.id,
             "jti": built.jti,
@@ -1505,6 +1507,8 @@ class Registry:
     async def _finish_m365(self, call: _Call) -> Handed:
         if call.service in await self.store.holds():
             raise RegistryError("CONNECT-SERVICE-HELD")  # held while it signed: never handed over
+        if self.signing is not None and self.signing.halted():
+            raise RegistryError(HALT_CODE)  # halted while it signed: never handed over
         handed = await self._sealed(
             call.service,
             call.account.owner,

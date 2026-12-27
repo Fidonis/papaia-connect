@@ -7,11 +7,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import jwt
 import person_store_checks
 import pytest
+from papaia_kit.halt import HaltGuard
 from person_world import COOKIE, OID_ANNA, OID_BERT, Browser, PersonWorld
 from test_m365_person_rotation import grant_of, link, make
 from test_m365_signin import CLIENT, OID, TENANT, digest, run
@@ -341,3 +343,32 @@ def test_the_store_deletes_only_what_is_unconfirmed(
             w.store, w.registry.keys, w.target_id, w.app_id
         )
     )
+
+
+# --- the signatures of persons ---------------------------------------------------------------
+
+
+def test_a_halt_set_while_the_key_service_signs_stops_the_assertion_of_a_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "state"
+    folder.mkdir()
+    (folder / "halt.json").write_text(
+        '{"active": false, "by": "host:ops", "reason": "test", "since": 1790000000}'
+    )
+    w = PersonWorld(tmp_path, monkeypatch, halt=HaltGuard(folder))
+    original = w.rsa.sign
+
+    async def sign_then_halt(*args: Any, **kw: Any) -> bytes:
+        made = await original(*args, **kw)
+        (folder / "halt.json").write_text(
+            '{"active": true, "by": "host:ops", "reason": "test", "since": 1790000001}'
+        )
+        return made
+
+    monkeypatch.setattr(w.rsa, "sign", sign_then_halt)
+    application = asyncio.run(w.store.application(w.app_id))
+    assert application is not None
+    with pytest.raises(RegistryError) as raised:
+        asyncio.run(w.registry.person_assertion(application, "anna"))
+    assert raised.value.code == "PK-HALT-001"

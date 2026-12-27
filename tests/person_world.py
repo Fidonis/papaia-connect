@@ -81,10 +81,11 @@ class PersonWorld(World):
         on: bool = True,
         revoke_old: bool = False,
         expected: Any = None,
+        halt: Any = None,
         **config: Any,
     ) -> None:
         self.clock = Clock()
-        super().__init__(tmp_path, monkeypatch, wall=self.clock)
+        super().__init__(tmp_path, monkeypatch, wall=self.clock, halt=halt)
         self.replica = Replica(TENANT, PERSON_CLIENT, revoke_old=revoke_old)
         self.platform = FakePlatform()
         self.config = PersonsConfig(

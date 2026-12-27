@@ -87,6 +87,9 @@ class TokenVerifier:
             )
         except (jwt.PyJWTError, ValueError):
             return None
+        # An id token or a refresh token of the same realm is not a proof of access.
+        if "typ" in claims and claims["typ"] != "Bearer":
+            return None
         client = str(claims.get("azp", ""))
         if client in self.delegate_clients:
             aud = claims["aud"]

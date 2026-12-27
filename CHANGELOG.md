@@ -12,8 +12,9 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Changed
 
-- The signatures made for persons count like those of the teams (same rates and ceiling,
-  shown apart under `person:<id>`), the start and the redemption of a connection have a
+- The signatures made for persons are counted apart from those of the teams, with a quota of
+  their own (shown under `person:<id>`; a person past it gets `CONNECT-RATE`, no person can
+  hold the service of the teams), the start and the redemption of a connection have a
   rate per person, and `CONNECT_M365_PERSON_EXCHANGES_PER_HOUR` defaults to 60. A value of
   `0` still means no limit, only when set on purpose, and is logged as a warning.
 

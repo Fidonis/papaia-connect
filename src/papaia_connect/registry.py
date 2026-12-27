@@ -113,15 +113,15 @@ NONCE_MAX = 128
 HOUR_S = 3600.0
 # The service whose quota and hold the signatures of persons share with those of the teams.
 PERSON_SERVICE = "m365"
-# The quota of the signatures of persons, apart from the one of the teams. Per person: ten
-# signatures a minute and 300 an hour, which holds the exchanges (60 an hour by default) and
-# the redemptions (60 an hour) with a retry each. The application as a whole: 20 times that
-# or more, so that no single person can use it up; nobody is refused for what another did
-# unless some hundred persons ask at once.
+# The quota of the signatures of persons, apart from the one of the teams. Per person: 30 a
+# minute (a burst of parallel refreshes passes) and 300 an hour, which holds the exchanges and
+# the redemptions (60 an hour each by default) with a retry each. The application as a whole:
+# 40 times the rate and 80 times the ceiling of one person, so that no single person can use
+# it up, and nobody is refused for what another did unless some dozens of persons ask at once.
 PERSON_QUOTA = Quota(
     rate_s=60,
     rate_application=1200,
-    rate_caller=10,
+    rate_caller=30,
     ceiling_s=3600,
     ceiling_application=24000,
     ceiling_caller=300,

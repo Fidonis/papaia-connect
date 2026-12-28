@@ -200,6 +200,8 @@ class ServiceRemoval:
     credentials: int
     mandates: int
     held: bool
+    # Accounts of the service that are connections of persons (a grant with a sealed token).
+    connections: tuple[str, ...] = ()
 
     @property
     def empty(self) -> bool:
@@ -209,7 +211,18 @@ class ServiceRemoval:
         return (
             f"{len(self.accounts)} accounts, {self.credentials} credentials,"
             f" {self.mandates} mandates, {len(self.unbound)} accounts unbound,"
-            f" {'1 hold' if self.held else '0 holds'}"
+            f" {'1 hold' if self.held else '0 holds'}, {len(self.connections)} connections"
+        )
+
+    def refusal(self) -> str:
+        """Why a confirmed run is refused, and the way out; empty when it is not."""
+        if not self.connections:
+            return ""
+        return (
+            f"{len(self.connections)} connections of persons to Microsoft 365 hold the service"
+            f" {self.service} and their refresh tokens: end them first (a person or an"
+            " administrator ends a connection; remove-person removes all of a person's), then run"
+            " remove-service again"
         )
 
 
@@ -233,6 +246,7 @@ async def plan_service_removal(store: Store, service: str) -> ServiceRemoval:
     owned = [a.id for a in of_service if a.service_owner is not None]
     credentials = sum([await store.envelope(i) is not None for i in owned])
     mandates = await store.mandates([a.id for a in accounts])
+    granted = {g.account_id for g in await store.grants()}
     return ServiceRemoval(
         service,
         tuple(sorted(owned)),
@@ -240,6 +254,7 @@ async def plan_service_removal(store: Store, service: str) -> ServiceRemoval:
         credentials,
         sum(1 for _, of, _ in mandates if of == service),
         service in await store.holds(),
+        tuple(sorted(a.id for a in of_service if a.id in granted)),
     )
 
 
@@ -255,6 +270,8 @@ async def remove_service(
     operator, reason = valid_operator(operator), valid_reason(reason)
     async with store.atomic():
         removal = await plan_service_removal(store, service)
+        if removal.refusal():
+            raise RegistryError("CONNECT-STATE", removal.refusal())
         if removal.empty:
             return removal
         for account_id in removal.accounts:

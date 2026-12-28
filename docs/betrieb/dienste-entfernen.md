@@ -25,6 +25,8 @@ Entfernt werden in einem Schritt:
 - alle Vollmachten des Dienstes, auch beendete, und eine Sperre gegen ihn.
 
 Es bleiben: die anderen Dienste, Personen, Ziele, Schlüssel und das Journal.
+Verbindungen von Personen zu Microsoft 365 entfernt der Befehl nicht: Er wird
+abgelehnt, solange sie bestehen (siehe Ablauf).
 
 ## Ablauf
 
@@ -50,12 +52,23 @@ abgelehnt. Ein Name, zu dem das Register nichts hält, meldet
    oder Bezeichnungen:
 
    ```text
-   dry run, nothing removed: 1 accounts, 1 credentials, 2 mandates, 2 accounts unbound, 1 hold
+   dry run, nothing removed: 1 accounts, 1 credentials, 2 mandates, 2 accounts unbound, 1 hold, 0 connections
      remove account <kennung>
      take the service from account <kennung>
      ...
    to remove: add --confirm --operator NAME --reason TEXT
    ```
+   Nennt der Probelauf Verbindungen (`N connections`), hängen am Dienst
+   Verbindungen von Personen zu Microsoft 365 mit ihren Auffrischungs-Tokens.
+   Ein bestätigter Lauf wird dann abgelehnt (Rückgabewert 1, nichts wird
+   geändert), denn sonst blieben diese Tokens bis zu 90 Tage im Register
+   stehen. Zuerst die Verbindungen beenden: jede Person selbst, eine
+   Administratorin oder ein Administrator mit `connect-admin` über
+   `DELETE /api/v1/m365/connections/<konto>`, oder `remove-person` für alle
+   Verbindungen einer Person (siehe [Verbindungen von Personen](microsoft-365-personen.md)).
+   Eine Sperre aller Verbindungen (`m365-persons lock`) löscht die Tokens, lässt
+   die Verbindungen aber stehen; auch dann bleibt der Lauf abgelehnt, bis sie
+   beendet sind. Danach den Probelauf wiederholen.
 2. **Bestätigen.** Derselbe Aufruf mit
    `--confirm --operator <name> --reason "<grund>"`; ohne beide Angaben
    entfernt der Befehl nichts (Rückgabewert 2).

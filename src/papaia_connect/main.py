@@ -830,6 +830,8 @@ async def remove_service(
             print(f"  take the service from account {account_id}")  # noqa: T201
         if service in configured:
             print(f"a confirmed run is refused: {still}")  # noqa: T201
+        if planned.refusal():
+            print(f"a confirmed run is refused: {planned.refusal()}")  # noqa: T201
         print("to remove: add --confirm --operator NAME --reason TEXT")  # noqa: T201
         return 0
     if service in configured:

@@ -28,6 +28,7 @@ based on merged pull requests; this file mirrors the published releases.
   `Bearer`) is refused.
 - The display text of a Microsoft account leaves out direction and invisible characters.
 - `CONNECT_HOLD_CALLERS` names a service account only for the service it belongs to; any other entry stops the start.
+- `remove-service` is refused while connections of persons to Microsoft 365 hang on the service, so no refresh token stays behind; the dry run counts them.
 
 ## [0.3.0] - 2026-12-29
 

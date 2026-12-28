@@ -1371,12 +1371,14 @@ def checked_hold_callers(
     known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
 ) -> frozenset[str]:
     """`CONNECT_HOLD_CALLERS` as a set; exit 1 with a clear message on an entry that names a
-    service account the register does not list or a service this registry does not have."""
+    service account no register lists, a service this registry does not have, or a service
+    the account does not belong to."""
     try:
         return parse_hold_callers(
             env.get("CONNECT_HOLD_CALLERS", ""),
             services=set(services.values()) | set(gates.values()),
             is_account=lambda name: known_accounts.account(name) is not None,
+            belongs=known_accounts.belongs_to,
         )
     except RegistryError as exc:
         start_log.error("not started: %s", exc)

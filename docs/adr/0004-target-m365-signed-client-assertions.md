@@ -507,8 +507,10 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     service, because a hold needs no proof and only a person releases it, so an
     unbound entry would be a means to deny service to every other service. The
     token of a service account named in the list must carry the registry as its
-    only audience. An entry with an unknown service account (not in the naming
-    register) or an unknown service stops the start with a message. The journal
+    only audience. An entry with an unknown service account (in neither the
+    kit's register nor the installation register of an add-on), an unknown
+    service, or a service the account does not belong to (the owner of its
+    register entry is another module) stops the start with a message. The journal
     names the service account as the actor. A release stays a person's act with
     the role `connect-admin`. Which identity `papaia-ctl m365 lock` uses is still
     open question 3.

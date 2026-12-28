@@ -267,7 +267,9 @@ mit der Rolle `connect-admin`, Vorgabe; `service:<Dienstkonto>=<Dienst>` erlaubt
 einem Dienstkonto, **genau diesen einen Dienst** zu sperren, keinen anderen).
 Ein Dienstkonto ohne Eintrag sperrt nichts. Das Token eines Dienstkontos aus der
 Liste muss das Register als einzige Zielgruppe nennen. Ein Eintrag mit einem
-Dienstkonto, das das Namensregister nicht kennt, oder mit einem unbekannten Dienst
+Dienstkonto, das weder das Namensregister des Kits noch das Installationsregister
+eines Add-ons kennt, mit einem unbekannten Dienst oder mit einem Dienst, zu dem das
+Dienstkonto nicht gehört (Eigentümer des Registereintrags ist ein anderes Modul),
 verhindert den Start mit einer Meldung. So lässt sich später ein Dienstkonto
 zulassen, ohne Route oder Logik zu ändern; das Journal nennt dann das
 Dienstkonto. Warum die Bindung: Sperren braucht keinen Nachweis, aufheben darf nur

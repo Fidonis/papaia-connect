@@ -106,11 +106,13 @@ def parse_hold_callers(
     *,
     services: Collection[str] | None = None,
     is_account: Callable[[str], bool] | None = None,
+    belongs: Callable[[str, str], bool] | None = None,
 ) -> frozenset[str]:
     """`CONNECT_HOLD_CALLERS`: a comma-separated list of `admin` and `service:<account>=<service>`.
 
     With `services` and `is_account` an entry that names an unknown service or a service
-    account the naming register does not list is refused (the start stops).
+    account no register lists is refused (the start stops). With `belongs` an account may
+    be named only for the service it belongs to.
     """
     if not text.strip():
         return HOLD_CALLERS
@@ -133,6 +135,11 @@ def parse_hold_callers(
             raise RegistryError(
                 "CONNECT-INVALID",
                 f"CONNECT_HOLD_CALLERS: {service!r} is no service of this registry",
+            )
+        if belongs is not None and not belongs(account, service):
+            raise RegistryError(
+                "CONNECT-INVALID",
+                f"CONNECT_HOLD_CALLERS: {account!r} does not belong to service {service!r}",
             )
     return found
 

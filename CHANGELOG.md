@@ -27,6 +27,7 @@ based on merged pull requests; this file mirrors the published releases.
 - A token of the identity provider that is not an access token (`typ` other than
   `Bearer`) is refused.
 - The display text of a Microsoft account leaves out direction and invisible characters.
+- `CONNECT_HOLD_CALLERS` names a service account only for the service it belongs to; any other entry stops the start.
 
 ## [0.3.0] - 2026-12-29
 

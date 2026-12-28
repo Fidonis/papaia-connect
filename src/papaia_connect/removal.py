@@ -319,6 +319,9 @@ async def remove_service(
     service = valid_service(service)
     operator, reason = valid_operator(operator), valid_reason(reason)
     async with store.atomic():
+        # A connection being made finishes first, and the next one waits for this step: the plan
+        # below is what the unbinding then acts on.
+        await store.exclude_connections()
         removal = await plan_service_removal(store, service)
         if removal.refusal():
             raise RegistryError("CONNECT-STATE", removal.refusal())

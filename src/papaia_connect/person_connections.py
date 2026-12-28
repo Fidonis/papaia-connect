@@ -211,6 +211,10 @@ class PersonConnections:
         """No new connection while the operator's lock or a hold of the service stands."""
         if await self.store.person_locked():
             raise RegistryError("CONNECT-STATE", "connections of persons are locked")
+        if SERVICE not in self.registry.services:
+            # Taken out of the installation (and `remove-service` may have run): nothing new
+            # is connected to a service that is not there.
+            raise RegistryError("CONNECT-STATE", "the service m365 is not configured")
         if SERVICE in await self.store.holds():
             raise RegistryError("CONNECT-SERVICE-HELD")
         if await self.registry._removed(person):  # noqa: SLF001

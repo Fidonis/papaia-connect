@@ -66,7 +66,9 @@ abgelehnt. Ein Name, zu dem das Register nichts hält, meldet
 
    1. Den Dienst aus `CONNECT_SERVICE_CLIENTS` und `CONNECT_DELEGATE_CLIENTS`
       nehmen und das Register neu starten; ohne den Dienst entsteht keine neue
-      Verbindung mehr.
+      Verbindung mehr (ein Start oder Abschluss wird abgelehnt). `remove-service`
+      und eine Verbindung, die gerade entsteht, schließen einander aus: Das eine
+      wartet auf das andere.
    2. Die Verbindungen beenden, mit demselben Aufruf wie oben und dem Befehl
       `end-connections <dienst>` (Probelauf zuerst, dann
       `--confirm --operator <name> --reason "<grund>"`). Er löscht je Verbindung

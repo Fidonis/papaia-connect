@@ -41,6 +41,5 @@ def test_a_process_begun_before_cannot_end_in_a_connection_afterwards(
     assert urlsplit(back).netloc == "login.microsoftonline.com"
     take_out(w)
     done = b.get(b.step_microsoft(back)).headers["location"]
-    assert b.word(done) != "connected"
+    assert b.word(done) == "locked"  # the browser gets the word of a refused step
     assert w.grants() == []
-    assert [e.facts["reason"] for e in w.journal("m365.connect.refused")] == ["service"]

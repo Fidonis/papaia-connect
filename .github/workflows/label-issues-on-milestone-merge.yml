@@ -5,7 +5,7 @@ name: Label issues on milestone merge
 # so that the milestone view shows what is already done.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
     branches:
       - "releases/**"
@@ -16,7 +16,8 @@ permissions:
 jobs:
   label:
     name: Label linked issues
-    if: github.event.pull_request.merged == true
+    # A pull request from a fork gets a read-only token; its issues stay unlabelled.
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

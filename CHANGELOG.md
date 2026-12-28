@@ -8,7 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release notes are generated automatically by [release-drafter](https://github.com/release-drafter/release-drafter)
 based on merged pull requests; this file mirrors the published releases.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-29
+
+An add-on installed from a catalog owns accounts like a service of the
+platform, and the operator removes what the registry holds for a service that
+was uninstalled. Built with papaia-kit 0.6.0. No migration and no new setting.
 
 ### Added
 
@@ -26,7 +30,14 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Changed
 
-- The connection register builds and checks with papaia-kit 0.6.0.
+- An account of a service account is handed over only while it names the calling
+  service. A service account that passes to another add-on does not take the
+  stored credentials along.
+- The registry builds and checks with papaia-kit 0.6.0.
+
+### Known limitations
+
+- The known limitations of 0.1.0 still apply.
 
 ## [0.2.0] - 2026-12-23
 
@@ -220,6 +231,7 @@ First release of the connection registry of the papaia platform.
   later version, within 90 days after this release. Until then nothing is
   removed from the journal automatically.
 
+[0.3.0]: https://github.com/Fidonis/papaia-connect/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Fidonis/papaia-connect/releases/tag/v0.2.0
 [0.1.1]: https://github.com/Fidonis/papaia-connect/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Fidonis/papaia-connect/releases/tag/v0.1.0

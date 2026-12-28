@@ -22,7 +22,7 @@ RUN uv sync --locked --no-dev --no-editable --extra hsm \
     && python -I /tmp/reproducible_build.py /app/.venv /app/sbom.cdx.json "${REVISION}" "${CREATED}"
 
 FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
-ARG VERSION=0.2.0
+ARG VERSION=0.3.0
 ARG REVISION=unknown
 ARG CREATED=1970-01-01T00:00:00Z
 # The kit version equals kit.lock; the tests compare both.

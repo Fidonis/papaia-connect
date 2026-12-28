@@ -1127,6 +1127,10 @@ class DbStore:
             done = await self._db().execute("DELETE FROM m365_person_pending")
             return len(rows), int(done.rsplit(" ", 1)[-1])
 
+    async def exclude_connections(self) -> None:
+        async with self.atomic():
+            await self._db().execute("SELECT pg_advisory_xact_lock($1)", PERSON_LOCK)
+
     async def person_locked(self) -> bool:
         return bool(await self._db().fetchval("SELECT locked FROM m365_person_lock WHERE id"))
 

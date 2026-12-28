@@ -664,6 +664,9 @@ class MemoryStore:
             self._pending.clear()
             return len(changed), dropped
 
+    async def exclude_connections(self) -> None:
+        return None
+
     async def person_locked(self) -> bool:
         return self._person_lock
 

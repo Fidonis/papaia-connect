@@ -221,8 +221,8 @@ class ServiceRemoval:
         return (
             f"{len(self.connections)} connections of persons to Microsoft 365 hold the service"
             f" {self.service} and their refresh tokens: end them first (a person or an"
-            " administrator ends a connection; remove-person removes all of a person's), then run"
-            " remove-service again"
+            " the operator command end-connections does it for all of them, first as a dry run),"
+            " then run remove-service again"
         )
 
 
@@ -256,6 +256,56 @@ async def plan_service_removal(store: Store, service: str) -> ServiceRemoval:
         service in await store.holds(),
         tuple(sorted(a.id for a in of_service if a.id in granted)),
     )
+
+
+async def plan_end_connections(store: Store, service: str) -> tuple[str, ...]:
+    """The accounts of the service that are connections of persons; changes nothing."""
+    service = valid_service(service)
+    granted = {g.account_id for g in await store.grants()}
+    return tuple(
+        sorted(a.id for a in await store.accounts() if service in a.services and a.id in granted)
+    )
+
+
+async def end_connections(
+    store: Store, signer: Signer, service: str, *, operator: str, reason: str
+) -> tuple[str, ...]:
+    """End every connection of persons that hangs on the service: the account with its sealed
+    token and its grant go, one journal entry and one audit row for each connection.
+
+    Runs with the owner's login whatever the switch for connections says; a connection being
+    made waits, and one that starts later finds this step committed. Nothing to end: nothing
+    is written. The registry cannot revoke at Microsoft; the entries name the operator and the
+    connection, never the Microsoft account.
+    """
+    service = valid_service(service)
+    operator, reason = valid_operator(operator), valid_reason(reason)
+    async with store.atomic():
+        await store.exclude_connections()
+        ended = await plan_end_connections(store, service)
+        for account_id in ended:
+            grant = await store.grant(account_id)
+            await store.delete_account(account_id)
+            entry = await store.append(
+                "m365.grant.revoked",
+                "registry",
+                {
+                    "account": account_id,
+                    "application": grant.application if grant else "",
+                    "by": "operator",
+                    "operator": operator,
+                    "reason": reason,
+                },
+                signer,
+            )
+            await store.audit(config_event("end-connections", new_correlation_id(), 1))
+            log.info(
+                "journal seq=%d kind=m365.grant.revoked digest=%s mac=%s",
+                entry.seq,
+                entry.digest,
+                entry.mac,
+            )
+    return ended
 
 
 async def remove_service(

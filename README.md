@@ -708,8 +708,9 @@ removal, one journal entry `service-removed` (service, counts, removed account
 ids, operator, reason) and one audit row (`config_changed`, writer
 `papaia-connect/remove-service`) commit together. A second run finds nothing
 and exits 0. While connections of persons to Microsoft 365 hang on the service,
-a confirmed run is refused and changes nothing; end the connections first. The
-steps for operators (German):
+a confirmed run is refused and changes nothing; end the connections first with
+`end-connections SERVICE` (dry run unless `--confirm --operator NAME --reason TEXT`;
+it works whatever the switch for connections says). The steps for operators (German):
 [`docs/betrieb/dienste-entfernen.md`](docs/betrieb/dienste-entfernen.md).
 
 ## Signing keys of the target `m365`

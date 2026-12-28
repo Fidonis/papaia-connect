@@ -352,6 +352,11 @@ class Store(Protocol):
         and delete its token, delete every process that has not ended. (connections, processes)."""
         ...
 
+    async def exclude_connections(self) -> None:
+        """Inside a transaction: wait for the connections being made and hold off the next ones
+        until the transaction ends."""
+        ...
+
     async def person_locked(self) -> bool: ...
 
     async def set_person_lock(

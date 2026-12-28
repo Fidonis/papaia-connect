@@ -48,6 +48,8 @@ from papaia_connect.platform_session import OidcPlatformSession
 from papaia_connect.redeemer import DirectRedeemer
 from papaia_connect.registry import Registry
 from papaia_connect.removal import (
+    end_connections,
+    plan_end_connections,
     plan_removal,
     plan_service_removal,
     remove,
@@ -851,6 +853,53 @@ async def remove_service(
     return 0
 
 
+END_CONNECTIONS_USAGE = (
+    "usage: end-connections SERVICE [--dry-run]\n"
+    "       end-connections SERVICE --confirm --operator NAME --reason TEXT\n"
+    "Ends every connection of persons to Microsoft 365 that hangs on SERVICE (m365)."
+)
+
+
+async def end_service_connections(store: Store, signer: Signer, args: list[str]) -> int:
+    """`end-connections`: a dry run unless confirmed; prints counts and ids, never a value."""
+    parsed = _removal_args(args, valid_service)
+    if parsed is None:
+        print(END_CONNECTIONS_USAGE)  # noqa: T201
+        return 2
+    service, options = parsed
+    if "--confirm" not in options:
+        planned = await plan_end_connections(store, service)
+        if not planned:
+            print(f"no connections to end for service {service}")  # noqa: T201
+            return 0
+        print(f"dry run, nothing ended: {len(planned)} connections")  # noqa: T201
+        for account_id in planned:
+            print(f"  end connection {account_id}")  # noqa: T201
+        print("to end: add --confirm --operator NAME --reason TEXT")  # noqa: T201
+        return 0
+    try:
+        ended = await end_connections(
+            store, signer, service, operator=options["--operator"], reason=options["--reason"]
+        )
+    except RegistryError as exc:
+        print(f"not ended: {exc}")  # noqa: T201
+        return 1
+    print(f"ended: {len(ended)} connections" if ended else f"no connections to end for {service}")  # noqa: T201
+    return 0
+
+
+async def end_connections_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`end-connections` with the owner's login; arguments are checked first."""
+    if _removal_args(args, valid_service) is None:
+        print(END_CONNECTIONS_USAGE)  # noqa: T201
+        return 2
+    return await _with_owner_login(
+        env,
+        "end-connections",
+        lambda store, signer: end_service_connections(store, signer, args),
+    )
+
+
 async def remove_service_command(env: Mapping[str, str], args: list[str]) -> int:
     """`remove-service` with the owner's login; arguments are checked first."""
     if _removal_args(args, valid_service) is None:
@@ -1325,6 +1374,8 @@ def command(args: list[str], env: Mapping[str, str]) -> int | None:
         return asyncio.run(migrate_command(env))
     if args[:1] == ["remove-person"]:
         return asyncio.run(remove_person_command(env, args[1:]))
+    if args[:1] == ["end-connections"]:
+        return asyncio.run(end_connections_command(env, args[1:]))
     if args[:1] == ["remove-service"]:
         return asyncio.run(remove_service_command(env, args[1:]))
     if args[:1] == ["m365-resources"]:

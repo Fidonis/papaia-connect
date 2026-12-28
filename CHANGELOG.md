@@ -29,6 +29,7 @@ based on merged pull requests; this file mirrors the published releases.
 - The display text of a Microsoft account leaves out direction and invisible characters.
 - `CONNECT_HOLD_CALLERS` names a service account only for the service it belongs to; any other entry stops the start.
 - `remove-service` is refused while connections of persons to Microsoft 365 hang on the service, so no refresh token stays behind; the dry run counts them.
+- The operator command `end-connections SERVICE` ends every connection of persons that hangs on a service (token, account and grant; one journal entry and one audit row each), as a dry run unless confirmed, whatever the switch for connections says.
 
 ## [0.3.0] - 2026-12-29
 

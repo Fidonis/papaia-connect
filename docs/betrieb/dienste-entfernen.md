@@ -62,13 +62,22 @@ abgelehnt. Ein Name, zu dem das Register nichts hält, meldet
    Verbindungen von Personen zu Microsoft 365 mit ihren Auffrischungs-Tokens.
    Ein bestätigter Lauf wird dann abgelehnt (Rückgabewert 1, nichts wird
    geändert), denn sonst blieben diese Tokens bis zu 90 Tage im Register
-   stehen. Zuerst die Verbindungen beenden: jede Person selbst, eine
-   Administratorin oder ein Administrator mit `connect-admin` über
-   `DELETE /api/v1/m365/connections/<konto>`, oder `remove-person` für alle
-   Verbindungen einer Person (siehe [Verbindungen von Personen](microsoft-365-personen.md)).
-   Eine Sperre aller Verbindungen (`m365-persons lock`) löscht die Tokens, lässt
-   die Verbindungen aber stehen; auch dann bleibt der Lauf abgelehnt, bis sie
-   beendet sind. Danach den Probelauf wiederholen.
+   stehen. Der Weg dahin (Reihenfolge):
+
+   1. Den Dienst aus `CONNECT_SERVICE_CLIENTS` und `CONNECT_DELEGATE_CLIENTS`
+      nehmen und das Register neu starten; ohne den Dienst entsteht keine neue
+      Verbindung mehr.
+   2. Die Verbindungen beenden, mit demselben Aufruf wie oben und dem Befehl
+      `end-connections <dienst>` (Probelauf zuerst, dann
+      `--confirm --operator <name> --reason "<grund>"`). Er löscht je Verbindung
+      das Token und den Zugang mit dem Grant, schreibt je Verbindung einen
+      Journaleintrag `m365.grant.revoked` (`by: operator`) und eine Audit-Zeile
+      und läuft unabhängig vom Schalter für Verbindungen von Personen und von
+      einer Sperre (`m365-persons lock`), die die Grants stehen lässt. Bei
+      Microsoft selbst widerruft das Register nicht; das tut die
+      Administratorin oder der Administrator des Kunden.
+   3. `remove-service <dienst>` erneut als Probelauf und dann bestätigt.
+
 2. **Bestätigen.** Derselbe Aufruf mit
    `--confirm --operator <name> --reason "<grund>"`; ohne beide Angaben
    entfernt der Befehl nichts (Rückgabewert 2).

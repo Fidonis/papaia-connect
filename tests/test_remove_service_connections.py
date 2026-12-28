@@ -128,7 +128,7 @@ def test_the_command_is_a_dry_run_unless_confirmed(
 ) -> None:
     w = make(tmp_path, monkeypatch)
     account = w.connect_anna()
-    run = main_module.end_connections
+    run = main_module.end_service_connections
     assert asyncio.run(run(w.store, w.signer, ["m365"])) == 0
     out = capsys.readouterr().out
     assert "dry run, nothing ended: 1 connections" in out and account in out

@@ -424,8 +424,8 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     transaction of the hand-over would be rolled back with a failed call, and
     the failed call is the one that has to count. A call that fails after the
     count (key service down) uses quota, which is what is meant.
-    **Working assumption (not yet confirmed by the
-    customer): a call refused by the rate is not counted.** The rate is checked
+    **Working assumption (not yet
+    confirmed): a call refused by the rate is not counted.** The rate is checked
     inside the same lock before the row is written; a refused call writes no
     row, so it does not count against the hourly ceiling. Only attempts that
     reach the key service count against the ceiling that holds the service. A
@@ -568,9 +568,11 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 3. **How does `papaia-ctl m365 lock` call the hold route?** The route needs
    the role `connect-admin`, which a person has; a tool on the host has no
    person's token. Which identity it uses, and whether that is a new kind of
-   caller, is not decided here. The add-on's ADR 0001 (decision on the lock)
-   leaves the same question open and
-   points here.
+   caller, is not decided here. By the binding rule of decision 20 it can only
+   be a service account that belongs to the module `papaia-m365`, named for the
+   service `m365`; an account of another module cannot be entered. The add-on's
+   ADR 0001 (decision on the lock) leaves the same question open and points
+   here.
 4. **Manager only with a CSR endpoint?** Decision 13 shows that the manager's
    ability to sign is a gap for every application. A way to close it is a
    manager that can only produce a certificate request, with the certificate

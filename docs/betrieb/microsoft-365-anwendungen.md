@@ -272,7 +272,9 @@ eines Add-ons kennt, mit einem unbekannten Dienst oder mit einem Dienst, zu dem 
 Dienstkonto nicht gehört (Eigentümer des Registereintrags ist ein anderes Modul),
 verhindert den Start mit einer Meldung. So lässt sich später ein Dienstkonto
 zulassen, ohne Route oder Logik zu ändern; das Journal nennt dann das
-Dienstkonto. Warum die Bindung: Sperren braucht keinen Nachweis, aufheben darf nur
+Dienstkonto. Das gilt nur für Konten desselben Moduls: Die Bindung erlaubt für
+den Dienst `m365` nur ein Dienstkonto, das zum Modul `papaia-m365` gehört. Die
+Identität eines Sperrbefehls auf dem Host kann daher nur ein solches Konto sein. Warum die Bindung: Sperren braucht keinen Nachweis, aufheben darf nur
 eine Person; ein ungebundener Eintrag wäre ein Mittel, jeden Dienst lahmzulegen. **Aufheben darf immer nur eine
 Person** mit `connect-admin`. Die Sperre hält über Neustarts und gilt auf jeder
 Instanz. Sie ruft eine schon ausgegebene Zusicherung nicht zurück und ist kein

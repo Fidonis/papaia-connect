@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
-from m365_world import World
+from m365_world import CLIENT, DRIVE, FOLDER, SITE, SVC, TENANT, World
 from memory_keys import MemoryRsa
 
 from papaia_connect import main as service
@@ -296,6 +297,40 @@ def test_the_metrics_name_registry_ids_and_counts_only_and_warn_of_an_ending_cer
     soon = [replace(k, not_after=now + dt.timedelta(days=29)) for k in keys]
     assert w.signing.expiring(soon, now) == soon
     assert w.signing.expiring([replace(soon[0], state="retired")], now) == []
+
+
+def test_the_metrics_hold_no_content_and_no_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = World(tmp_path, monkeypatch, quota=Quota(rate_application=1, rate_caller=1))
+    target = w.target()
+    app = w.application(target)
+    w.key(app)
+    account = w.account(target, app)
+    w.use_own(account)
+    w.use_own(account, nonce="n-2")  # refused by the rate
+    text = w.call("GET", "/metrics", "dora").text
+    # nothing a customer released or a person is named: no mailbox, tenant, client, site,
+    # drive, folder, person or service account
+    for secret in ("team@example.test", "example.test", TENANT, CLIENT, SITE, DRIVE, FOLDER):
+        assert secret not in text
+    for name in ("dora", "anna", "bert", SVC):
+        assert name not in text
+    # every sample is a name, labels of a known kind and a number; a route is the template
+    # of the path, never a path with an id in it
+    sample = re.compile(r"^([a-z0-9_]+)(?:\{(.*)\})? (-?[0-9.e+]+|[+-]?Inf|NaN)$")
+    label = re.compile(r'([a-z_]+)="([^"]*)"')
+    kinds = {"code", "application", "reason", "route", "le", "source", "kind", "method"}
+    lines = [x for x in text.splitlines() if x and not x.startswith("#")]
+    assert lines
+    for line in lines:
+        found = sample.fullmatch(line)
+        assert found, line
+        for key, value in label.findall(found.group(2) or ""):
+            assert key in kinds, line
+            assert "@" not in value, line
+            if key == "route":
+                assert re.fullmatch(r"/[A-Za-z0-9_/{}.-]*", value), line
 
 
 class Renewing(MemoryRsa):

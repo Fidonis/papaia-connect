@@ -116,9 +116,20 @@ def test_what_another_person_tries_leaves_the_connection_as_it_was_and_is_journa
         attempt()
         assert state_of(w, anna) == {**before, "journal": [*before["journal"], *_new(w, seen)]}
         [entry] = [e for e in w.journal()[seen:] if e.kind == "m365.grant.foreign"]
-        assert entry.actor == "bert" and entry.facts == {"account": anna, "action": action}
+        if action == "use":
+            # A service that names bert is the one who acted; bert is not blamed for it.
+            assert entry.actor != "bert"
+            assert entry.facts == {"account": anna, "action": action, "service": "flow"}
+        else:
+            assert entry.actor == "bert"
+            assert entry.facts == {"account": anna, "action": action}
         assert [e.kind for e in w.journal()[seen:]] == ["m365.grant.foreign"], action
         assert "anna" not in str(entry.facts) and OID_ANNA not in str(entry.facts)
+    # The administrator's route is closed to bert by his role; it leaves the connection as it was
+    # and, being no attempt on a connection but a refused role, no entry of this kind.
+    before, seen = state_of(w, anna), len(w.journal())
+    assert w.call("DELETE", f"/api/v1/m365/connections/{anna}", "bert").status_code == 403
+    assert state_of(w, anna) == before and len(w.journal()) == seen
     # Bert's own connection was not touched by any of it, and anna's still works.
     assert grant_of(w, bert).generation == 1
     assert isinstance(w.token("anna", anna), Access)

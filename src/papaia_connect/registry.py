@@ -487,12 +487,21 @@ class Registry:
             raise RegistryError("CONNECT-NOT-FOUND")
         return account
 
-    async def note_foreign(self, subject: str, account_id: str, action: str) -> None:
-        """Journal an attempt of a person on the connection of another person.
+    async def note_foreign(
+        self,
+        actor: str,
+        account_id: str,
+        action: str,
+        *,
+        for_person: str | None = None,
+        service: str = "",
+    ) -> None:
+        """Journal an attempt on the connection of another person.
 
-        Only a connection that exists and belongs to somebody else counts; an id that is
-        nobody's is no attempt on anything and is not written. The entry names the person who
-        tried, the connection and the kind of attempt, never its owner. It has a transaction of
+        `actor` is who did it: the person, or the service account that asked for a person
+        (`for_person`). Only a connection that exists and belongs to somebody else counts; an
+        id that is nobody's is no attempt on anything and is not written. The entry names the
+        actor, the connection and the kind of attempt, never its owner. It has a transaction of
         its own, written after the refusal rolled back the step that was refused; a failure to
         write it never changes the refusal.
         """
@@ -502,13 +511,16 @@ class Registry:
                 account is None
                 or not account.application
                 or not account.owner.startswith("person:")
-                or account.owner == f"person:{subject}"
+                or account.owner == f"person:{for_person or actor}"
             ):
                 return
+            facts = {
+                "account": account_id,
+                "action": action,
+                **({"service": service} if service else {}),
+            }
             async with self.store.atomic():
-                await self._log(
-                    "m365.grant.foreign", subject, {"account": account_id, "action": action}
-                )
+                await self._log("m365.grant.foreign", actor, facts)
         except Exception as failed:  # noqa: BLE001 - the refusal stands whether it was recorded
             log.error("attempt on a connection not journalled: %s", type(failed).__name__)
 
@@ -800,7 +812,11 @@ class Registry:
             )
         except RegistryError as exc:
             if exc.code == "CONNECT-NOT-ALLOWED":
-                await self.note_foreign(person, account_id, "use")
+                # The actor is who asked: the person with their own token, else the service
+                # account that named the person.
+                await self.note_foreign(
+                    actor, account_id, "use", for_person=person, service=service
+                )
             raise
 
     @_atomic

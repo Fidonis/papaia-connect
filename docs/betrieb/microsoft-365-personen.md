@@ -103,10 +103,12 @@ und in welcher Form es das Register verlässt, ist offen und hier nicht festgele
 Eine andere Person sieht die Verbindung in keiner Liste, löst ihr Token nie ein und ändert,
 bestätigt oder beendet sie nicht; für sie gibt es die Verbindung nicht (`CONNECT-NOT-FOUND`
 bzw. `CONNECT-NOT-ALLOWED`, wie bei einer Kennung, die niemandem gehört). Der Versuch an einer
-Verbindung, die es gibt, steht im Journal als `m365.grant.foreign`: die Person, die es
-versucht hat, die Verbindung und die Art des Versuchs (`exchange`, `confirm`, `revoke`,
-`delete`, `services`, `mandate`, `use`), nie die Person, der sie gehört. Eine Kennung, die
-niemandem gehört, ist kein Versuch und wird nicht geschrieben.
+Verbindung, die es gibt, steht im Journal als `m365.grant.foreign`: wer es versucht hat
+(die Person, oder bei der Nutzung durch einen Dienst das Dienstkonto, das die Person genannt
+hat; dann mit dem Dienst), die Verbindung und die Art des Versuchs (`exchange`, `confirm`,
+`revoke`, `delete`, `services`, `mandate`, `use`), nie die Person, der sie gehört. Eine Kennung,
+die niemandem gehört, ist kein Versuch und wird nicht geschrieben; ebenso wenig der Aufruf einer
+Verwaltungsroute ohne die Rolle `connect-admin`.
 
 ## Beenden
 

@@ -9,7 +9,7 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,7 +42,7 @@ from papaia_connect.logfilter import QueryRedactor
 from papaia_connect.m365 import Signing, quota_from_env, upkeep
 from papaia_connect.m365_resources import CURRENT
 from papaia_connect.model import RegistryError
-from papaia_connect.person_config import ConfigError, persons_config
+from papaia_connect.person_config import ConfigError, PersonsConfig, persons_config
 from papaia_connect.person_connections import PersonConnections
 from papaia_connect.platform_session import OidcPlatformSession
 from papaia_connect.redeemer import DirectRedeemer
@@ -794,6 +794,18 @@ REMOVE_SERVICE_USAGE = (
 )
 
 
+def persons_have_their_service(persons: PersonsConfig, services: Iterable[str]) -> bool:
+    """False, with a warning, when connections of persons are on and the service `m365` is not
+    configured: every start of a connection is then refused."""
+    if not persons.on or "m365" in set(services):
+        return True
+    start_log.warning(
+        "CONNECT_M365_PERSONS is on, but the service m365 is not configured "
+        "(CONNECT_SERVICE_CLIENTS or CONNECT_DELEGATE_CLIENTS): no connection can be made"
+    )
+    return False
+
+
 def configured_services(env: Mapping[str, str]) -> frozenset[str]:
     """The services the installation still maps a client or a gate to."""
     return frozenset(
@@ -1489,6 +1501,7 @@ def main() -> None:  # noqa: PLR0915
     four_eyes = FourEyes.from_env(env)
     services = _pairs(env.get("CONNECT_SERVICE_CLIENTS", ""))
     mandate_days, person_token_services, gates = person_rules(env)
+    persons_have_their_service(persons, {*services.values(), *gates.values()})
     known_accounts = installed_accounts(env)
     registered_callers(services, gates, known_accounts)
     hold_callers = checked_hold_callers(env, services, gates, known_accounts)
@@ -1540,6 +1553,7 @@ def main() -> None:  # noqa: PLR0915
                     httpx.AsyncClient(follow_redirects=False, trust_env=False),
                 ),
             )
+            await registry.persons.remember_removal()
         await start_signing(registry, store, build_signing)
         config = uvicorn.Config(
             create_app(

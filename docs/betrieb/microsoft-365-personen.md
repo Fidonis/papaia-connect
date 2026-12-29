@@ -25,6 +25,10 @@ selbst auf. Falsche Einstellungen stoppen den Start:
 **Zwei Zähler, ein fester.** `CONNECT_M365_PERSON_EXCHANGES_PER_HOUR` zählt *Vorgänge* je Person (Erneuerungen, Starts, Einlösungen, je für sich). Das Kontingent der *Signaturen* (`PERSON_QUOTA`, oben) ist fest und nicht einstellbar; eine Erneuerung oder Einlösung kann mit einer Wiederholung zwei Signaturen brauchen. Steht die Variable über 150 oder auf 0, bremst das feste Kontingent still bei 300 Signaturen je Person und Stunde mit `CONNECT-RATE`; der Start schreibt dann eine Warnung. Abgewiesene Versuche zählen im Kontingent der Personen nicht mit: wer weiter anfragt, wird nach dem Ende des Stundenfensters wieder bedient. (Das Kontingent der Teams zählt auch Versuche über der Obergrenze, hält dort aber den Dienst an; das ist so gewollt und blieb unverändert.)
 | `CONNECT_M365_ALLOW_GUESTS` | `1` erlaubt Gäste (B2B). Standard: Gäste werden abgewiesen. |
 
+Ist die Funktion an, der Dienst `m365` aber weder in `CONNECT_SERVICE_CLIENTS` noch in
+`CONNECT_DELEGATE_CLIENTS` genannt, schreibt der Start eine Warnung: Dann wird jeder Start und
+jede Erneuerung einer Verbindung mit `CONNECT-STATE` abgewiesen.
+
 Der Identitätsdienst der Plattform (`CONNECT_OIDC_ISSUER`) muss `https` sein; `http` nimmt
 nur der Entwicklungsschalter `CONNECT_M365_PERSONS_DEV=1` an.
 

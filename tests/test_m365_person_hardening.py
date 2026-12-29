@@ -361,6 +361,15 @@ def test_the_store_takes_the_states_of_the_schema_and_no_others(
     asyncio.run(person_store_checks.the_phases_are_those_of_the_schema(w.store, w.app_id))
 
 
+def test_the_store_stops_a_connection_that_began_before_a_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    asyncio.run(
+        person_store_checks.a_removal_stops_the_connections_that_began_before_it(w.store, w.signer)
+    )
+
+
 # --- the signatures of persons ---------------------------------------------------------------
 
 

@@ -697,6 +697,22 @@ class MemoryStore:
             self._pending.clear()
             return len(changed), dropped
 
+    async def last_removal(self, service: str) -> int:
+        return max(
+            (
+                e.seq
+                for e in self._journal
+                if e.kind == "service-removed" and e.facts.get("service") == service
+            ),
+            default=0,
+        )
+
+    async def admit_connection(self, service: str, since: int) -> None:
+        if self._person_lock:
+            raise RegistryError("CONNECT-STATE", "connections of persons are locked")
+        if await self.last_removal(service) > since:
+            raise RegistryError("CONNECT-STATE", f"the service {service} was removed")
+
     async def exclude_connections(self) -> None:
         return None
 

@@ -7,7 +7,7 @@ import uuid
 from typing import Any
 
 from papaia_connect.crypto import KeyProvider, seal_values
-from papaia_connect.model import Account
+from papaia_connect.model import Account, RegistryError
 from papaia_connect.person_model import Grant, Pending
 
 NOW = 1_800_000_000.0
@@ -249,3 +249,26 @@ async def the_phases_are_those_of_the_schema(store: Any, application: str) -> No
     assert not moved
     assert (await store.pending(replacement.id)).phase == "ticket"
     await store.drop_pending(replacement.id)
+
+
+async def a_removal_stops_the_connections_that_began_before_it(store: Any, signer: Any) -> None:
+    """`admit_connection` lets a connection through while no removal of its service is newer
+    than the one the registry saw at its start, and refuses it after one."""
+    service = f"s{uuid.uuid4().hex[:8]}"
+    before = await store.last_removal(service)
+    assert before == 0
+    async with store.atomic():
+        await store.admit_connection(service, before)
+    await store.append("service-removed", "registry", {"service": service}, signer)
+    await store.append("service-removed", "registry", {"service": "another"}, signer)
+    after = await store.last_removal(service)
+    assert after > before
+    async with store.atomic():
+        await store.admit_connection(service, after)  # this process has seen it
+    refused = False
+    try:
+        async with store.atomic():
+            await store.admit_connection(service, before)
+    except RegistryError as exc:
+        refused = exc.code == "CONNECT-STATE"
+    assert refused

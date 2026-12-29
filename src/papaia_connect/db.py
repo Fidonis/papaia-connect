@@ -1129,6 +1129,22 @@ class DbStore:
             done = await self._db().execute("DELETE FROM m365_person_pending")
             return len(rows), int(done.rsplit(" ", 1)[-1])
 
+    async def last_removal(self, service: str) -> int:
+        found = await self._db().fetchval(
+            "SELECT max(seq) FROM journal"
+            " WHERE kind = 'service-removed' AND facts->>'service' = $1",
+            service,
+        )
+        return int(found or 0)
+
+    async def admit_connection(self, service: str, since: int) -> None:
+        async with self.atomic():
+            # The shared lock first: `remove-service` holds the exclusive one until its entry is
+            # committed, so what is read next includes every removal that went before.
+            await self._unlocked()
+            if await self.last_removal(service) > since:
+                raise RegistryError("CONNECT-STATE", f"the service {service} was removed")
+
     async def exclude_connections(self) -> None:
         async with self.atomic():
             await self._db().execute("SELECT pg_advisory_xact_lock($1)", PERSON_LOCK)

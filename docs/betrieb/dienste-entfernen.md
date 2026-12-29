@@ -68,7 +68,14 @@ abgelehnt. Ein Name, zu dem das Register nichts hält, meldet
       nehmen und das Register neu starten; ohne den Dienst entsteht keine neue
       Verbindung mehr (ein Start oder Abschluss wird abgelehnt). `remove-service`
       und eine Verbindung, die gerade entsteht, schließen einander aus: Das eine
-      wartet auf das andere.
+      wartet auf das andere. Ein Register, das nicht neu gestartet wurde, kennt die neue
+      Einstellung nicht und ordnet dem Dienst weiter einen Client zu. Entfernt der Befehl
+      etwas, schreibt er den Journaleintrag `service-removed`; jedes Register, das vor diesem
+      Eintrag gestartet wurde, lehnt danach jeden Start und jeden Abschluss einer Verbindung
+      zu dem Dienst ab (`CONNECT-STATE`, im Browser das Wort `locked`), auch einen Abschluss,
+      der gerade läuft. Erst ein Neustart mit dem Dienst, neu installiert, nimmt Verbindungen
+      wieder an. Findet der Befehl nichts zu entfernen, schreibt er nichts und schützt daher
+      auch nichts: Vorher alle Replikas mit der neuen Einstellung neu starten.
    2. Die Verbindungen beenden, mit demselben Aufruf wie oben und dem Befehl
       `end-connections <dienst>` (Probelauf zuerst, dann
       `--confirm --operator <name> --reason "<grund>"`). Er löscht je Verbindung

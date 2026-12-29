@@ -10,6 +10,8 @@ import pytest
 from person_world import OID_ANNA, Browser, PersonWorld
 from test_m365_person_rotation import link
 
+from papaia_connect.main import persons_have_their_service
+from papaia_connect.person_config import persons_config
 from papaia_connect.person_connections import Access, PersonConnections
 from papaia_connect.removal import remove_service
 
@@ -95,3 +97,23 @@ def test_a_registry_not_restarted_makes_no_connection_once_the_service_was_remov
         expected_oid=link({"anna": OID_ANNA}),
     )
     assert Browser(w, "anna", OID_ANNA).connect() == "connected"
+
+
+def test_the_start_warns_when_connections_are_on_and_the_service_is_not_configured(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    on = persons_config(
+        {
+            "CONNECT_M365_PERSONS": "direct",
+            "CONNECT_PUBLIC_URL": "https://connect.example.test",
+            "CONNECT_M365_SESSION_CLIENT": "connect-m365-session",
+            "CONNECT_OIDC_ISSUER": "https://id.example.test/realms/papaia",
+        }
+    )
+    with caplog.at_level("WARNING", logger="papaia_connect.start"):
+        assert persons_have_their_service(on, {"flow", "m365"})
+        assert persons_have_their_service(persons_config({}), {"flow"})  # off: nothing to say
+        assert caplog.records == []
+        assert not persons_have_their_service(on, {"flow"})
+    [record] = caplog.records
+    assert "CONNECT_M365_PERSONS" in record.getMessage() and "m365" in record.getMessage()

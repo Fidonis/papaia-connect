@@ -165,6 +165,8 @@ class PersonConnections:
         self._noise_dropped = 0
         self.outcomes: Counter[str] = Counter()
         self.errors: Counter[str] = Counter()
+        # The latest removal of the service the registry has seen (see `remember_removal`).
+        self._removal_seen: int | None = None
 
     # --- plumbing -----------------------------------------------------------
 
@@ -207,6 +209,19 @@ class PersonConnections:
             raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
         return found
 
+    async def remember_removal(self) -> None:
+        """Note the latest `remove-service` of the service in the journal; the start of the
+        registry does it before it serves. This process maps a client to the service from its
+        own settings, which the command cannot reach: a removal after this point stops every
+        connection here, until the registry is started again with the service installed anew."""
+        self._removal_seen = await self.store.last_removal(SERVICE)
+
+    async def _seen(self) -> int:
+        if self._removal_seen is None:
+            await self.remember_removal()
+        assert self._removal_seen is not None  # noqa: S101
+        return self._removal_seen
+
     async def _allowed(self, person: str) -> None:
         """No new connection while the operator's lock or a hold of the service stands."""
         if await self.store.person_locked():
@@ -215,6 +230,8 @@ class PersonConnections:
             # Taken out of the installation (and `remove-service` may have run): nothing new
             # is connected to a service that is not there.
             raise RegistryError("CONNECT-STATE", "the service m365 is not configured")
+        if await self.store.last_removal(SERVICE) > await self._seen():
+            raise RegistryError("CONNECT-STATE", "the service m365 was removed")
         if SERVICE in await self.store.holds():
             raise RegistryError("CONNECT-SERVICE-HELD")
         if await self.registry._removed(person):  # noqa: SLF001
@@ -569,6 +586,9 @@ class PersonConnections:
     ) -> str:
         now = self._now()
         async with self.store.atomic():
+            # Takes the lock that `remove-service` and the operator's lock hold, so no
+            # connection is made or renewed while one of them runs or after it has.
+            await self.store.admit_connection(SERVICE, await self._seen())
             existing = await self.store.grant_of(pending.person, application.id)
             other = await self.store.grant_by_identity(tid, oid)
             if (existing and (existing.tid, existing.oid) != (tid, oid)) or (

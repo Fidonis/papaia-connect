@@ -353,6 +353,18 @@ class Store(Protocol):
         and delete its token, delete every process that has not ended. (connections, processes)."""
         ...
 
+    async def last_removal(self, service: str) -> int:
+        """The sequence number of the latest `service-removed` entry of the service in the
+        journal; 0 when there is none."""
+        ...
+
+    async def admit_connection(self, service: str, since: int) -> None:
+        """Inside a transaction, before a connection is made or renewed: wait for a step that
+        excludes connections (the operator's lock, `remove-service`), then refuse with
+        `CONNECT-STATE` while the lock stands or the service was removed after `since` (a
+        sequence number from `last_removal`)."""
+        ...
+
     async def exclude_connections(self) -> None:
         """Inside a transaction: wait for the connections being made and hold off the next ones
         until the transaction ends."""

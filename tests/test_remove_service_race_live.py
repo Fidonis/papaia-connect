@@ -15,7 +15,7 @@ from papaia_connect.crypto import seal_values
 from papaia_connect.db import DbStore
 from papaia_connect.model import Account, Person, RegistryError
 from papaia_connect.person_model import Grant
-from papaia_connect.removal import remove_service
+from papaia_connect.removal import end_connections, remove_service
 
 pytestmark = pytest.mark.live
 
@@ -76,6 +76,8 @@ def test_a_registry_not_restarted_makes_no_connection_after_the_removal_of_its_s
         try:
             # The first replica has seen the service and no removal; the second is not used yet.
             callback = await rig.prepare(stale, str(uuid.uuid4()))
+            # What other tests of this database left hanging on the service goes first.
+            await end_connections(owner, ephemeral_signer(), "m365", operator="dora", reason="x")
             await owner.put_hold("m365", "brake")  # something to remove, so the run goes on
             await remove_service(owner, ephemeral_signer(), "m365", operator="dora", reason="gone")
             assert await callback() == "locked"

@@ -10,6 +10,7 @@ import asyncio
 import hmac
 import json
 import os
+import re
 import time
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
@@ -31,7 +32,15 @@ from papaia_connect.model import (
     Target,
     chained,
 )
-from papaia_connect.person_model import PENDING_FIELDS, PENDING_KEYS, Grant, Pending
+from papaia_connect.person_model import (
+    END_STATES,
+    GRANT_STATES,
+    PENDING_FIELDS,
+    PENDING_KEYS,
+    PHASES,
+    Grant,
+    Pending,
+)
 from papaia_connect.store import Attempts, now
 
 
@@ -425,7 +434,16 @@ class MemoryStore:
 
     # --- connections of persons to m365 ----------------------------------------
 
+    def _known(self, application: str) -> None:
+        """The foreign key of the schema: an application that exists."""
+        if application not in self._applications:
+            raise RegistryError("CONNECT-INVALID", "application")
+
     async def put_pending(self, pending: Pending) -> None:
+        # The checks of the schema: an identifier, a phase and an application it knows.
+        if not re.fullmatch(r"[0-9a-f]{32}", pending.id) or pending.phase not in PHASES:
+            raise RegistryError("CONNECT-INVALID", "pending")
+        self._known(pending.application)
         for other in [
             i
             for i, p in self._pending.items()
@@ -450,6 +468,8 @@ class MemoryStore:
     ) -> Pending | None:
         if key not in PENDING_KEYS or not set(fields) <= PENDING_FIELDS:
             raise ValueError("pending field")
+        if to_phase not in PHASES:
+            raise RegistryError("CONNECT-INVALID", "phase")
         async with self.atomic():
             p = self._pending.get(pending_id)
             held = getattr(p, key, "") if p else ""
@@ -546,6 +566,10 @@ class MemoryStore:
         async with self.atomic():
             if self._person_lock:
                 raise RegistryError("CONNECT-STATE", "connections of persons are locked")
+            self._check_grant(grant)
+            self._known(grant.application)
+            if account.target_id not in self._targets:
+                raise RegistryError("CONNECT-INVALID", "target")
             if await self.grant_by_identity(grant.tid, grant.oid) or await self.grant_of(
                 grant.person, grant.application
             ):
@@ -553,10 +577,17 @@ class MemoryStore:
             await self.put_account(account, envelope)
             self._grants[grant.account_id] = grant
 
+    @staticmethod
+    def _check_grant(grant: Grant) -> None:
+        """The checks of the schema on a grant: a known state, a generation from one."""
+        if grant.state not in GRANT_STATES or grant.generation < 1:
+            raise RegistryError("CONNECT-INVALID", "grant")
+
     async def renew_grant(self, grant: Grant, envelope: Envelope) -> bool:
         async with self.atomic():
             if self._person_lock:
                 raise RegistryError("CONNECT-STATE", "connections of persons are locked")
+            self._check_grant(replace(grant, generation=1))
             old = self._grants.get(grant.account_id)
             if old is None:
                 return False
@@ -626,6 +657,8 @@ class MemoryStore:
     async def end_grant(
         self, account_id: str, generation: int, lease_id: str | None, state: str
     ) -> bool:
+        if state not in END_STATES:
+            raise ValueError("end state")
         async with self.atomic():
             g = self._grants.get(account_id)
             if (

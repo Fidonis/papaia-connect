@@ -77,6 +77,9 @@ module).
    The table below is written for (a) with those names; under (b) or (c) only the
    source of the trigger changes. The proposal of this ADR is (c) for what the
    registry does and (a) for the rest, which the core decides (open question 1).
+   *Decided 2026-12-29: variant (c); the core gets no new profile variable, and the
+   data profile follows from `max_class` of the `m365` target. Reason: it needs no
+   second variable in the core and covers what the registry decides itself.*
 
 2. **What a data profile sets, by owner.**
 

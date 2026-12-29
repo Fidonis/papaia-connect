@@ -113,7 +113,9 @@ retention of 180 days by default (`docs/betrieb/journal-aufbewahrung.md`).
 8. **A maximum age of a connection** (a variable of the installation; default
    off in `standard`, 90 days under a data profile (ADR 0009), 30 days under
    `kritis`, the pattern of ADR 0002 for mandates): after it the person has to
-   connect again even if the token is alive.
+   connect again even if the token is alive. *Decided 2026-12-29: default off in
+   `standard`, 90 days under a data profile, 30 days under `kritis` (ADR 0010). Reason:
+   the pattern of ADR 0002.*
 
 ### Ways to end a connection
 
@@ -152,7 +154,7 @@ retention of 180 days by default (`docs/betrieb/journal-aufbewahrung.md`).
 12. **By the operator of the platform: `lock` for person accounts.** The
     operator command `m365-persons lock` (a host command like `remove-person`,
     owner login, `--operator NAME --reason TEXT`, dry run without `--confirm`)
-    does four things in one transaction: it holds the service `m365` (so no
+    does four things in one transaction: it holds the service `m365-connect` (so no
     exchange starts), deletes every envelope of a person application, sets the
     grants to `locked`, and writes one journal entry with the counts. It needs no
     person's token and no route, which also answers for this part the question of
@@ -198,7 +200,10 @@ retention of 180 days by default (`docs/betrieb/journal-aufbewahrung.md`).
     the copy on write-once storage by its own), the audit rows at the audit
     service by its own, backups until their destruction. The grant data is in
     backups; the operator guide says that the retention of backups is not longer
-    than the longest period of what they hold.
+    than the longest period of what they hold. *Decided 2026-12-29: the operator guide
+    recommends keeping database backups at most 90 days, the longest life of a refresh
+    token in them; the retention stays the operator's decision as controller (ADR 0010).
+    Reason: the registry cannot revoke a sealed token in a backup.*
 18. **Proof.** The dry run lists the connections that go. After the run:
     `verify-journal` reports `journal ok`, `person-removed` shows the counts, the
     registry refuses any use for the person (`CONNECT-FORBIDDEN`, the existing

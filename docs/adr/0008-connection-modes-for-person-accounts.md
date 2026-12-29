@@ -97,6 +97,10 @@ The facts that carry the proposal (references at the end):
    platform's identity provider and the customer's Microsoft tenant are connected;
    that is the open question 1 below. Mode B without a link is **not** allowed: a confirmation by the person does not
    protect against a flow that someone else started (ADR 0006 decision 5).
+   *Decided 2026-12-29: the link between the identity provider and the Microsoft
+   account is built later; until then there is no mode B and every connection is
+   confirmed by the person (ADR 0010). Reason: the link needs a federation that is not
+   chosen yet.*
 7. **Mode and profile.** The profile `kritis` refuses modes B and C (ADR 0009);
    the profiles for professional secrecy and health data restrict B and refuse C.
    The registry reads the profile from the installation and refuses to start a

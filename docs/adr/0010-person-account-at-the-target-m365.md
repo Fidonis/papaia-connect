@@ -285,6 +285,44 @@ These hold in every variant.
 - Either way the operator guide states the revocation of sessions, what `lock` cannot
   do, and what a backup holds.
 
+## Decisions of 2026-12-29
+
+These answer the questions for the decision maker above. The status of this ADR stays
+`proposed` until the test against a tenant has confirmed the reservation of the first
+decision.
+
+1. **Variant B** (question 1). Connect redeems the refresh token, and the add-on gets
+   only short-lived access tokens. Reason: rotation, lease and generation stay in one
+   place, no second holder of a 90-day secret exists, and fewer places have to be kept
+   clean. *Reservation:* if Microsoft does not accept the assertion in the refresh
+   grant (open question 1), B stays, with a client secret of the person application
+   that is held in Connect; ADR 0004 is then amended, because it builds on no such
+   credential. A or D are not chosen without a new decision.
+2. **A compromised add-on gets all consented permissions of the person for the life of
+   one access token** (question 2); one application per class of rights is built only
+   on demand. Reason: the cost of an application per class is not paid by a risk that
+   is bounded by the life of one token.
+3. **Connect may reach exactly one host outbound, `login.microsoftonline.com`**
+   (question 3, ADR 0005 decision 7, way 1). Reason: the redemption of the code needs it
+   in every variant, and B adds no further host.
+4. **`cp1` is off by default** (question 4). Reason: with `cp1` an access token lives up
+   to 28 hours and cannot be recalled, which would remove most of the gain of B.
+5. **Guests are refused** (question 5). Reason: neither continuous access evaluation
+   nor the revocation of sessions reaches them.
+6. **After a lock, persons do not connect again by themselves** (question 6); nothing
+   connects until the operator has resumed. Reason: a lock is an emergency stop, and an
+   automatic return would undo it.
+7. **Maximum age of a connection** (question 7): off by default; 90 days under a data
+   profile, 30 days under `kritis`. Reason: the pattern of ADR 0002 for mandates; the
+   standard installation keeps the inactivity rule of rule 5 only.
+8. **Backups** (question 8): the operator guide recommends keeping database backups at
+   most 90 days; the decision stays with the operator as controller. Reason: a sealed
+   refresh token in a backup is valid for up to 90 days and the registry cannot revoke
+   it.
+9. **Mode B** (question 9): the link between the identity provider and the Microsoft
+   account is built later. Until then every connection is confirmed by the person (rule
+   8).
+
 ## Open questions
 
 1. **Is an assertion accepted in the refresh grant** of the person application? A

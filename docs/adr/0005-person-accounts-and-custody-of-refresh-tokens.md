@@ -6,7 +6,7 @@ Date: 2026-12-24
 ## Context
 
 ADR 0004 gives the platform an account of the company in Microsoft 365: the
-add-on (module `papaia-m365`) signs in as an application, with a certificate, and sees
+add-on (`m365-connect`) signs in as an application, with a certificate, and sees
 what the customer released. Some work is not the company's but a person's: the
 assistant and the work area are to read the mail and the calendar of the person
 who asks, with exactly the rights that person has in Microsoft. That needs a
@@ -52,7 +52,7 @@ a person's account holds sealed credential fields from a closed list
 refresh token is not documented, so whether it fits is unknown (open question
 2). ADR 0002 already lets a service act as the person, with a gate client whose
 token has the registry as its only audience; ADR 0004 decision 8 already says
-that a hold of the service `m365` would stop person accounts fetched through the
+that a hold of the service `m365-connect` would stop person accounts fetched through the
 same service.
 
 The question this ADR has to settle is who holds the refresh token and who
@@ -66,6 +66,9 @@ speaks to the sign-in endpoint with it.
    call. This departs from the variant in which Connect keeps the token while the
    add-on redeems it with an assertion and writes the rotated token back (variant
    A below); the reasons and the price are in the comparison.
+   *Decided 2026-12-29: variant B stays, with the reservation of ADR 0010 (decisions of
+   2026-12-29, number 1): a client secret of the person application if Microsoft does
+   not accept the assertion in the refresh grant.*
 
 2. **A separate Microsoft application for person accounts.** The record
    `Application` of ADR 0004 decision 2 gets a kind, `team` or `person`
@@ -101,7 +104,7 @@ speaks to the sign-in endpoint with it.
    the add-on's gate client acting as the person (ADR 0002, kind 3): the person is
    the `sub` of the token and a different person named in the body is refused.
    The answer is sealed to the caller's key of this call. What Connect does on
-   every call, in this order: the person is not removed, the service `m365` is
+   every call, in this order: the person is not removed, the service `m365-connect` is
    configured, the grant is `active`, the service is not held, the brake of persons per hour (`_brake`), the rate per
    person (decision 6), the lease (ADR 0007), then the exchange.
    **The token is not narrower than the consent.** Because consent accumulates
@@ -121,7 +124,7 @@ speaks to the sign-in endpoint with it.
    account. Whether an unattended use should ever exist is a human decision
    (open question 5).
 
-6. **Quota and hold.** The hold of the service `m365` (`service_holds`) stops
+6. **Quota and hold.** The hold of the service `m365-connect` (`service_holds`) stops
    team and person accounts together, as ADR 0004 decision 8 says. In addition
    the registry limits exchanges at the token endpoint per person and per hour
    (a variable of the installation, narrower under `kritis`) so that a caller
@@ -136,7 +139,8 @@ speaks to the sign-in endpoint with it.
    host. It needs this for the redemption of the authorization code in every
    variant (ADR 0006), so the connection is a consequence of any design in which
    the registry receives the redirect. This is a decision, not a question, and has
-   two ways, each with a price:
+   two ways, each with a price. *Decided 2026-12-29: way 1, exactly one host,
+   `login.microsoftonline.com` (ADR 0010).*
    - **Way 1: ADR 0004 is superseded in part.** The sentence stays true for the
      team account and for everything that touches content; for the person
      application the registry may talk to the one host. Price: Connect becomes the
@@ -172,7 +176,7 @@ speaks to the sign-in endpoint with it.
    `cp1` only when the add-on handles challenges end to end and the customer wants
    faster revocation at the price of longer-lived tokens in the add-on's memory.
    Guest accounts are not covered by continuous access evaluation either way (ADR
-   0006 decision 10).
+   0006 decision 10). *Decided 2026-12-29: `cp1` is off by default (ADR 0010).*
 
 10. **Choosing how much a compromised add-on may get.** Three ways, from least to
     most work: (B) as designed, with the registry rule of decision 4, one-hour

@@ -5,7 +5,7 @@ Date: 2026-12-23
 
 ## Context
 
-A module of the platform, the Microsoft 365 add-on (module `papaia-m365`),
+The Microsoft 365 add-on (`m365-connect`, an add-on installed from a catalog)
 is to work in a customer's Microsoft 365 for the whole company: read mail of mailboxes the
 customer released and prepare drafts. It is no person's work and no person
 has to be present. It signs in to Microsoft Entra ID as an application of
@@ -263,31 +263,31 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
    `retry: safe` for the other targets and says so for `m365`. A caller that
    wants another answer asks with a new key and a new nonce.
 
-7. **The team account is owned by the service.** The account is
-   `svc-m365-graph`, the service is `m365`. The kit's register lists
-   `svc-m365-graph` with owner `papaia-m365`, as it does `svc-rag-ingest` with
-   owner `papaia-rag`; the installation sets `CONNECT_SERVICE_CLIENTS` to
-   contain `svc-m365-graph=m365`; and `CONNECT_PERSON_TOKEN_SERVICES` contains
-   `m365`, so the service never receives the account of a person (the setting
-   ADR 0003 names). `belongs_to` compares the owner of the register entry with
-   `papaia-<service>` (`service_accounts.py`), so the owner has to be
-   `papaia-m365`, not the name of the add-on. The registry needs no change for
-   the name. What the name needs lies outside this repository and is more than
-   one release: the entry in the kit's register, which the kit's branch for this
-   work already carries (owner `papaia-m365`, no declaring module), and with
-   it a release of the kit; a release of the core that carries the new register in its snapshot
-   (`tools/lib/names_register.json`), because the installer judges names
-   against that snapshot and, without the entry, treats the name as one of an
-   add-on's own, which needs add-on API generation 30 and a confirmation and
-   a different name (concluded from the core's code, not tried); a release
-   of the registry that vendors the new kit (`kit.lock`); and the settings in
-   the installation, which the core's operator tool sets. The add-on declares
-   the account in its manifest. The entry as the kit's branch has it names
-   `papaia-m365` as owner, and the module that declares the account is then the
-   module of that name; the name check refuses another one. If the catalog name of
-   the add-on differs from the module name, either the module name, or
-   the catalog name, or the entry changes. That is open question 6 of ADR 0001
-   of the add-on and is not decided here.
+7. **The team account is owned by the service.** The add-on is called
+   `m365-connect`, and its names follow
+   from that: the service is `m365-connect`, the team account is
+   `svc-m365-connect-graph`, the audience of the add-on is `mcp-m365-connect`. The
+   type of the target stays `m365`. *Amended 2026-12-29 (earlier text: service
+   `m365`, account `svc-m365-graph`, an entry in the kit's register with owner
+   `papaia-m365`); reason: the add-on brings its names with it, so no entry in the
+   kit's register, no release of the kit and no change of the core's snapshot are
+   needed.*
+
+   How the names reach the registry: the core records the names of an installed
+   add-on in its installation register (`names-installation.json`, mounted
+   read-only at `/etc/papaia/names`) and the registry reads it once at start
+   (ADR 0003, addendum of 2026-12-24). The loader of the kit accepts an entry only
+   in the namespace of its add-on: `svc-<namespace>-<purpose>` for a service
+   account, `mcp-<namespace>` for an audience, never a name or module of the
+   platform. The registry then accepts the service account of an installed add-on
+   only for the service that bears the add-on's name (`belongs_to`,
+   `service_accounts.py`): `svc-m365-connect-graph` belongs to `m365-connect` and to
+   no other service, and no account of another add-on or of the platform can be
+   mapped to it. The installation sets `CONNECT_SERVICE_CLIENTS` to contain
+   `svc-m365-connect-graph=m365-connect`, and `CONNECT_PERSON_TOKEN_SERVICES`
+   contains `m365-connect`, so the service never receives the account of a person
+   (the setting ADR 0003 names). The registry needs no change for this; the add-on
+   declares the account in its manifest.
 
    What the registry checks is who asks (the token of that service account,
    `owning`, `api.py`), whose account it is, that the target is approved,
@@ -498,6 +498,10 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     `_key_check_failures_total`, `_key_check_ok`, `_token_renew_failures_total`,
     `_token_ttl_seconds`, `_certificate_days_left{application}`. A certificate with
     thirty days left or fewer is logged as a warning every five minutes.
+    *Amended 2026-12-29:* `/metrics` is for the internal network only and carries
+    neither content nor addresses, only counts and registry ids. Reason: the
+    figures serve the operation and must not become a second place where mailboxes
+    or persons can be read.
     `deploy/alerts/m365.rules.yaml` holds example alert rules.
 
 20. **Hold route and caller.** The route is as in decision 9. The method does
@@ -514,8 +518,14 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     service, or a service the account does not belong to (the owner of its
     register entry is another module) stops the start with a message. The journal
     names the service account as the actor. A release stays a person's act with
-    the role `connect-admin`. Which identity `papaia-ctl m365 lock` uses is still
-    open question 3.
+    the role `connect-admin`.
+
+    *Amended 2026-12-29:* the add-on's own service account,
+    `svc-m365-connect-graph`, may hold the service `m365-connect` (entry
+    `service:svc-m365-connect-graph=m365-connect`); only a person with
+    `connect-admin` releases it, and there is no new kind of caller. Reason: a hold
+    needs no proof and a release does, so the account that notices a misuse may stop
+    it at once and cannot undo that. This answers open question 3.
 
 21. **What the handover returns.** `POST /api/v1/use/own` with the token of the
     service account: body `account`, `public_key`, `client_nonce` and nothing
@@ -567,14 +577,13 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 2. **Does the key service sign as assumed on the target hardware?** In
    particular PSS with the explicit salt in a hardware module, and RSA keys
    larger than 2048 bits in both providers.
-3. **How does `papaia-ctl m365 lock` call the hold route?** The route needs
-   the role `connect-admin`, which a person has; a tool on the host has no
-   person's token. Which identity it uses, and whether that is a new kind of
-   caller, is not decided here. By the binding rule of decision 20, if it is a
-   service account, it can only be a service account of `papaia-m365`, named for
-   the service `m365`; an account of another module cannot be entered. The add-on's
-   ADR 0001 (decision on the lock) leaves the same question open and points
-   here.
+3. **How does a tool of the add-on on the host call the hold route?**
+   *Answered 2026-12-29:* with the token of the add-on's own service account,
+   `svc-m365-connect-graph`, which decision 20 allows to hold its one service; only a
+   person releases, and there is no new kind of caller. Reason: a hold needs no
+   proof and a release does. Earlier text: the route needs the role `connect-admin`,
+   which a person has; a tool on the host has no person's token, and which identity
+   it uses was open. The add-on's own ADR on the lock pointed here.
 4. **Manager only with a CSR endpoint?** Decision 13 shows that the manager's
    ability to sign is a gap for every application. A way to close it is a
    manager that can only produce a certificate request, with the certificate

@@ -124,6 +124,7 @@ name starts without them.
 service is never chosen for a person concerns accounts added without a list of
 services. The connection of a person to Microsoft 365 (ADR 0006) is the person's own,
 explicit act: the person starts it, and the account it creates names the service
-`m365-connect`. A second protection stays in force: the service is listed in
-`CONNECT_PERSON_TOKEN_SERVICES`, so it never receives the account of a person
-without that person's token.
+`m365-connect`. A further protection is a setting of the installation, not something
+the code enforces: with the service listed in `CONNECT_PERSON_TOKEN_SERVICES` it never
+receives the account of a person without that person's token. The setting is empty by
+default, so the operator has to set it.

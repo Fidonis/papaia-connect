@@ -787,8 +787,9 @@ class PersonConnections:
         one exchange at a time per connection (a lease), and a write that needs the lease and
         the generation it read (so a connection ended meanwhile is not brought back).
 
-        Internal: no route hands this out. Who may ask, and in what form the token leaves the
-        registry, is not decided here.
+        Internal: no route hands this out. Handing short-lived access tokens to the add-on is
+        decided (ADR 0010); the route for it is not built yet, and who may ask and in what
+        form the token leaves the registry is settled with that route.
         """
         self._require_on()
         await self._exchange_allowed(person)

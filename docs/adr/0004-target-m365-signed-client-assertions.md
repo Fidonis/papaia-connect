@@ -292,8 +292,9 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
    the name constant and the certificate subject changed); the add-on declares the
    account in its manifest.
 
-   What this needs from the core, as the core stands on 2026-12-29: Connect 0.3.0 or
-   later has to be part of the core release that installs the add-on, and the core
+   What this needs from the core, as the core stands on 2026-12-29: a release of the
+   registry that contains this target has to be part of the core release that installs
+   the add-on (the installation register exists from 0.3.0), and the core
    has to let the add-on's service account obtain a token for the audience of this
    registry. Today the core keeps no audience outside its own namespace for the
    service account of an add-on, so the account does not reach this registry until

@@ -23,7 +23,8 @@ ab und **der ganze Dienst startet nicht**; trägt man ihn nicht ein, bekommt das
 Voraussetzung im Core: Das Dienstkonto braucht ein Token für die Zielgruppe des Registers.
 Heute behält der Core einem Dienstkonto eines Add-ons keine Zielgruppe außerhalb des eigenen
 Namensraums; das Konto erreicht das Register daher erst nach einer Änderung im Core. Ebenso
-muss der Core ein Register einbinden, das Connect 0.3.0 oder neuer ist.
+muss der Core ein Release des Registers einbinden, das dieses Ziel enthält (das
+Installationsregister gibt es ab 0.3.0).
 
 ## Einrichten, in dieser Reihenfolge
 

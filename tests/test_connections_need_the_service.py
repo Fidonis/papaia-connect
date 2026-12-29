@@ -9,6 +9,8 @@ import pytest
 from person_world import OID_ANNA, Browser, PersonWorld
 from test_m365_person_rotation import link
 
+from papaia_connect.person_connections import Access
+
 
 def make(tmp_path: Path, mp: pytest.MonkeyPatch) -> PersonWorld:
     return PersonWorld(tmp_path, mp, expected=link({"anna": OID_ANNA}))
@@ -43,3 +45,22 @@ def test_a_process_begun_before_cannot_end_in_a_connection_afterwards(
     done = b.get(b.step_microsoft(back)).headers["location"]
     assert b.word(done) == "locked"  # the browser gets the word of a refused step
     assert w.grants() == []
+
+
+def test_a_renewal_is_refused_once_the_service_is_not_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch, expected=link({"anna": OID_ANNA}), exchanges_per_hour=1)
+    account = w.connect_anna()
+    services = w.registry.services
+    take_out(w)
+    before = (w.refresh_token_of(account), len(w.replica.requests), w.grants()[0].generation)
+    assert w.token("anna", account) == "CONNECT-STATE"
+    assert (
+        w.refresh_token_of(account),
+        len(w.replica.requests),
+        w.grants()[0].generation,
+    ) == before
+    # The refused call used none of the single exchange of the hour.
+    w.registry.services = services
+    assert isinstance(w.token("anna", account), Access)

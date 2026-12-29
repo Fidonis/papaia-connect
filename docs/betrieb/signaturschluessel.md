@@ -143,7 +143,7 @@ Verwalter, darunter Schlüssel erzeugen und vernichten. Nur ein Modul mit
 getrennten Rollen (verschiedene Benutzer oder Partitionen, der Dienst darf nur
 signieren) trennt die beiden. Für das Profil `kritis` ist ein solches Modul eine
 **Betriebsvoraussetzung**; das Register kann sie nicht prüfen. Ob `kritis` das
-verlangt oder anders gelöst wird, entscheidet der Produktverantwortliche.
+verlangt oder anders gelöst wird, ist vor dem Einsatz festzulegen.
 
 ## Die Zeremonie
 

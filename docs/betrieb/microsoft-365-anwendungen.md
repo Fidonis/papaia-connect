@@ -235,7 +235,7 @@ behält sie bis dahin).
 Gezählt wird jeder Versuch, der den Schlüsseldienst erreicht, auch ein
 fehlgeschlagener (Schlüsseldienst gestört): Der Zähler wird festgeschrieben,
 bevor der Schlüsseldienst gefragt wird. **Eine wegen der Rate abgelehnte Anfrage
-zählt nicht** (Arbeitsannahme des Auftraggebers, ADR 0004, Entscheidung 15): Ein
+zählt nicht** (Arbeitsannahme, ADR 0004, Entscheidung 15): Ein
 Aufrufer, der `Retry-After` missachtet, bekommt `CONNECT-RATE`, sperrt aber nicht
 den ganzen Dienst. Ebenso zählen Ablehnungen vor der Signatur nicht (falscher
 Aufrufer, gesperrt, Halt, kein Schlüssel). Eine Wiederholung einer schon

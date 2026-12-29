@@ -125,7 +125,7 @@ def test_a_second_refresh_that_waits_long_enough_uses_the_token_the_first_stored
     assert all(r["refresh_token"] for r in w.replica.requests[-5:])
 
 
-@pytest.mark.parametrize("ending", ["remove", "lock", "reconnect"])
+@pytest.mark.parametrize("ending", ["remove", "locked", "reconnect"])
 def test_a_connection_that_ends_during_an_exchange_is_not_brought_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:

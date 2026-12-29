@@ -101,8 +101,8 @@ speaks to the sign-in endpoint with it.
    the add-on's gate client acting as the person (ADR 0002, kind 3): the person is
    the `sub` of the token and a different person named in the body is refused.
    The answer is sealed to the caller's key of this call. What Connect does on
-   every call, in this order: the person is not removed, the grant is `active`,
-   the service is not held, the brake of persons per hour (`_brake`), the rate per
+   every call, in this order: the person is not removed, the service `m365` is
+   configured, the grant is `active`, the service is not held, the brake of persons per hour (`_brake`), the rate per
    person (decision 6), the lease (ADR 0007), then the exchange.
    **The token is not narrower than the consent.** Because consent accumulates
    (see Context), every Graph token Connect obtains for a person carries all the

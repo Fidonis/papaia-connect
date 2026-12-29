@@ -666,11 +666,13 @@ class PersonConnections:
     # --- an access token from a connection ----------------------------------
 
     async def _exchange_allowed(self, person: str) -> None:
-        """The checks before any exchange, in the order of ADR 0005: person, lock, hold, rate."""
+        """The checks before any exchange, in the order of ADR 0005: person, lock, service, hold, rate."""
         if await self.registry._removed(person):  # noqa: SLF001
             raise RegistryError("CONNECT-FORBIDDEN")
         if await self.store.person_locked():
             raise RegistryError("CONNECT-STATE", "connections of persons are locked")
+        if SERVICE not in self.registry.services:
+            raise RegistryError("CONNECT-STATE", "the service m365 is not configured")
         if SERVICE in await self.store.holds():
             raise RegistryError("CONNECT-SERVICE-HELD")
 

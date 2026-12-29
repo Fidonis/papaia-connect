@@ -381,6 +381,11 @@ class Store(Protocol):
         seconds before `now` (the nonce was used)."""
         ...
 
+    async def purge_attempts(self, older_than_s: float, limit: int) -> int:
+        """Remove at most `limit` counted attempts older than `older_than_s` seconds, which no
+        window looks at any more; the number removed. An attempt never cleans up."""
+        ...
+
     async def purge_nonces(self, before: float) -> int:
         """Forget the nonces taken at or before `before`; the number forgotten."""
         ...

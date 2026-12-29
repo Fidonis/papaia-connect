@@ -191,6 +191,14 @@ Aufruf ein frischer Empfängerschlüssel und eine frische Nonce. Antwort 200:
 `reference`, `sealed` und die Kontoangaben; geöffnet ergibt `sealed` die Werte
 `client_assertion`, `client_id`, `tenant_id`, `cloud`, `resources`.
 
+Die Nonce gilt einmal, einen Tag lang, in jeder Instanz. Sie wird erst genommen,
+**nachdem** die Anfrage das Kontingent passiert hat: Eine mit `CONNECT-RATE` oder
+`CONNECT-SERVICE-HELD` abgelehnte Anfrage hat nichts bewirkt, hinterlässt keine
+Nonce und darf mit derselben Nonce wiederholt werden. Eine Anfrage, deren Nonce schon
+verbraucht ist, zählt als Versuch und wird danach mit `CONNECT-INVALID` abgewiesen,
+bevor ein Schlüssel benutzt wird; zwei gleiche Anfragen gleichzeitig ergeben eine
+Zusicherung und eine Abweisung.
+
 | Code | HTTP | `retryable` | Verhalten des Aufrufers |
 |---|---|---|---|
 | `CONNECT-UNAUTHENTICATED` | 401 | nein | Token erneuern, nicht in Schleife wiederholen |
@@ -230,7 +238,8 @@ bevor der Schlüsseldienst gefragt wird. **Eine wegen der Rate abgelehnte Anfrag
 zählt nicht** (Arbeitsannahme des Auftraggebers, ADR 0004, Entscheidung 15): Ein
 Aufrufer, der `Retry-After` missachtet, bekommt `CONNECT-RATE`, sperrt aber nicht
 den ganzen Dienst. Ebenso zählen Ablehnungen vor der Signatur nicht (falscher
-Aufrufer, gesperrt, Halt, kein Schlüssel). Sehen Sie die Schleife an
+Aufrufer, gesperrt, Halt, kein Schlüssel). Eine Wiederholung einer schon
+verbrauchten Nonce zählt dagegen, denn sie wird erst nach dem Zählen erkannt. Sehen Sie die Schleife an
 `connect_m365_rate_refusals_total` und der Alarmregel `ConnectM365RateRefusals`.
 Eine Sperre, die inzwischen gesetzt wurde, wird unmittelbar vor dem Signieren
 nochmals geprüft; es wird keine Zusicherung erzeugt, die dann verworfen würde.
@@ -256,8 +265,27 @@ Tokens ablaufen. Nur eine Person mit `connect-admin` hebt sie auf
 (Journal: Feld `quota_reset` des Eintrags `service.released`). Legen Sie fest, wer das ist, und überwachen Sie die
 Ablehnungen durch die Rate, bevor die Obergrenze greift.
 
+**Eine Anwendung kann den ganzen Dienst sperren.** Der Auslöser ist je Anwendung
+(oder je Aufrufer), die Wirkung dienstweit: Überschreitet die Zahl der Versuche
+**einer** Anwendung die Obergrenze je Anwendung (oder die eines Aufrufers die
+Obergrenze je Aufrufer) innerhalb einer Stunde, sperrt das Register den Dienst
+`m365`, und **jede** Anwendung, jeder Mandant und jedes Konto hinter ihm bekommt
+`CONNECT-SERVICE-HELD`. Das gilt auch dann, wenn alle anderen Anwendungen weit unter
+ihrer Grenze liegen. Die Sperre endet nicht von selbst und nicht durch Zeitablauf,
+sondern nur durch eine Person mit `connect-admin` über
+`POST /api/v1/services/m365/release` (siehe oben). Eine Schleife, ein Fehler oder
+ein missbrauchtes Dienst-Token genügt also für einen Ausfall aller
+Microsoft-365-Verbindungen, bis jemand freigibt. Wählen Sie die Obergrenze je
+Anwendung so, dass sie die größte erwartete Stundenlast der **einzelnen** Anwendung
+deutlich überschreitet, und alarmieren Sie schon auf die Ablehnungen durch die Rate.
+
 Die Zählung steht in der Datenbank und gilt für alle Instanzen und über
-Neustarts.
+Neustarts. Gezählte Versuche, die kein Fenster mehr betrachtet (älter als zwei
+Obergrenzen-Fenster), entfernt der periodische Lauf in begrenzten Schritten; ein
+Versuch räumt nicht auf. Die Zählung sperrt nur die Anwendung und den Aufrufer, die
+sie betrifft: Versuche anderer Anwendungen und Aufrufer warten nicht aufeinander,
+Versuche derselben Anwendung oder desselben Aufrufers nacheinander, damit die
+Grenzen auch bei gleichzeitigen Anfragen genau bleiben.
 
 ## Sperre von Hand
 

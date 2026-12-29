@@ -214,7 +214,6 @@ class MemoryStore:
         if service in self._holds:
             return Attempts(held=True)
         at = self.attempt_clock()
-        self.attempts = [x for x in self.attempts if x[2] > at - 2 * ceiling_s]
 
         def count(index: int, who: str, window: int) -> int:
             return sum(1 for x in self.attempts if x[index] == who and x[2] > at - window)
@@ -245,6 +244,13 @@ class MemoryStore:
             count(0, application, ceiling_s),
             count(1, caller, ceiling_s),
         )
+
+    async def purge_attempts(self, older_than_s: float, limit: int) -> int:
+        at = self.attempt_clock()
+        old = sorted((x for x in self.attempts if x[2] < at - older_than_s), key=lambda x: x[2])
+        gone = {id(x) for x in old[:limit]}
+        self.attempts = [x for x in self.attempts if id(x) not in gone]
+        return len(gone)
 
     async def drop_attempts(self, callers: Iterable[str]) -> None:
         gone = set(callers)

@@ -716,7 +716,9 @@ exposes:
               maxLength: 128
               description: >-
                 For an account of the target m365 each value is accepted once; a repeated request is
-                refused with CONNECT-INVALID. For other targets a repeated request is answered again.
+                refused with CONNECT-INVALID. A request the quota refused (CONNECT-RATE or
+                CONNECT-SERVICE-HELD) takes no nonce and may be sent again with the same one.
+                For other targets a repeated request is answered again.
         output_schema:
           type: object
           required: [reference, sealed]

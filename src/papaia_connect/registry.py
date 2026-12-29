@@ -112,6 +112,8 @@ REFUSALS_KEPT = 4096
 log = logging.getLogger("papaia_connect.journal")
 NONCE_MAX = 128
 # How long the registry remembers a client nonce: far longer than the token that asked.
+ATTEMPT_PURGE_BATCH = 5000
+ATTEMPT_PURGE_STEPS = 100
 NONCE_KEEP_S = 86400.0
 HOUR_S = 3600.0
 # The service whose quota and hold the signatures of persons share with those of the teams.
@@ -1213,6 +1215,7 @@ class Registry:
         steps: list[tuple[str, Callable[[], Awaitable[None]]]] = [
             ("flush_refusals", self.flush_refusals),
             ("purge_nonces", self.purge_nonces),
+            ("purge_attempts", self.purge_attempts),
         ]
         if self.persons is not None:
             steps.append(("housekeeping", self.persons.housekeeping))
@@ -1233,6 +1236,15 @@ class Registry:
     async def purge_nonces(self) -> None:
         """Forget the nonces that are past their day."""
         await self.store.purge_nonces(self.wall() - NONCE_KEEP_S)
+
+    async def purge_attempts(self) -> None:
+        """Remove the counted attempts that no window looks at any more, in bounded steps."""
+        window = 2 * max(
+            self.signing.quota.ceiling_s if self.signing else 0, PERSON_QUOTA.ceiling_s
+        )
+        for _ in range(ATTEMPT_PURGE_STEPS):
+            if await self.store.purge_attempts(window, ATTEMPT_PURGE_BATCH) < ATTEMPT_PURGE_BATCH:
+                return
 
     async def scan_resources(self) -> None:
         """Count the accounts by the state of their stored `resources` (for the gauge)."""
@@ -1501,8 +1513,6 @@ class Registry:
             raise RegistryError("CONNECT-SERVICE-HELD")
         if not call.nonce or len(call.nonce) > NONCE_MAX:
             raise RegistryError("CONNECT-INVALID", "client nonce")
-        # Before anything is signed; the nonce stays used whatever the later steps say.
-        await self._once(call.nonce)
         if call.target.state != "approved":
             raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
         if read_resources(call.account.resources, call.account.id) is None:
@@ -1533,6 +1543,11 @@ class Registry:
         check_recipient(call.recipient, call.service)
         await signing.verify(ref_of(key))
         await self._admit(call, application.id, signing.quota)
+        # A call the quota refused did nothing, so it takes no nonce and may be sent again. From
+        # here on a key may be used: the nonce is taken once, before anything is signed, and
+        # stays used whatever the later steps say. Two equal calls at once are both counted and
+        # one of them is refused here.
+        await self._once(call.nonce)
         return await self._hand_over_m365(call, application)
 
     def _key_in_use(self, versions: Sequence[KeyVersion], signing: Signing) -> KeyVersion:

@@ -6,9 +6,12 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from m365_world import SVC
 from test_m365_handover import make
 
 from papaia_connect.m365 import Quota
+from papaia_connect.model import RegistryError
+from papaia_connect.sealing import recipient_key
 
 TWO = Quota(rate_application=2, rate_caller=100, ceiling_application=1000, ceiling_caller=1000)
 
@@ -35,17 +38,13 @@ def test_a_nonce_that_was_served_is_still_refused_when_the_call_is_sent_again(
     w, _, account = make(tmp_path, monkeypatch, quota=TWO)
     assert w.use_own(account, nonce="once")[0].status_code == 200
     again = w.use_own(account, nonce="once")[0]
-    assert (again.status_code, again.json()["code"]) == (400, "CONNECT-INVALID")
+    assert (again.status_code, again.json()["code"]) == (422, "CONNECT-INVALID")
     assert len(w.assertions()) == 1  # nothing was signed for the second one
 
 
 def test_two_identical_calls_at_once_are_signed_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from m365_world import SVC  # noqa: PLC0415 - the names below belong to this one test
-    from papaia_connect.model import RegistryError  # noqa: PLC0415
-    from papaia_connect.sealing import recipient_key  # noqa: PLC0415
-
     w, _, account = make(tmp_path, monkeypatch, quota=TWO)
 
     async def one() -> str:

@@ -12,10 +12,11 @@ from typing import Any
 import asyncpg
 import pytest
 from catalogs import four_eyes as rule
-from m365_world import RESOURCES, SVC, register_m365_account
+from m365_world import M365, RESOURCES, SVC, register_m365_account
 from memory_keys import MemoryRsa
 from memory_store import ephemeral_signer
 from test_assertion_keys_live import DSN
+from test_m365_live import WHO
 
 from papaia_connect.crypto import MasterKeys
 from papaia_connect.db import DbStore, migrate
@@ -24,7 +25,6 @@ from papaia_connect.m365 import Quota, Signing
 from papaia_connect.model import Person, RegistryError
 from papaia_connect.registry import Registry
 from papaia_connect.sealing import recipient_key
-from test_m365_live import M365, WHO
 
 pytestmark = pytest.mark.live
 

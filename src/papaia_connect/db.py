@@ -42,7 +42,8 @@ MIGRATIONS = "papaia_connect.migrations"
 MIGRATE_LOCK = 0x7061_7061_6961_0001
 JOURNAL_LOCK = 0x7061_7061_6961_0002
 EXPORT_LOCK = 0x7061_7061_6961_0003
-QUOTA_LOCK = 0x7061_7061_6961_0004
+QUOTA_APPLICATION = "m365.quota.application:"
+QUOTA_CALLER = "m365.quota.caller:"
 # Shared by every step that makes or renews a person's connection, exclusive for the operator's
 # lock: whichever comes second waits for the first to commit and then sees its result.
 PERSON_LOCK = 0x7061_7061_6961_0005
@@ -486,20 +487,25 @@ class DbStore:
     ) -> Attempts:
         async with self.atomic():
             db = self._db()
-            await db.execute("SELECT pg_advisory_xact_lock($1)", QUOTA_LOCK)
+            # One lock for the application and one for the caller, in a fixed order. A count
+            # reads the rows of one application and of one caller, and a row is written
+            # only under both locks, so each count is exact while attempts of other
+            # applications and callers go on. A collision of two names only shares a lock.
+            keys = await db.fetchrow(
+                "SELECT hashtextextended($1, 0), hashtextextended($2, 0)",
+                QUOTA_APPLICATION + application,
+                QUOTA_CALLER + caller,
+            )
+            for key in sorted(set(keys)):
+                await db.execute("SELECT pg_advisory_xact_lock($1)", key)
             if await db.fetchval("SELECT 1 FROM service_holds WHERE service = $1", service):
                 return Attempts(held=True)
-            await db.execute(
-                "DELETE FROM m365_signatures WHERE at < now() - make_interval(secs => $1)",
-                float(2 * ceiling_s),
-            )
             r = await db.fetchrow(
                 "SELECT"
-                " count(*) FILTER (WHERE application = $1"
+                " (SELECT count(*) FROM m365_signatures WHERE application = $1"
                 "   AND at > now() - make_interval(secs => $3)),"
-                " count(*) FILTER (WHERE service_account = $2"
-                "   AND at > now() - make_interval(secs => $3))"
-                " FROM m365_signatures WHERE at > now() - make_interval(secs => $3)",
+                " (SELECT count(*) FROM m365_signatures WHERE service_account = $2"
+                "   AND at > now() - make_interval(secs => $3))",
                 application,
                 caller,
                 float(rate_s),
@@ -510,9 +516,10 @@ class DbStore:
             if refuse_above is not None:
                 c = await db.fetchrow(
                     "SELECT"
-                    " count(*) FILTER (WHERE application = $1),"
-                    " count(*) FILTER (WHERE service_account = $2)"
-                    " FROM m365_signatures WHERE at > now() - make_interval(secs => $3)",
+                    " (SELECT count(*) FROM m365_signatures WHERE application = $1"
+                    "   AND at > now() - make_interval(secs => $3)),"
+                    " (SELECT count(*) FROM m365_signatures WHERE service_account = $2"
+                    "   AND at > now() - make_interval(secs => $3))",
                     application,
                     caller,
                     float(ceiling_s),
@@ -527,19 +534,30 @@ class DbStore:
             )
             r = await db.fetchrow(
                 "SELECT"
-                " count(*) FILTER (WHERE application = $1"
+                " (SELECT count(*) FROM m365_signatures WHERE application = $1"
                 "   AND at > now() - make_interval(secs => $3)),"
-                " count(*) FILTER (WHERE service_account = $2"
+                " (SELECT count(*) FROM m365_signatures WHERE service_account = $2"
                 "   AND at > now() - make_interval(secs => $3)),"
-                " count(*) FILTER (WHERE application = $1),"
-                " count(*) FILTER (WHERE service_account = $2)"
-                " FROM m365_signatures WHERE at > now() - make_interval(secs => $4)",
+                " (SELECT count(*) FROM m365_signatures WHERE application = $1"
+                "   AND at > now() - make_interval(secs => $4)),"
+                " (SELECT count(*) FROM m365_signatures WHERE service_account = $2"
+                "   AND at > now() - make_interval(secs => $4))",
                 application,
                 caller,
                 float(rate_s),
                 float(ceiling_s),
             )
             return Attempts(int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+
+    async def purge_attempts(self, older_than_s: float, limit: int) -> int:
+        done = await self._db().execute(
+            "DELETE FROM m365_signatures WHERE id IN"
+            " (SELECT id FROM m365_signatures WHERE at < now() - make_interval(secs => $1)"
+            "  ORDER BY at LIMIT $2)",
+            float(older_than_s),
+            limit,
+        )
+        return int(done.rsplit(" ", 1)[-1])
 
     async def drop_attempts(self, callers: Iterable[str]) -> None:
         await self._db().execute(

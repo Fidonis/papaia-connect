@@ -557,7 +557,7 @@ except ConnectError as refused:
   texts within their limits; anything else is refused with
   `CONNECT-INVALID` before an account is read. For an account of the target m365 a `client_nonce` is used once: the
   registry keeps a digest of it for a day, and a second use is refused with
-  `CONNECT-INVALID`, so a request that was recorded cannot make it sign again.
+  `CONNECT-INVALID`, so a request that was recorded cannot make it sign again; a request the quota refused takes no nonce and may be sent again.
 
 What a person sees and does when a service is refused (German):
 [`docs/betrieb/nutzung-durch-dienste.md`](docs/betrieb/nutzung-durch-dienste.md).

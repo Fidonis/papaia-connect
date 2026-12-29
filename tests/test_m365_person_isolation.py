@@ -4,6 +4,7 @@ it, and what they try leaves the connection as it was."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -13,9 +14,12 @@ from person_world import OID_ANNA, OID_BERT, Browser, PersonWorld
 from test_m365_person_rotation import link
 
 from papaia_connect.person_connections import Access
+from papaia_connect.person_model import Grant
 
 
-def two(tmp_path: Path, mp: pytest.MonkeyPatch, *, linked: tuple[str, ...] = ("bert",)) -> Any:
+def two(
+    tmp_path: Path, mp: pytest.MonkeyPatch, *, linked: tuple[str, ...] = ("bert",)
+) -> tuple[PersonWorld, str, str]:
     """Anna and bert, each with a connection; those named in `linked` have a link of the
     identity provider (their connection is active), the others wait for their confirmation."""
     table = {"anna": OID_ANNA, "bert": OID_BERT}
@@ -24,6 +28,12 @@ def two(tmp_path: Path, mp: pytest.MonkeyPatch, *, linked: tuple[str, ...] = ("b
         Browser(w, who, oid).connect(who)
     accounts = {g.person: g.account_id for g in w.grants()}
     return w, accounts["anna"], accounts["bert"]
+
+
+def grant_of(w: PersonWorld, account: str) -> Grant:
+    grant = asyncio.run(w.store.grant(account))
+    assert grant is not None
+    return grant
 
 
 def state_of(w: PersonWorld, account: str) -> dict[str, Any]:
@@ -77,7 +87,7 @@ def test_the_sealed_token_of_another_person_under_an_own_account_is_never_redeem
     w.store._envelopes[bert] = replace(envelope, account_id=bert)
     assert w.token("bert", bert) == "CONNECT-KEYS"
     assert all(r.get("refresh_token") != annas for r in w.replica.requests[before:])
-    assert asyncio.run(w.store.grant(bert)).state == "active"  # type: ignore[union-attr]
+    assert grant_of(w, bert).state == "active"
     # Anna's own connection goes on as before.
     assert isinstance(w.token("anna", anna), Access)
 
@@ -87,7 +97,7 @@ def test_what_another_person_tries_leaves_the_connection_as_it_was_and_is_journa
 ) -> None:
     w, anna, bert = two(tmp_path, monkeypatch, linked=("anna", "bert"))
     base = f"/api/v1/me/accounts/{anna}"
-    attempts = {
+    attempts: dict[str, Callable[[], Any]] = {
         "exchange": lambda: w.token("bert", anna),
         "confirm": lambda: w.call("POST", f"/api/v1/me/m365/connections/{anna}/confirm", "bert"),
         "revoke": lambda: w.call("DELETE", f"/api/v1/me/m365/connections/{anna}", "bert"),
@@ -110,7 +120,7 @@ def test_what_another_person_tries_leaves_the_connection_as_it_was_and_is_journa
         assert [e.kind for e in w.journal()[seen:]] == ["m365.grant.foreign"], action
         assert "anna" not in str(entry.facts) and OID_ANNA not in str(entry.facts)
     # Bert's own connection was not touched by any of it, and anna's still works.
-    assert asyncio.run(w.store.grant(bert)).generation == 1  # type: ignore[union-attr]
+    assert grant_of(w, bert).generation == 1
     assert isinstance(w.token("anna", anna), Access)
     # An id that is nobody's is no attempt on a connection: nothing is journalled.
     seen = len(w.journal())

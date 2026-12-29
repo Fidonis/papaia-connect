@@ -98,6 +98,16 @@ gibt, das Konto), wie beim Konto eines Dienstes.
 Die Übergabe eines Zugangstokens an einen Aufrufer gibt es **nicht**; wer das Token einlöst
 und in welcher Form es das Register verlässt, ist offen und hier nicht festgelegt.
 
+## Die Verbindung gehört ihrer Person
+
+Eine andere Person sieht die Verbindung in keiner Liste, löst ihr Token nie ein und ändert,
+bestätigt oder beendet sie nicht; für sie gibt es die Verbindung nicht (`CONNECT-NOT-FOUND`
+bzw. `CONNECT-NOT-ALLOWED`, wie bei einer Kennung, die niemandem gehört). Der Versuch an einer
+Verbindung, die es gibt, steht im Journal als `m365.grant.foreign`: die Person, die es
+versucht hat, die Verbindung und die Art des Versuchs (`exchange`, `confirm`, `revoke`,
+`delete`, `services`, `mandate`, `use`), nie die Person, der sie gehört. Eine Kennung, die
+niemandem gehört, ist kein Versuch und wird nicht geschrieben.
+
 ## Beenden
 
 - **Die Person:** `DELETE /api/v1/me/m365/connections/{id}`: Konto, Token und Zeile sind sofort

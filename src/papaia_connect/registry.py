@@ -484,6 +484,31 @@ class Registry:
             raise RegistryError("CONNECT-NOT-FOUND")
         return account
 
+    async def note_foreign(self, subject: str, account_id: str, action: str) -> None:
+        """Journal an attempt of a person on the connection of another person.
+
+        Only a connection that exists and belongs to somebody else counts; an id that is
+        nobody's is no attempt on anything and is not written. The entry names the person who
+        tried, the connection and the kind of attempt, never its owner. It has a transaction of
+        its own, written after the refusal rolled back the step that was refused; a failure to
+        write it never changes the refusal.
+        """
+        try:
+            account = await self.store.account(account_id)
+            if (
+                account is None
+                or not account.application
+                or not account.owner.startswith("person:")
+                or account.owner == f"person:{subject}"
+            ):
+                return
+            async with self.store.atomic():
+                await self._log(
+                    "m365.grant.foreign", subject, {"account": account_id, "action": action}
+                )
+        except Exception as failed:  # noqa: BLE001 - the refusal stands whether it was recorded
+            log.error("attempt on a connection not journalled: %s", type(failed).__name__)
+
     @staticmethod
     def _owners(person: Person) -> list[str]:
         return [f"person:{person.subject}", *(f"group:{g}" for g in sorted(person.groups))]
@@ -491,8 +516,16 @@ class Registry:
     async def accounts_of(self, person: Person) -> list[Account]:
         return await self.store.accounts_owned(self._owners(person))
 
-    @_atomic
     async def set_services(self, by: Person, account_id: str, services: Sequence[str]) -> Account:
+        try:
+            return await self._set_services(by, account_id, services)
+        except RegistryError as exc:
+            if exc.code == "CONNECT-NOT-FOUND":
+                await self.note_foreign(by.subject, account_id, "services")
+            raise
+
+    @_atomic
+    async def _set_services(self, by: Person, account_id: str, services: Sequence[str]) -> Account:
         account = await self._own_account(by, account_id)
         if account.application:
             # An account of m365 names no service the person chooses.
@@ -528,7 +561,6 @@ class Registry:
             for account, service, expires in await self.store.mandates(ids)
         ]
 
-    @_atomic
     async def end_mandate(self, by: Person, account_id: str, service: str) -> None:
         """Without a mandate the service uses the account only with the person's token.
 
@@ -536,12 +568,29 @@ class Registry:
         choice of services renews it. Only removing the service and choosing
         it again gives a new one.
         """
+        try:
+            await self._end_mandate(by, account_id, service)
+        except RegistryError as exc:
+            if exc.code == "CONNECT-NOT-FOUND":
+                await self.note_foreign(by.subject, account_id, "mandate")
+            raise
+
+    @_atomic
+    async def _end_mandate(self, by: Person, account_id: str, service: str) -> None:
         account = await self._own_account(by, account_id)
         await self.store.end_mandate(account.id, service, self.wall())
         await self._log("mandate.ended", by.subject, {"account": account.id, "service": service})
 
-    @_atomic
     async def delete_account(self, by: Person, account_id: str) -> None:
+        try:
+            await self._delete_account(by, account_id)
+        except RegistryError as exc:
+            if exc.code == "CONNECT-NOT-FOUND":
+                await self.note_foreign(by.subject, account_id, "delete")
+            raise
+
+    @_atomic
+    async def _delete_account(self, by: Person, account_id: str) -> None:
         account = await self._own_account(by, account_id)
         if account.application:
             # A person's connection: the same step as the person's own revocation.
@@ -729,9 +778,20 @@ class Registry:
         elif actor is None or not self.known_accounts.belongs_to(actor, service):
             raise RegistryError("CONNECT-FORBIDDEN")
         await self._brake(service, person, actor)
-        return await self._use(
-            service, person, account_id, recipient, client_nonce, actor=actor, by_person=by_person
-        )
+        try:
+            return await self._use(
+                service,
+                person,
+                account_id,
+                recipient,
+                client_nonce,
+                actor=actor,
+                by_person=by_person,
+            )
+        except RegistryError as exc:
+            if exc.code == "CONNECT-NOT-ALLOWED":
+                await self.note_foreign(person, account_id, "use")
+            raise
 
     @_atomic
     async def _use(

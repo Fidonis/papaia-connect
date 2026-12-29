@@ -31,6 +31,7 @@ based on merged pull requests; this file mirrors the published releases.
 - `remove-service` is refused while connections of persons to Microsoft 365 hang on the service, so no refresh token stays behind; the dry run counts them.
 - A connection of a person is started or completed only while the service `m365` is configured, and `remove-service` and a connection being made exclude each other, so no connection is left without its service.
 - A registry that was not restarted after `remove-service` makes no further connection of a person to the removed service: the removal in the journal stops every start and completion in a registry started before it, also one under way. A renewal of a connection needs the configured service like the start and the completion do, and the start of the registry warns when connections of persons are on and the service `m365` is not configured.
+- An attempt of a person on the connection of another person (exchange, confirm, end, delete, change of services, end of a mandate, use) is journalled as `m365.grant.foreign`, with the person who tried, the connection and the kind of attempt.
 - A connection of a person ends only into the state `reconnect` or `locked`; the database refuses any other.
 - The operator command `end-connections SERVICE` ends every connection of persons that hangs on a service (token, account and grant; one journal entry and one audit row each), as a dry run unless confirmed, whatever the switch for connections says.
 

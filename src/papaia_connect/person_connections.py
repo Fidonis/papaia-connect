@@ -667,8 +667,18 @@ class PersonConnections:
         self._require_on()
         return [self._view(g) for g in await self.store.grants() if g.person == person.subject]
 
+    async def _mine(self, person: str, account_id: str, action: str) -> Grant:
+        """The person's own connection; any other is not found, and a connection of another
+        person is journalled as an attempt (in a transaction that the refusal does not undo)."""
+        grant: Grant | None = await self.store.grant(account_id)
+        if grant is None or grant.person != person:
+            await self.registry.note_foreign(person, account_id, action)
+            raise RegistryError("CONNECT-NOT-FOUND")
+        return grant
+
     async def confirm(self, person: Person, account_id: str) -> dict[str, Any]:
         self._require_on()
+        await self._mine(person.subject, account_id, "confirm")
         async with self.store.atomic():
             grant = await self.store.grant(account_id)
             if grant is None or grant.person != person.subject:
@@ -779,7 +789,12 @@ class PersonConnections:
         """
         self._require_on()
         await self._exchange_allowed(person)
-        await self._grant_for(person, account_id, classes)
+        try:
+            await self._grant_for(person, account_id, classes)
+        except RegistryError as exc:
+            if exc.code == "CONNECT-NOT-ALLOWED":
+                await self.registry.note_foreign(person, account_id, "exchange")
+            raise
         await self._rate(person)
         grant, envelope, lease_id = await self._lease(person, account_id, classes)
         application = await self.store.application(grant.application)
@@ -865,9 +880,7 @@ class PersonConnections:
     async def revoke(self, person: Person, account_id: str) -> None:
         """The person ends their own connection; effective at once in the registry."""
         self._require_on()
-        grant = await self.store.grant(account_id)
-        if grant is None or grant.person != person.subject:
-            raise RegistryError("CONNECT-NOT-FOUND")
+        await self._mine(person.subject, account_id, "revoke")
         await self.registry.revoke_connection(account_id, person.subject, "person")
 
     async def all_connections(self, admin: Person) -> list[dict[str, Any]]:

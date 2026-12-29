@@ -86,7 +86,7 @@ def test_the_lock_deletes_every_token_and_nothing_but_a_resume_lifts_it(
     assert (connections, processes) == (2, 1)
     assert not w.store._envelopes.keys() & {a, b}
     assert {g.state for g in w.grants()} == {"locked"}
-    assert "m365" in asyncio.run(w.store.holds())
+    assert "m365-connect" in asyncio.run(w.store.holds())
     assert w.token("anna", a) == "CONNECT-STATE"
     [entry] = w.journal("m365.persons.locked")
     assert entry.facts["connections"] == 2 and entry.facts["operator"] == "ops"
@@ -94,7 +94,7 @@ def test_the_lock_deletes_every_token_and_nothing_but_a_resume_lifts_it(
     assert Browser(w, "anna", OID_ANNA).get(open_start).headers["location"].endswith("=invalid")
     assert w.start("anna").status_code == 409
     # Releasing the hold of the service is not enough: the lock stays.
-    asyncio.run(w.registry.release_service(ADMIN, "m365"))
+    asyncio.run(w.registry.release_service(ADMIN, "m365-connect"))
     assert w.start("anna").status_code == 409
     asyncio.run(
         person_lock.resume(w.store, w.signer, operator="ops", reason="done", now=w.clock.now)

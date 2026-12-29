@@ -15,7 +15,7 @@ import httpx
 import person_store_checks
 import pytest
 from catalogs import four_eyes as rule
-from m365_world import M365, register_m365_account
+from m365_world import M365
 from memory_keys import MemoryRsa
 from memory_store import ephemeral_signer
 from person_world import FakePlatform
@@ -67,7 +67,6 @@ class Rig:
     async def build(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, revoke_old: bool = True
     ) -> Rig:
-        register_m365_account(monkeypatch)
         await migrate(DSN)
         login = await _service_login()
         rsa = MemoryRsa()
@@ -82,7 +81,7 @@ class Rig:
                 if i
                 else MasterKeys.create(tmp_path / "keys", kid="k1"),
                 signer=ephemeral_signer(),
-                services=["m365"],
+                services=["m365-connect"],
                 four_eyes=rule(tmp_path, "off"),
                 signing=Signing(rsa, "openbao", Quota(10_000, 10_000, 10**6, 10**6)),
             )
@@ -245,8 +244,8 @@ def test_the_lock_and_a_new_connection_never_leave_a_live_token_behind(
         for _ in range(15):
             who, oid = person(), str(uuid.uuid4())
             account = Account(
-                uuid.uuid4().hex, rig.target, f"person:{who}", "Microsoft 365", "", ("m365",),
-                who, "", rig.application, "",
+                uuid.uuid4().hex, rig.target, f"person:{who}", "Microsoft 365", "",
+                ("m365-connect",), who, "", rig.application, "",
             )  # fmt: skip
             envelope = await seal_values(
                 rig.registries[0].keys, account.id, rig.target, {"refresh_token": "t"}
@@ -280,7 +279,7 @@ def test_the_lock_and_a_new_connection_never_leave_a_live_token_behind(
             assert await store.person_locked()
             await store.set_person_lock(False, "ops", "next round", 2.0)
             await store.delete_account(account.id)
-        await store.drop_hold("m365")
+        await store.drop_hold("m365-connect")
         await store.pool.close()
 
     run(tmp_path, monkeypatch, body)
@@ -361,7 +360,7 @@ def test_the_lock_during_an_exchange_leaves_no_token_and_no_active_connection(
             assert [g for g in await owner.grants() if g.state == "active"] == []
         finally:
             await owner.set_person_lock(False, "ops", "done", 2.0)
-            await owner.drop_hold("m365")
+            await owner.drop_hold("m365-connect")
             await owner.pool.close()
 
     run(tmp_path, monkeypatch, body)
@@ -400,7 +399,7 @@ def test_a_confirmation_and_the_lock_at_once_end_locked_and_confirm_nothing_afte
         finally:
             store.confirm_grant = real  # type: ignore[method-assign]
             await owner.set_person_lock(False, "ops", "done", 2.0)
-            await owner.drop_hold("m365")
+            await owner.drop_hold("m365-connect")
             await owner.pool.close()
 
     run(tmp_path, monkeypatch, body)
@@ -547,14 +546,18 @@ def test_the_database_refuses_past_the_ceiling_of_one_person_and_counts_only_wha
         store, app, who = rig.stores[0], uuid.uuid4().hex, f"person:{person()}"
         served = []
         for _ in range(8):
-            got = await store.record_attempt("m365", app, who, **OPEN, refuse_above=(10**6, 5))
+            got = await store.record_attempt(
+                "m365-connect", app, who, **OPEN, refuse_above=(10**6, 5)
+            )
             served.append(not got.limited)
         assert served == [True] * 5 + [False] * 3
         # The three refused did not count: with a ceiling of six the next one is the sixth.
-        sixth = await store.record_attempt("m365", app, who, **OPEN, refuse_above=(10**6, 6))
+        sixth = await store.record_attempt(
+            "m365-connect", app, who, **OPEN, refuse_above=(10**6, 6)
+        )
         assert not sixth.limited and sixth.caller_ceiling == 6
         assert (
-            await store.record_attempt("m365", app, who, **OPEN, refuse_above=(10**6, 6))
+            await store.record_attempt("m365-connect", app, who, **OPEN, refuse_above=(10**6, 6))
         ).limited
         assert await store.holds() == set()  # nothing here holds the service
 
@@ -568,13 +571,13 @@ def test_the_database_refuses_past_the_ceiling_of_the_application_without_a_hold
         store, app = rig.stores[0], uuid.uuid4().hex
         got = [
             await store.record_attempt(
-                "m365", app, f"person:{person()}", **OPEN, refuse_above=(4, 10**6)
+                "m365-connect", app, f"person:{person()}", **OPEN, refuse_above=(4, 10**6)
             )
             for _ in range(7)
         ]
         assert [g.limited for g in got] == [False] * 4 + [True] * 3
         other = await store.record_attempt(  # another application is not touched
-            "m365", uuid.uuid4().hex, f"person:{person()}", **OPEN, refuse_above=(4, 10**6)
+            "m365-connect", uuid.uuid4().hex, f"person:{person()}", **OPEN, refuse_above=(4, 10**6)
         )
         assert not other.limited
         assert await store.holds() == set()
@@ -589,7 +592,9 @@ def test_forty_calls_at_once_get_exactly_the_ceiling_across_two_connections(
         app, who = uuid.uuid4().hex, f"person:{person()}"
         got = await asyncio.gather(
             *[
-                rig.stores[i % 2].record_attempt("m365", app, who, **OPEN, refuse_above=(10**6, 12))
+                rig.stores[i % 2].record_attempt(
+                    "m365-connect", app, who, **OPEN, refuse_above=(10**6, 12)
+                )
                 for i in range(40)
             ]
         )
@@ -598,7 +603,7 @@ def test_forty_calls_at_once_get_exactly_the_ceiling_across_two_connections(
         got = await asyncio.gather(
             *[
                 rig.stores[i % 2].record_attempt(
-                    "m365", by_app, f"person:{person()}", **OPEN, refuse_above=(15, 10**6)
+                    "m365-connect", by_app, f"person:{person()}", **OPEN, refuse_above=(15, 10**6)
                 )
                 for i in range(40)
             ]
@@ -657,11 +662,11 @@ def test_the_ceiling_counts_the_window_of_the_ceiling_and_not_the_rate_or_older_
         store = rig.stores[0]
         # five within the hour but outside the minute of the rate: they still count
         assert (
-            await store.record_attempt("m365", app, recent, **OPEN, refuse_above=(10**6, 5))
+            await store.record_attempt("m365-connect", app, recent, **OPEN, refuse_above=(10**6, 5))
         ).limited
         # five older than the hour do not
         assert not (
-            await store.record_attempt("m365", app, old, **OPEN, refuse_above=(10**6, 5))
+            await store.record_attempt("m365-connect", app, old, **OPEN, refuse_above=(10**6, 5))
         ).limited
 
     run(tmp_path, monkeypatch, body)

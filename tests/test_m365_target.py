@@ -148,7 +148,7 @@ def test_an_account_of_the_service_has_an_application_and_resources_but_no_secre
     assert stored.id == account and stored.owner == f"service:{SVC}"
     assert (stored.application, stored.resources, stored.username) == (app, RESOURCES, "")
     assert asyncio.run(w.store.envelope(account)) is None
-    listed = w.call("POST", "/api/v1/use/own/accounts", "m365", json={"protocol": "m365"})
+    listed = w.call("POST", "/api/v1/use/own/accounts", "m365-connect", json={"protocol": "m365"})
     [mine] = listed.json()["accounts"]
     assert mine["application"] == app and mine["resources"] == RESOURCES
 
@@ -275,7 +275,10 @@ def test_resources_and_label_change_in_place_and_the_key_stays(w: World) -> None
     )
     assert (
         w.call(
-            "PATCH", f"/api/v1/service-owned/accounts/{account}", "m365", json={"label": "x"}
+            "PATCH",
+            f"/api/v1/service-owned/accounts/{account}",
+            "m365-connect",
+            json={"label": "x"},
         ).status_code
         == 403
     )
@@ -309,17 +312,20 @@ def test_an_account_without_an_application_does_not_change_in_place(w: World) ->
 
 def test_an_administrator_holds_a_service_by_hand_and_a_release_ends_it(w: World) -> None:
     target = w.target()
-    assert w.call("POST", "/api/v1/services/m365/hold", "anna").status_code == 403
-    assert w.call("POST", "/api/v1/services/m365/hold", "m365").status_code == 403
+    assert w.call("POST", "/api/v1/services/m365-connect/hold", "anna").status_code == 403
+    assert w.call("POST", "/api/v1/services/m365-connect/hold", "m365-connect").status_code == 403
     assert w.call("POST", "/api/v1/services/nope/hold", "dora").status_code == 422
     assert asyncio.run(w.store.holds()) == set()
-    assert w.call("POST", "/api/v1/services/m365/hold", "dora").status_code == 204
-    assert asyncio.run(w.store.holds()) == {"m365"}
+    assert w.call("POST", "/api/v1/services/m365-connect/hold", "dora").status_code == 204
+    assert asyncio.run(w.store.holds()) == {"m365-connect"}
     [entry] = w.journal("service.held")
-    assert entry.actor == "dora" and entry.facts == {"service": "m365", "reason": "operator"}
+    assert entry.actor == "dora" and entry.facts == {
+        "service": "m365-connect",
+        "reason": "operator",
+    }
     assert w.rows("hold_service")
-    assert w.call("GET", "/api/v1/services/held", "dora").json() == {"held": ["m365"]}
-    assert w.call("POST", "/api/v1/services/m365/release", "dora").status_code == 204
+    assert w.call("GET", "/api/v1/services/held", "dora").json() == {"held": ["m365-connect"]}
+    assert w.call("POST", "/api/v1/services/m365-connect/release", "dora").status_code == 204
     assert asyncio.run(w.store.holds()) == set()
     assert target
 

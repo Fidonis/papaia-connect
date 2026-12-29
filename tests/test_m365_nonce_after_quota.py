@@ -50,7 +50,7 @@ def test_two_identical_calls_at_once_are_signed_once(
     async def one() -> str:
         _, public = recipient_key()
         try:
-            await w.registry.use_own("m365", SVC, account, public, "same")
+            await w.registry.use_own("m365-connect", SVC, account, public, "same")
         except RegistryError as exc:
             return exc.code
         return "ok"

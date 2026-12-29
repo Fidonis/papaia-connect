@@ -12,7 +12,7 @@ from typing import Any
 import asyncpg
 import pytest
 from catalogs import four_eyes as rule
-from m365_world import M365, RESOURCES, SVC, register_m365_account
+from m365_world import M365, RESOURCES, SVC, installed_names
 from memory_keys import MemoryRsa
 from memory_store import ephemeral_signer
 from test_assertion_keys_live import DSN
@@ -228,7 +228,6 @@ async def _two_registries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quota: Quota
 ) -> tuple[list[Registry], list[DbStore], str, Registry, Person]:
     await migrate(DSN)
-    register_m365_account(monkeypatch)
     stores = [await DbStore.connect(DSN) for _ in range(2)]
     rsa = MemoryRsa()
     admin = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
@@ -237,10 +236,11 @@ async def _two_registries(
             s,
             MasterKeys.create(tmp_path / f"k{i}", kid="k1"),
             signer=ephemeral_signer(),
-            services=["m365"],
+            services=["m365-connect"],
             four_eyes=rule(tmp_path, "off"),
-            service_accounts={SVC: "m365"},
-            person_token_services=frozenset({"m365"}),
+            service_accounts={SVC: "m365-connect"},
+            known_accounts=installed_names(),
+            person_token_services=frozenset({"m365-connect"}),
             signing=Signing(rsa, "openbao", quota),
         )
         for i, s in enumerate(stores)
@@ -266,7 +266,7 @@ async def _two_registries(
         application=application.id,
         resources=RESOURCES,
     )
-    await first.release_service(admin, "m365")
+    await first.release_service(admin, "m365-connect")
     return registries, stores, account.id, first, admin
 
 
@@ -285,7 +285,7 @@ def test_two_identical_calls_at_once_are_signed_once_and_a_refused_call_leaves_n
         async def call(i: int, nonce: str) -> str:
             _, public = recipient_key()
             try:
-                await registries[i % 2].use_own("m365", SVC, account, public, nonce)
+                await registries[i % 2].use_own("m365-connect", SVC, account, public, nonce)
             except RegistryError as exc:
                 return exc.code
             return "ok"
@@ -302,7 +302,7 @@ def test_two_identical_calls_at_once_are_signed_once_and_a_refused_call_leaves_n
             )
             assert kept == codes.count("ok")  # the refused calls left nothing
         finally:
-            await first.release_service(admin, "m365")
+            await first.release_service(admin, "m365-connect")
             for s in stores:
                 await s.pool.close()
 

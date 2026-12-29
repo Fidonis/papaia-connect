@@ -49,7 +49,7 @@ def test_no_route_returns_the_clear_value_to_any_role(
     c = Client(tmp_path)
     # The connections of persons are on, so their routes answer like the others; the service
     # they belong to is configured then.
-    c.registry.services = (*c.registry.services, "m365")
+    c.registry.services = (*c.registry.services, "m365-connect")
     config = PersonsConfig(mode="direct", public_url="https://connect.test", issuer="https://id")
     c.registry.persons = PersonConnections(c.registry, config, DirectRedeemer(), FakePlatform())
     target = c.target()

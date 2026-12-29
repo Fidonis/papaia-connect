@@ -451,7 +451,7 @@ def test_an_assertion_and_a_certificate_come_from_the_token_without_a_value_in_t
 
     keys, label = _rsa(softhsm), _rsa_label()
     ref = asyncio.run(keys.create_version(label, 1))
-    cert = asyncio.run(self_signed_certificate(keys, ref, "papaia-m365-hsm"))
+    cert = asyncio.run(self_signed_certificate(keys, ref, "m365-connect-hsm"))
     with caplog.at_level(logging.DEBUG):
         for fmt in (PS256, RS256):
             a = asyncio.run(

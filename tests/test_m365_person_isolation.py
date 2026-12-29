@@ -59,9 +59,11 @@ def test_another_person_sees_nothing_of_a_connection_in_any_list(
         "my mandates": w.call("GET", "/api/v1/me/mandates", "bert"),
         "my uses": w.call("GET", "/api/v1/me/uses", "bert"),
         "the accounts a service may use for bert": w.call(
-            "POST", "/api/v1/use/accounts", "m365", json={"person": "bert"}
+            "POST", "/api/v1/use/accounts", "m365-connect", json={"person": "bert"}
         ),
-        "the accounts a service owns": w.call("POST", "/api/v1/use/own/accounts", "m365", json={}),
+        "the accounts a service owns": w.call(
+            "POST", "/api/v1/use/own/accounts", "m365-connect", json={}
+        ),
         "the connections of everybody": w.call("GET", "/api/v1/m365/connections", "bert"),
     }
     for name, answer in answers.items():

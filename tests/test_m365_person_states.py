@@ -72,6 +72,6 @@ def test_the_lock_takes_the_token_of_a_connection_that_waits_and_of_one_that_nee
         person_lock.resume(w.store, w.signer, operator="ops", reason="done", now=w.clock.now)
     )
     # The hold of the service stays until a person releases it, as ever.
-    asyncio.run(w.registry.release_service(ADMIN, "m365"))
+    asyncio.run(w.registry.release_service(ADMIN, "m365-connect"))
     assert Browser(w, "bert", OID_BERT).connect("bert") == "connected"
     assert grant_state(w, needing) == ("active", 2, True)

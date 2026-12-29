@@ -121,7 +121,7 @@ def test_the_caller_names_neither_audience_nor_issuer_nor_lifetime_nor_format(
     w, _, account = make(tmp_path, monkeypatch)
     _, public = recipient_key()
     body = {"account": account, "public_key": public, "client_nonce": "n", field: "x"}
-    r = w.call("POST", "/api/v1/use/own", "m365", json=body)
+    r = w.call("POST", "/api/v1/use/own", "m365-connect", json=body)
     assert r.status_code == 422 and w.assertions() == []
 
 
@@ -136,7 +136,7 @@ def test_only_the_service_account_of_the_owner_gets_an_assertion_never_a_person(
     r, _ = w.use_own(account, "flow")  # another service with its own account
     assert r.status_code == 403 and r.json()["code"] == "CONNECT-NOT-ALLOWED"
     assert w.assertions() == []
-    r, _ = w.use_own("0" * 32, "m365")
+    r, _ = w.use_own("0" * 32, "m365-connect")
     assert r.status_code == 403 and r.json()["code"] == "CONNECT-NOT-ALLOWED"
     # a person cannot reach it as a person's account either
     assert w.call(
@@ -153,8 +153,8 @@ def test_every_refusal_of_a_known_account_is_in_the_journal_with_registry_ids_on
 ) -> None:
     w, app, account = make(tmp_path, monkeypatch)
     w.use_own(account, "flow")  # not the owner
-    w.call("POST", "/api/v1/services/m365/hold", "dora")
-    w.use_own(account, "m365")  # held
+    w.call("POST", "/api/v1/services/m365-connect/hold", "dora")
+    w.use_own(account, "m365-connect")  # held
     entries = w.journal("m365.assertion.refused")
     assert [(e.actor, e.facts["code"]) for e in entries] == [
         ("svc-flow-events", "CONNECT-NOT-ALLOWED"),
@@ -251,7 +251,7 @@ def test_every_signature_is_one_journal_entry_with_jti_application_key_and_calle
         assert e.actor == SVC
         assert e.facts == {
             "account": account,
-            "service": "m365",
+            "service": "m365-connect",
             "owner": f"service:{SVC}",
             "by": "owner",
             "application": app,
@@ -263,11 +263,15 @@ def test_every_signature_is_one_journal_entry_with_jti_application_key_and_calle
     assert [
         r["operation"] for r in w.store.audit_rows if r.get("operation") == "use_own_account"
     ] == ["use_own_account"] * 3
-    listed = w.call("POST", "/api/v1/use/own/signatures", "m365", json={}).json()["signatures"]
+    listed = w.call("POST", "/api/v1/use/own/signatures", "m365-connect", json={}).json()[
+        "signatures"
+    ]
     assert sorted(s["jti"] for s in listed) == sorted(jtis)
     assert all(set(s) == {"account", "jti", "at"} for s in listed)
     assert (
-        w.call("POST", "/api/v1/use/own/signatures", "m365", json={"account": "x"}).status_code
+        w.call(
+            "POST", "/api/v1/use/own/signatures", "m365-connect", json={"account": "x"}
+        ).status_code
         == 403
     )
     assert w.call("POST", "/api/v1/use/own/signatures", "anna", json={}).status_code == 403
@@ -291,7 +295,7 @@ def test_no_assertion_and_no_token_in_logs_audit_journal_metrics_or_errors(
     refused, _ = w.use_own(account, nonce="n-2")
     w.rsa.down = False
     w.use_own(account, "flow")
-    metrics = w.call("GET", "/metrics", "m365").text
+    metrics = w.call("GET", "/metrics", "m365-connect").text
     assert "connect_m365_assertions_handed_total 1" in metrics
     clear = (
         metrics
@@ -356,7 +360,7 @@ def test_a_recipient_key_that_cannot_be_sealed_to_signs_and_counts_nothing(
 ) -> None:
     w, _, account = make(tmp_path, monkeypatch)
     body = {"account": account, "public_key": "bm90LWEta2V5", "client_nonce": "n"}
-    r = w.call("POST", "/api/v1/use/own", "m365", json=body)
+    r = w.call("POST", "/api/v1/use/own", "m365-connect", json=body)
     assert r.status_code == 422 and w.assertions() == [] and w.store.attempts == []
 
 
@@ -419,13 +423,13 @@ def test_the_hold_of_the_service_and_the_release(
 ) -> None:
     w, _, account = make(tmp_path, monkeypatch)
     assert w.use_own(account)[0].status_code == 200
-    w.call("POST", "/api/v1/services/m365/hold", "dora")
+    w.call("POST", "/api/v1/services/m365-connect/hold", "dora")
     r, _ = w.use_own(account)
     assert (
         r.status_code == 429 and r.json()["code"] == "CONNECT-SERVICE-HELD" or r.status_code == 503
     )
     assert len(w.assertions()) == 1
-    w.call("POST", "/api/v1/services/m365/release", "dora")
+    w.call("POST", "/api/v1/services/m365-connect/release", "dora")
     assert w.use_own(account)[0].status_code == 200
     assert M365
 
@@ -488,13 +492,18 @@ def test_the_ceiling_holds_the_service_by_itself_and_only_a_release_ends_it(
     assert [r.status_code for r in statuses[:4]] == [200] * 4
     assert statuses[4].json()["code"] == "CONNECT-SERVICE-HELD"
     assert statuses[5].json()["code"] == "CONNECT-SERVICE-HELD"
-    assert asyncio.run(w.store.holds()) == {"m365"} and len(w.assertions()) == 4
+    assert asyncio.run(w.store.holds()) == {"m365-connect"} and len(w.assertions()) == 4
     [held] = w.journal("service.held")
     assert held.actor == SVC and "more than 4 signatures" in held.facts["reason"]
     # nothing but a person releases it, and the window starts again
-    assert w.call("POST", "/api/v1/services/m365/release", "m365").status_code == 403
-    assert w.call("POST", "/api/v1/services/m365/release", "dora").status_code == 204
-    assert w.journal("service.released")[0].facts == {"service": "m365", "quota_reset": True}
+    assert (
+        w.call("POST", "/api/v1/services/m365-connect/release", "m365-connect").status_code == 403
+    )
+    assert w.call("POST", "/api/v1/services/m365-connect/release", "dora").status_code == 204
+    assert w.journal("service.released")[0].facts == {
+        "service": "m365-connect",
+        "quota_reset": True,
+    }
     assert w.use_own(account, nonce="again")[0].status_code == 200
 
 
@@ -577,11 +586,11 @@ def test_the_table_of_refusals_codes_and_statuses(
     note("unknown account", w.use_own("0" * 32)[0])
     note(
         "body names the audience",
-        w.call("POST", "/api/v1/use/own", "m365", json={**body, "aud": "x"}),
+        w.call("POST", "/api/v1/use/own", "m365-connect", json={**body, "aud": "x"}),
     )
     note(
         "recipient key unusable",
-        w.call("POST", "/api/v1/use/own", "m365", json={**body, "public_key": "AA"}),
+        w.call("POST", "/api/v1/use/own", "m365-connect", json={**body, "public_key": "AA"}),
     )
     assert w.use_own(account, nonce="n-1")[0].status_code == 200
     assert w.use_own(account, nonce="n-2")[0].status_code == 200
@@ -595,7 +604,7 @@ def test_the_table_of_refusals_codes_and_statuses(
     other.rsa.down = True
     note("key service down", other.use_own(acc2)[0])
     other.rsa.down = False
-    other.call("POST", "/api/v1/services/m365/hold", "dora")
+    other.call("POST", "/api/v1/services/m365-connect/hold", "dora")
     note("service held", other.use_own(acc2)[0])
     halted = make(tmp_path / "h", monkeypatch, halt=_halt(tmp_path / "halt", True))
     note("platform halt", halted[0].use_own(halted[2])[0])

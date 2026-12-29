@@ -135,7 +135,7 @@ def test_an_assertion_from_the_key_service_verifies_with_its_certificate(
 ) -> None:
     bao, ref = _made()
     manager, service = bao.keys(bao.manage_token), bao.keys(bao.sign_token)
-    cert = run(self_signed_certificate(manager, ref, "papaia-m365-live"))
+    cert = run(self_signed_certificate(manager, ref, "m365-connect-live"))
     with caplog.at_level(logging.DEBUG):
         for fmt in (PS256, RS256):
             a = run(
@@ -291,7 +291,7 @@ def test_the_manager_token_signs_pkcs1v15_only_so_it_cannot_sign_a_ps256_asserti
     )
     # the whole assertion: the service signs PS256, the manager's token cannot
     service_keys, manager_keys = bao.keys(bao.sign_token), bao.keys(bao.manage_token)
-    cert = run(self_signed_certificate(manager_keys, ref, "papaia-m365-live"))
+    cert = run(self_signed_certificate(manager_keys, ref, "m365-connect-live"))
     assert run(build_assertion(service_keys, ref, cert.der, tenant_id=TENANT, client_id=CLIENT))
     with pytest.raises(RegistryError):
         run(build_assertion(manager_keys, ref, cert.der, tenant_id=TENANT, client_id=CLIENT))

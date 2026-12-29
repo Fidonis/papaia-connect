@@ -117,7 +117,7 @@ ATTEMPT_PURGE_STEPS = 100
 NONCE_KEEP_S = 86400.0
 HOUR_S = 3600.0
 # The service whose quota and hold the signatures of persons share with those of the teams.
-PERSON_SERVICE = "m365"
+PERSON_SERVICE = M365_SERVICE
 PERSON_REFUSAL_REASONS = ("person_minute", "person_hour", "application_minute", "application_hour")
 PERSON_REFUSAL_LOG_S = 60.0
 # The quota of the signatures of persons, apart from the one of the teams. Per person: 30 a

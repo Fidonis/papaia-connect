@@ -27,7 +27,7 @@ def make(tmp_path: Path, mp: pytest.MonkeyPatch) -> tuple[World, str, str]:
 def person_account(w: World, target: str, app: str, owner: str = "person:anna") -> str:
     """A person's connection as the flow stores it: an account with an envelope."""
     account = Account(
-        "p1", target, owner, "Microsoft 365", "", ("m365", "flow"), "anna", "", app, ""
+        "p1", target, owner, "Microsoft 365", "", ("m365-connect", "flow"), "anna", "", app, ""
     )
     envelope = asyncio.run(
         seal_values(w.registry.keys, account.id, target, {"refresh_token": REFRESH})
@@ -80,7 +80,16 @@ def test_the_assertion_of_a_person_application_is_never_handed_over(
     assert r.status_code == 422
     # ... and an account made by hand in the store (a bypass) is refused at the hand-over.
     account = Account(
-        "t1", target, f"service:{SVC}", "x", "", ("m365",), "dora", "", app, '{"mailboxes":[]}'
+        "t1",
+        target,
+        f"service:{SVC}",
+        "x",
+        "",
+        ("m365-connect",),
+        "dora",
+        "",
+        app,
+        '{"mailboxes":[]}',
     )
     asyncio.run(w.store.put_account(account, None))
     answer, _ = w.use_own("t1")
@@ -95,7 +104,7 @@ def test_the_generic_path_never_hands_over_the_refresh_token(
     account = person_account(w, target, app)
     _, public = recipient_key()
     body = {"person": "anna", "account": account, "public_key": public, "client_nonce": "n-1"}
-    for who in ("flow", "m365"):
+    for who in ("flow", "m365-connect"):
         answer = w.call("POST", "/api/v1/use", who, json=body)
         assert answer.status_code in (403, 422), answer.text
         assert REFRESH not in answer.text
@@ -110,4 +119,4 @@ def test_the_generic_path_never_hands_over_the_refresh_token(
     )
     assert changed.status_code in (403, 404, 405, 422)
     assert asyncio.run(w.registry.usable("assist", "anna", by_person=True)) == []
-    assert asyncio.run(w.registry.usable("m365", "anna", by_person=True)) == []
+    assert asyncio.run(w.registry.usable("m365-connect", "anna", by_person=True)) == []

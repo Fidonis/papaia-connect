@@ -84,7 +84,7 @@ def test_creating_a_version_makes_key_certificate_state_journal_and_audit_row() 
     )
     assert key.thumbprint_sha256 == cert.sha256 and key.certificate == cert.pem
     parsed = x509.load_pem_x509_certificate(key.certificate.encode())
-    assert parsed.subject.rfc4514_string() == "CN=papaia-m365-acme"
+    assert parsed.subject.rfc4514_string() == "CN=m365-connect-acme"
     (entry,) = w.journal()
     assert entry.kind == "m365.key.created" and entry.actor == "ops-anna"
     assert entry.facts == {

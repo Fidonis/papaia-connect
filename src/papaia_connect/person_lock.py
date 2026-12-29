@@ -1,7 +1,7 @@
 """The operator's lock on the connections of persons to Microsoft 365.
 
 `lock` deletes every person's refresh token, moves the connections to `locked`, ends every
-process of a connection that is not finished, holds the service `m365` and sets a flag that
+process of a connection that is not finished, holds the service `m365-connect` and sets a flag that
 nothing but `resume` clears: until then no connection is made or renewed, whoever asks and
 whatever the platform's settings say. Releasing the hold of the service does not lift it.
 It is a host command (`m365-persons`), run with the owner's login like `remove-person`; the
@@ -16,12 +16,13 @@ from papaia_kit.correlation import new_correlation_id
 
 from papaia_connect.audit import config_event
 from papaia_connect.journal import Signer
+from papaia_connect.m365 import SERVICE as M365_SERVICE
 from papaia_connect.model import RegistryError
 from papaia_connect.removal import valid_operator, valid_reason
 from papaia_connect.store import Store
 
 log = logging.getLogger("papaia_connect.journal")
-SERVICE = "m365"
+SERVICE = M365_SERVICE
 HOLD_REASON = "connections of persons locked by the operator"
 
 

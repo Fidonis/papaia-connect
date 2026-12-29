@@ -11,7 +11,7 @@ from typing import Any
 import asyncpg
 import pytest
 from catalogs import four_eyes as rule
-from m365_world import M365, RESOURCES, SVC, register_m365_account
+from m365_world import M365, RESOURCES, SVC, installed_names
 from memory_keys import MemoryRsa
 from memory_store import ephemeral_signer
 from test_assertion_keys_live import DSN, EXAMPLE, POLICIES, ROOT, Bao
@@ -33,7 +33,7 @@ WHO: dict[str, Any] = {"operator": "ops-anna", "reason": "live test", "confirm":
 async def _application(store: DbStore, tag: str) -> Application:
     target = Target(
         uuid.uuid4().hex,
-        "m365",
+        "m365-connect",
         "login.microsoftonline.com",
         443,
         "internal",
@@ -212,7 +212,6 @@ def test_sixty_calls_at_once_from_three_stores_do_not_hold_the_service(
 
     async def go() -> None:
         await migrate(DSN)
-        register_m365_account(monkeypatch)
         stores = [await DbStore.connect(DSN) for _ in range(3)]
         rsa = MemoryRsa()
         quota = Quota(
@@ -225,10 +224,11 @@ def test_sixty_calls_at_once_from_three_stores_do_not_hold_the_service(
                     s,
                     MasterKeys.create(tmp_path / f"k{i}", kid="k1"),
                     signer=ephemeral_signer(),
-                    services=["m365"],
+                    services=["m365-connect"],
                     four_eyes=rule(tmp_path, "off"),
-                    service_accounts={SVC: "m365"},
-                    person_token_services=frozenset({"m365"}),
+                    service_accounts={SVC: "m365-connect"},
+                    known_accounts=installed_names(),
+                    person_token_services=frozenset({"m365-connect"}),
                     signing=Signing(rsa, "openbao", quota),
                 )
                 for i, s in enumerate(stores)
@@ -258,21 +258,23 @@ def test_sixty_calls_at_once_from_three_stores_do_not_hold_the_service(
                 application=application.id,
                 resources=RESOURCES,
             )
-            await first.release_service(admin, "m365")  # no hold from an earlier run
+            await first.release_service(admin, "m365-connect")  # no hold from an earlier run
 
             async def one(i: int) -> str:
                 _, public = recipient_key()
                 try:
-                    await registries[i % 3].use_own("m365", SVC, account.id, public, f"n{i}")
+                    await registries[i % 3].use_own(
+                        "m365-connect", SVC, account.id, public, f"n{i}"
+                    )
                 except RegistryError as exc:
                     return exc.code
                 return "ok"
 
             codes = list(await asyncio.gather(*[one(i) for i in range(60)]))
             assert (codes.count("ok"), codes.count("CONNECT-RATE")) == (10, 50), codes
-            assert "m365" not in await stores[0].holds()
+            assert "m365-connect" not in await stores[0].holds()
         finally:
-            await first.release_service(admin, "m365")
+            await first.release_service(admin, "m365-connect")
             for s in stores:
                 await s.pool.close()
 
@@ -414,7 +416,7 @@ def test_the_check_finds_the_older_texts_in_the_database_and_lifts_only_the_safe
             }
             for kind, text in texts.items():
                 account = Account(
-                    uuid.uuid4().hex, app.target_id, "service:m365", kind, "", ("m365",),
+                    uuid.uuid4().hex, app.target_id, "service:m365", kind, "", ("m365-connect",),
                     "dora", "", app.id, text,
                 )  # fmt: skip
                 await store.put_account(account, None)

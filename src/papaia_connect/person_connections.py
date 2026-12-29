@@ -37,6 +37,7 @@ from urllib.parse import urlencode
 from papaia_connect.assertion import LOGIN_HOST, b64url
 from papaia_connect.crypto import open_values, seal_values
 from papaia_connect.idtoken import IdTokenError, validate_microsoft
+from papaia_connect.m365 import SERVICE as M365_SERVICE
 from papaia_connect.model import CONSENT_MISSING, Account, Application, Person, RegistryError
 from papaia_connect.person_config import PersonsConfig
 from papaia_connect.person_model import Grant, Pending
@@ -49,7 +50,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("papaia_connect.persons")
 
 COOKIE = "__Host-m365-bind"
-SERVICE = "m365"
+SERVICE = M365_SERVICE
 LABEL = "Microsoft 365"
 REFRESH_MAX = 8192
 CODE_MAX = 4096
@@ -229,9 +230,9 @@ class PersonConnections:
         if SERVICE not in self.registry.services:
             # Taken out of the installation (and `remove-service` may have run): nothing new
             # is connected to a service that is not there.
-            raise RegistryError("CONNECT-STATE", "the service m365 is not configured")
+            raise RegistryError("CONNECT-STATE", f"the service {SERVICE} is not configured")
         if await self.store.last_removal(SERVICE) > await self._seen():
-            raise RegistryError("CONNECT-STATE", "the service m365 was removed")
+            raise RegistryError("CONNECT-STATE", f"the service {SERVICE} was removed")
         if SERVICE in await self.store.holds():
             raise RegistryError("CONNECT-SERVICE-HELD")
         if await self.registry._removed(person):  # noqa: SLF001
@@ -705,7 +706,7 @@ class PersonConnections:
         if await self.store.person_locked():
             raise RegistryError("CONNECT-STATE", "connections of persons are locked")
         if SERVICE not in self.registry.services:
-            raise RegistryError("CONNECT-STATE", "the service m365 is not configured")
+            raise RegistryError("CONNECT-STATE", f"the service {SERVICE} is not configured")
         if SERVICE in await self.store.holds():
             raise RegistryError("CONNECT-SERVICE-HELD")
 

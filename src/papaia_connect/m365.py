@@ -26,8 +26,9 @@ log = logging.getLogger("papaia_connect.keys")
 GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 TOKEN_HOST = "login.microsoftonline.com"  # noqa: S105 - a host name, not a secret
 TOKEN_PORT = 443
-# The service of the registry that owns the accounts of this target (ADR 0004, decision 7).
-SERVICE = "m365"
+# The service of the registry that owns the accounts of this target: the name of the
+# add-on (ADR 0004, decision 7).
+SERVICE = "m365-connect"
 
 
 def valid_guid(value: object, what: str) -> str:

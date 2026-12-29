@@ -1,8 +1,8 @@
 """The target m365 over the in-process store.
 
-`svc-m365-graph` is not in the naming register of the kit this repository is
-built with (the entry comes with a later kit); the register lookup is replaced
-for the test so that the account is known, `belongs_to` itself stays as it is.
+The add-on `m365-connect` brings its own names: its service account
+`svc-m365-connect-graph` comes from the installation register of the core, as in an
+installation, and the registry judges it with the same rule as for any installed add-on.
 """
 
 from __future__ import annotations
@@ -15,12 +15,11 @@ import httpx
 import pytest
 from api_client import fresh_nonce
 from catalogs import four_eyes
+from installed_names import register, row
 from memory_keys import MemoryRsa
 from memory_store import MemoryStore, ephemeral_signer
 from papaia_kit.halt import HaltGuard
-from papaia_kit.names import Entry, Kind
 
-from papaia_connect import service_accounts
 from papaia_connect.api import HOLD_CALLERS, Caller, create_app
 from papaia_connect.crypto import MasterKeys
 from papaia_connect.keyceremony import Ceremony
@@ -28,8 +27,9 @@ from papaia_connect.m365 import Quota, Signing
 from papaia_connect.model import Person
 from papaia_connect.registry import Registry
 from papaia_connect.sealing import open_sealed, recipient_key
+from papaia_connect.service_accounts import ServiceAccounts
 
-SVC = "svc-m365-graph"
+SVC = "svc-m365-connect-graph"
 OTHER = "svc-flow-events"  # a registered account of another module
 TENANT = "00000000-0000-4000-8000-000000000001"
 CLIENT = "11111111-2222-4333-8444-555555555555"
@@ -63,35 +63,27 @@ ADMIN = Person("dora", frozenset({"staff"}), frozenset({"connect-admin"}))
 
 
 def callers() -> dict[str, Caller]:
-    """Built after the register lookup is replaced: a service caller takes its account from it."""
+    """A service caller takes its account from the register of the names it is given."""
     return {
         "t-dora": Caller.person("dora", {"staff"}, {"connect-admin"}, client="connect-web"),
         "t-anna": Caller.person("anna", {"staff"}, client="connect-web"),
         "t-bert": Caller.person("bert", {"staff"}, client="connect-web"),
-        "t-m365": Caller.service("m365", client=SVC, subject="a1b2c3d4"),
+        "t-m365-connect": Caller.service(
+            "m365-connect", client=SVC, subject="a1b2c3d4", known_accounts=installed_names()
+        ),
         "t-flow": Caller.service("flow", client=OTHER, subject="9b0e17aa"),
         "t-gate-anna": Caller.delegated("assist", "anna", client="assist-gate"),
     }
 
 
-def register_m365_account(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the kit's register list `svc-m365-graph` with owner `papaia-m365`."""
-    original = service_accounts.lookup  # type: ignore[attr-defined]
-
-    def lookup(name: str, kind: Kind) -> Any:
-        if name == SVC and kind is Kind.SERVICE_ACCOUNT:
-            return Entry(
-                name=SVC,
-                kind=Kind.SERVICE_ACCOUNT,
-                owner="papaia-m365",
-                purpose="test entry",
-                token_exchange=False,
-                test_profile_only=False,
-                modules=frozenset(),
-            )
-        return original(name, kind)
-
-    monkeypatch.setattr(service_accounts, "lookup", lookup)
+def installed_names() -> ServiceAccounts:
+    """The names of the installed add-on `m365-connect`, as the core records them."""
+    return ServiceAccounts(
+        register(
+            row(SVC, "m365-connect"),
+            row("mcp-m365-connect", "m365-connect", kind="audience"),
+        )
+    )
 
 
 class World:
@@ -110,7 +102,6 @@ class World:
         rsa: MemoryRsa | None = None,
         **registry: Any,
     ) -> None:
-        register_m365_account(monkeypatch)
         self.store = store or MemoryStore()
         self.rsa = rsa or MemoryRsa()
         self.signer = ephemeral_signer()
@@ -120,10 +111,11 @@ class World:
             self.store,
             MasterKeys.create(tmp_path / "k", kid="k1"),
             signer=self.signer,
-            services=["assist", "flow", "m365"],
+            services=["assist", "flow", "m365-connect"],
             four_eyes=four_eyes(tmp_path),
-            service_accounts={SVC: "m365", OTHER: "flow"},
-            person_token_services=frozenset({"m365"}),
+            service_accounts={SVC: "m365-connect", OTHER: "flow"},
+            known_accounts=installed_names(),
+            person_token_services=frozenset({"m365-connect"}),
             signing=self.signing,
             **registry,
         )
@@ -181,7 +173,7 @@ class World:
         return [ref.version for ref, _, message in self.rsa.signed if message.startswith(b"eyJ")]
 
     def use_own(
-        self, account: str, who: str = "m365", nonce: str | None = None
+        self, account: str, who: str = "m365-connect", nonce: str | None = None
     ) -> tuple[httpx.Response, Any]:
         """A call of the add-on; without a nonce of its own it names a new one, as a client
         does (the registry takes each nonce once)."""
@@ -201,7 +193,7 @@ class World:
             data["sealed"],
             private,
             reference=data["reference"],
-            service="m365",
+            service="m365-connect",
             account=account,
             person=f"service:{SVC}",
             client_nonce=nonce,

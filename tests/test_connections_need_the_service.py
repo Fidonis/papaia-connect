@@ -1,4 +1,4 @@
-"""A connection of a person is made only while the service m365 is configured."""
+"""A connection of a person is made only while the service m365-connect is configured."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def make(tmp_path: Path, mp: pytest.MonkeyPatch) -> PersonWorld:
 
 def take_out(w: PersonWorld) -> None:
     """The installation no longer maps a client to m365, and the registry was restarted."""
-    w.registry.services = tuple(s for s in w.registry.services if s != "m365")
+    w.registry.services = tuple(s for s in w.registry.services if s != "m365-connect")
 
 
 def test_a_new_connection_is_refused_once_the_service_is_not_configured(
@@ -80,9 +80,11 @@ def test_a_registry_not_restarted_makes_no_connection_once_the_service_was_remov
     location = b.step_start(started.json()["start_url"])
     back = b.get(b.step_platform(location)).headers["location"]
     # The operator removes the service from the database; this process still maps a client.
-    asyncio.run(w.store.put_hold("m365", "brake"))  # something to remove, so the run goes on
-    asyncio.run(remove_service(w.store, w.signer, "m365", operator="dora", reason="gone"))
-    assert "m365" in w.registry.services
+    asyncio.run(
+        w.store.put_hold("m365-connect", "brake")
+    )  # something to remove, so the run goes on
+    asyncio.run(remove_service(w.store, w.signer, "m365-connect", operator="dora", reason="gone"))
+    assert "m365-connect" in w.registry.services
     done = b.get(b.step_microsoft(back)).headers["location"]
     assert b.word(done) == "locked"
     assert w.grants() == [] and not w.store._envelopes
@@ -111,9 +113,9 @@ def test_the_start_warns_when_connections_are_on_and_the_service_is_not_configur
         }
     )
     with caplog.at_level("WARNING", logger="papaia_connect.start"):
-        assert persons_have_their_service(on, {"flow", "m365"})
+        assert persons_have_their_service(on, {"flow", "m365-connect"})
         assert persons_have_their_service(persons_config({}), {"flow"})  # off: nothing to say
         assert caplog.records == []
         assert not persons_have_their_service(on, {"flow"})
     [record] = caplog.records
-    assert "CONNECT_M365_PERSONS" in record.getMessage() and "m365" in record.getMessage()
+    assert "CONNECT_M365_PERSONS" in record.getMessage() and "m365-connect" in record.getMessage()

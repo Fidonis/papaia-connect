@@ -49,7 +49,7 @@ def run(coro: Any) -> Any:
 async def _setup(ref: KeyRef = REF) -> tuple[MemoryRsa, bytes]:
     keys = MemoryRsa()
     await keys.create_version(ref.label, ref.version)
-    cert = await self_signed_certificate(keys, ref, "papaia-m365-test")
+    cert = await self_signed_certificate(keys, ref, "m365-connect-test")
     return keys, cert.der
 
 

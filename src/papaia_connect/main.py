@@ -39,6 +39,7 @@ from papaia_connect.keyceremony import (
     certificate_of,
 )
 from papaia_connect.logfilter import QueryRedactor
+from papaia_connect.m365 import SERVICE as M365_SERVICE
 from papaia_connect.m365 import Signing, quota_from_env, upkeep
 from papaia_connect.m365_resources import CURRENT
 from papaia_connect.model import RegistryError
@@ -795,12 +796,12 @@ REMOVE_SERVICE_USAGE = (
 
 
 def persons_have_their_service(persons: PersonsConfig, services: Iterable[str]) -> bool:
-    """False, with a warning, when connections of persons are on and the service `m365` is not
-    configured: every start of a connection is then refused."""
-    if not persons.on or "m365" in set(services):
+    """False, with a warning, when connections of persons are on and the service `m365-connect`
+    is not configured: every start of a connection is then refused."""
+    if not persons.on or M365_SERVICE in set(services):
         return True
     start_log.warning(
-        "CONNECT_M365_PERSONS is on, but the service m365 is not configured "
+        "CONNECT_M365_PERSONS is on, but the service m365-connect is not configured "
         "(CONNECT_SERVICE_CLIENTS or CONNECT_DELEGATE_CLIENTS): no connection can be made"
     )
     return False
@@ -868,7 +869,7 @@ async def remove_service(
 END_CONNECTIONS_USAGE = (
     "usage: end-connections SERVICE [--dry-run]\n"
     "       end-connections SERVICE --confirm --operator NAME --reason TEXT\n"
-    "Ends every connection of persons to Microsoft 365 that hangs on SERVICE (m365)."
+    "Ends every connection of persons to Microsoft 365 that hangs on SERVICE (m365-connect)."
 )
 
 

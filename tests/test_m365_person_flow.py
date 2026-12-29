@@ -108,7 +108,9 @@ def test_only_a_person_starts_and_only_for_a_person_application(
 ) -> None:
     w = world(tmp_path, monkeypatch)
     body = {"application": w.app_id, "classes": []}
-    assert w.call("POST", "/api/v1/me/m365/connections", "m365", json=body).status_code == 403
+    assert (
+        w.call("POST", "/api/v1/me/m365/connections", "m365-connect", json=body).status_code == 403
+    )
     assert w.call("POST", "/api/v1/me/m365/connections", "gate-anna", json=body).status_code == 403
     team = w.application(w.target_id, client="11111111-2222-4333-8444-555555555555")
     wrong = w.call("POST", "/api/v1/me/m365/connections", "anna", json={"application": team})
@@ -436,7 +438,7 @@ def test_a_held_service_or_a_removed_person_cannot_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     w = world(tmp_path, monkeypatch)
-    asyncio.run(w.registry.hold_service("svc-m365-graph", "m365"))
+    asyncio.run(w.registry.hold_service("svc-m365-connect-graph", "m365-connect"))
     assert w.start().status_code == 429 and w.pending() == 0
 
 

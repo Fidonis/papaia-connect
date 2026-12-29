@@ -25,6 +25,7 @@ import jwt
 
 from papaia_connect.api import Caller
 from papaia_connect.jwks import Jwks, Keys
+from papaia_connect.m365 import SERVICE as M365_SERVICE
 from papaia_connect.service_accounts import (
     PLATFORM_ACCOUNTS,
     ServiceAccounts,
@@ -37,7 +38,7 @@ ALGORITHMS = ["RS256", "PS256", "ES256", "ES384", "PS384", "EdDSA"]
 # Services whose token must name the registry as its only audience. A token with more
 # audiences also works at another recipient; for the target m365, which hands out a
 # signed assertion, that is not taken. The other services keep the rule of the library.
-EXACT_AUDIENCE_SERVICES = frozenset({"m365"})
+EXACT_AUDIENCE_SERVICES = frozenset({M365_SERVICE})
 
 
 class TokenVerifier:
@@ -62,7 +63,7 @@ class TokenVerifier:
         # Gates of services that exchange a person's grant for a token meant
         # only for this registry: the person is `sub`, the service the gate's.
         self.delegate_clients = dict(delegate_clients or {})
-        # Service accounts that may hold a service by hand: a single audience, like `m365`.
+        # Service accounts that may hold a service by hand: a single audience, like `m365-connect`.
         self.exact_audience_clients = frozenset(exact_audience_clients)
 
     @classmethod

@@ -61,7 +61,7 @@ async def rotation_needs_lease_and_generation(
     that was read; the generation counts up with every stored token."""
     who = f"rot-{uuid.uuid4().hex[:8]}"
     account = Account(
-        uuid.uuid4().hex, target, f"person:{who}", "Microsoft 365", "", ("m365",),
+        uuid.uuid4().hex, target, f"person:{who}", "Microsoft 365", "", ("m365-connect",),
         who, "", application, "",
     )  # fmt: skip
     envelope = await seal_values(keys, account.id, target, {"refresh_token": "first"})
@@ -107,7 +107,7 @@ async def only_the_unconfirmed_are_deleted(
     for state in ("pending-confirm", "active"):
         who = f"unc-{uuid.uuid4().hex[:8]}"
         account = Account(
-            uuid.uuid4().hex, target, f"person:{who}", "Microsoft 365", "", ("m365",),
+            uuid.uuid4().hex, target, f"person:{who}", "Microsoft 365", "", ("m365-connect",),
             who, "", application, "",
         )  # fmt: skip
         await store.create_grant(
@@ -147,7 +147,7 @@ async def the_states_are_those_of_the_schema(
 
     def account(who: str, *, on: str = target) -> Account:
         return Account(
-            uuid.uuid4().hex, on, f"person:{who}", "Microsoft 365", "", ("m365",),
+            uuid.uuid4().hex, on, f"person:{who}", "Microsoft 365", "", ("m365-connect",),
             who, "", application, "",
         )  # fmt: skip
 
@@ -285,7 +285,7 @@ async def an_identity_is_the_tenant_and_the_object_id(
 
     async def connect(who: str, tid: str) -> bool:
         account = Account(
-            uuid.uuid4().hex, target, f"person:{who}", "Microsoft 365", "", ("m365",),
+            uuid.uuid4().hex, target, f"person:{who}", "Microsoft 365", "", ("m365-connect",),
             who, "", application, "",
         )  # fmt: skip
         sealed = await seal_values(keys, account.id, target, {"refresh_token": "t"})

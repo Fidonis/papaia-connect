@@ -432,7 +432,7 @@ def test_an_account_of_the_older_text_stays_valid_and_is_handed_over_as_version_
     # The stored text stays as it was written; the lists show what is handed over.
     [again] = asyncio.run(w.store.accounts())
     assert again.resources == LEGACY_RESOURCES
-    listed = w.call("POST", "/api/v1/use/own/accounts", "m365", json={"protocol": "m365"})
+    listed = w.call("POST", "/api/v1/use/own/accounts", "m365-connect", json={"protocol": "m365"})
     assert listed.json()["accounts"][0]["resources"] == values["resources"]
     # A change of the label alone does not touch it.
     r = w.call(
@@ -501,7 +501,7 @@ def test_the_hand_over_of_an_unreadable_account_is_refused_not_answered_empty(
     assert "sites" not in caplog.text and "a@example.test" not in caplog.text
     [entry, *_] = w.journal("m365.assertion.refused")
     assert entry.facts["code"] == "CONNECT-STATE" and entry.facts["account"] == account
-    metrics = w.call("GET", "/metrics", "m365").text
+    metrics = w.call("GET", "/metrics", "m365-connect").text
     assert "connect_m365_unreadable_resources_total 3" in metrics
     assert 'connect_m365_refusals_total{code="CONNECT-STATE"} 3' in metrics
     # The operator mends it with a change of the resources; the next hand-over works.
@@ -573,6 +573,6 @@ def test_the_gauge_counts_the_accounts_by_the_state_of_their_text(
     w, _, _, _ = make_world(tmp_path, monkeypatch)
     break_resources(w, _legacy(150))
     asyncio.run(w.registry.scan_resources())
-    metrics = w.call("GET", "/metrics", "m365").text
+    metrics = w.call("GET", "/metrics", "m365-connect").text
     assert 'connect_m365_resources_accounts{kind="legacy-too-many"} 1' in metrics
     assert 'connect_m365_resources_accounts{kind="version-1"} 0' in metrics

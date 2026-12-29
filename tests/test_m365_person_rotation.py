@@ -239,9 +239,9 @@ def test_the_checks_before_an_exchange(tmp_path: Path, monkeypatch: pytest.Monke
     assert w.token("anna", account) == "CONNECT-RATE"  # the third within the hour
     w.clock.now += 7200.0
     assert isinstance(w.token("anna", account), Access)
-    asyncio.run(w.registry.hold_service("svc-m365-graph", "m365"))
+    asyncio.run(w.registry.hold_service("svc-m365-connect-graph", "m365-connect"))
     assert w.token("anna", account) == "CONNECT-SERVICE-HELD"
-    asyncio.run(w.registry.store.drop_hold("m365"))
+    asyncio.run(w.registry.store.drop_hold("m365-connect"))
     asyncio.run(w.store.set_person_lock(True, "ops", "test", 0.0))
     assert w.token("anna", account) == "CONNECT-STATE"
 

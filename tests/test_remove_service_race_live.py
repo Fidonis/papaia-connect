@@ -77,9 +77,13 @@ def test_a_registry_not_restarted_makes_no_connection_after_the_removal_of_its_s
             # The first replica has seen the service and no removal; the second is not used yet.
             callback = await rig.prepare(stale, str(uuid.uuid4()))
             # What other tests of this database left hanging on the service goes first.
-            await end_connections(owner, ephemeral_signer(), "m365", operator="dora", reason="x")
-            await owner.put_hold("m365", "brake")  # something to remove, so the run goes on
-            await remove_service(owner, ephemeral_signer(), "m365", operator="dora", reason="gone")
+            await end_connections(
+                owner, ephemeral_signer(), "m365-connect", operator="dora", reason="x"
+            )
+            await owner.put_hold("m365-connect", "brake")  # something to remove, so the run goes on
+            await remove_service(
+                owner, ephemeral_signer(), "m365-connect", operator="dora", reason="gone"
+            )
             assert await callback() == "locked"
             assert await owner.grant_of(stale, rig.application) is None
             assert [a for a in await owner.accounts() if a.owner == f"person:{stale}"] == []
@@ -93,7 +97,7 @@ def test_a_registry_not_restarted_makes_no_connection_after_the_removal_of_its_s
                 found = await owner.grant_of(who, rig.application)
                 if found is not None:
                     await owner.delete_account(found.account_id)
-            await owner.drop_hold("m365")
+            await owner.drop_hold("m365-connect")
             await owner.pool.close()
 
     run(tmp_path, monkeypatch, body)

@@ -72,7 +72,7 @@ def label_of(application: str, generation: int = 1) -> str:
 
 
 def common_name(application: str) -> str:
-    return f"papaia-m365-{application}"
+    return f"m365-connect-{application}"
 
 
 def ref_of(key: KeyVersion) -> KeyRef:

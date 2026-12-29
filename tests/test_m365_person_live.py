@@ -483,6 +483,17 @@ def test_the_database_stops_a_connection_that_began_before_a_removal(
     run(tmp_path, monkeypatch, body)
 
 
+def test_the_database_knows_an_identity_by_tenant_and_object_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        await person_store_checks.an_identity_is_the_tenant_and_the_object_id(
+            rig.stores[0], rig.registries[0].keys, rig.target, rig.application
+        )
+
+    run(tmp_path, monkeypatch, body)
+
+
 def test_the_limit_per_person_is_shared_by_the_replicas_of_the_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

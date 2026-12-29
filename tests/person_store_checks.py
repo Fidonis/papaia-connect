@@ -272,3 +272,36 @@ async def a_removal_stops_the_connections_that_began_before_it(store: Any, signe
     except RegistryError as exc:
         refused = exc.code == "CONNECT-STATE"
     assert refused
+
+
+async def an_identity_is_the_tenant_and_the_object_id(
+    store: Any, keys: KeyProvider, target: str, application: str
+) -> None:
+    """The same object id in another tenant is another identity; the same pair is one person's."""
+    tag, oid = uuid.uuid4().hex[:8], str(uuid.uuid4())
+    tenants = [str(uuid.uuid4()), str(uuid.uuid4())]
+    made: list[Account] = []
+
+    async def connect(who: str, tid: str) -> bool:
+        account = Account(
+            uuid.uuid4().hex, target, f"person:{who}", "Microsoft 365", "", ("m365",),
+            who, "", application, "",
+        )  # fmt: skip
+        sealed = await seal_values(keys, account.id, target, {"refresh_token": "t"})
+        grant = Grant(
+            account.id, application, who, tid, oid, ("base",), "active", True, NOW, NOW,
+        )  # fmt: skip
+        if not await _accepted(store.create_grant(account, sealed, grant)):
+            return False
+        made.append(account)
+        return True
+
+    assert await connect(f"a-{tag}", tenants[0])
+    assert await connect(f"b-{tag}", tenants[1])  # the same oid, another tenant: another identity
+    assert not await connect(f"c-{tag}", tenants[0])  # the same pair: one person's
+    first = await store.grant_by_identity(tenants[0], oid)
+    second = await store.grant_by_identity(tenants[1], oid)
+    assert first is not None and second is not None and first.person != second.person
+    assert {g.person for g in await store.grants() if g.oid == oid} == {f"a-{tag}", f"b-{tag}"}
+    for account in made:
+        await store.delete_account(account.id)

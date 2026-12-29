@@ -370,6 +370,17 @@ def test_the_store_stops_a_connection_that_began_before_a_removal(
     )
 
 
+def test_the_store_knows_an_identity_by_tenant_and_object_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    asyncio.run(
+        person_store_checks.an_identity_is_the_tenant_and_the_object_id(
+            w.store, w.registry.keys, w.target_id, w.app_id
+        )
+    )
+
+
 # --- the signatures of persons ---------------------------------------------------------------
 
 

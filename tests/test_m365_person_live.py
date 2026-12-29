@@ -322,6 +322,18 @@ def test_the_database_rotates_only_for_the_lease_and_the_generation(
     run(tmp_path, monkeypatch, body)
 
 
+def test_the_database_takes_the_states_of_the_schema_and_no_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        await person_store_checks.the_states_are_those_of_the_schema(
+            rig.stores[0], rig.registries[0].keys, rig.target, rig.application
+        )
+        await person_store_checks.the_phases_are_those_of_the_schema(rig.stores[0], rig.application)
+
+    run(tmp_path, monkeypatch, body)
+
+
 def test_the_limit_per_person_is_shared_by_the_replicas_of_the_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

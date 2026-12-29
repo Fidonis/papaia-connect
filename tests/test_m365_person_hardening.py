@@ -349,6 +349,18 @@ def test_the_store_deletes_only_what_is_unconfirmed(
     )
 
 
+def test_the_store_takes_the_states_of_the_schema_and_no_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = PersonWorld(tmp_path, monkeypatch)
+    asyncio.run(
+        person_store_checks.the_states_are_those_of_the_schema(
+            w.store, w.registry.keys, w.target_id, w.app_id
+        )
+    )
+    asyncio.run(person_store_checks.the_phases_are_those_of_the_schema(w.store, w.app_id))
+
+
 # --- the signatures of persons ---------------------------------------------------------------
 
 

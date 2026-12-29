@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -115,8 +116,11 @@ class Rig:
         for store in self.stores:
             await store.pool.close()
 
-    async def flow(self, person: str, oid: str, *, replica: int = 0) -> str:
-        """The whole browser flow of one person; the result word."""
+    async def prepare(
+        self, person: str, oid: str, *, replica: int = 0
+    ) -> Callable[[], Awaitable[str]]:
+        """The browser flow of one person up to Microsoft's return; the call it returns is the
+        callback, and its result is the word for the browser."""
         pc = self.persons[replica]
         started = await pc.start(
             Person(person, frozenset({"staff"})), self.application, ["mail.read"]
@@ -130,7 +134,12 @@ class Rig:
             code=code, state=q["state"][0], error=None, cookie=step.cookie
         )
         if step.cookie is None:
-            return urlsplit(step.location).query
+            word = urlsplit(step.location).query
+
+            async def refused() -> str:
+                return word
+
+            return refused
         m = {k: v[0] for k, v in parse_qs(urlsplit(step.location).query).items()}
         ms_code = self.replica.authorize(
             oid=oid,
@@ -139,7 +148,16 @@ class Rig:
             redirect_uri=m["redirect_uri"],
             scope=m["scope"],
         )
-        return await pc.callback(code=ms_code, state=m["state"], error=None, cookie=step.cookie)
+        cookie = step.cookie
+
+        async def callback() -> str:
+            return await pc.callback(code=ms_code, state=m["state"], error=None, cookie=cookie)
+
+        return callback
+
+    async def flow(self, person: str, oid: str, *, replica: int = 0) -> str:
+        """The whole browser flow of one person; the result word."""
+        return await (await self.prepare(person, oid, replica=replica))()
 
     async def account_of(self, person: str) -> str:
         grant = await self.stores[0].grant_of(person, self.application)

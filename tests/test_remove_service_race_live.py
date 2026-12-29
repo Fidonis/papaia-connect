@@ -13,7 +13,7 @@ from test_m365_person_live import Rig, run
 
 from papaia_connect.crypto import seal_values
 from papaia_connect.db import DbStore
-from papaia_connect.model import Account
+from papaia_connect.model import Account, Person, RegistryError
 from papaia_connect.person_model import Grant
 from papaia_connect.removal import remove_service
 
@@ -62,6 +62,36 @@ def test_a_connection_made_while_the_service_is_removed_keeps_its_binding(
         finally:
             await owner.delete_account(account.id)
             await owner.drop_hold(service)
+            await owner.pool.close()
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_a_registry_not_restarted_makes_no_connection_after_the_removal_of_its_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        owner = await DbStore.connect(DSN)
+        stale, later = f"p{uuid.uuid4().hex[:8]}", f"p{uuid.uuid4().hex[:8]}"
+        try:
+            # The first replica has seen the service and no removal; the second is not used yet.
+            callback = await rig.prepare(stale, str(uuid.uuid4()))
+            await owner.put_hold("m365", "brake")  # something to remove, so the run goes on
+            await remove_service(owner, ephemeral_signer(), "m365", operator="dora", reason="gone")
+            assert await callback() == "locked"
+            assert await owner.grant_of(stale, rig.application) is None
+            assert [a for a in await owner.accounts() if a.owner == f"person:{stale}"] == []
+            with pytest.raises(RegistryError) as refused:
+                await rig.persons[0].start(Person(stale, frozenset({"staff"})), rig.application, [])
+            assert refused.value.code == "CONNECT-STATE"
+            # A registry started after the removal works as one of a service installed anew.
+            assert await rig.flow(later, str(uuid.uuid4()), replica=1) == "confirm"
+        finally:
+            for who in (stale, later):
+                found = await owner.grant_of(who, rig.application)
+                if found is not None:
+                    await owner.delete_account(found.account_id)
+            await owner.drop_hold("m365")
             await owner.pool.close()
 
     run(tmp_path, monkeypatch, body)

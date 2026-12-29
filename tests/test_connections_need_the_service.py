@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -9,7 +10,8 @@ import pytest
 from person_world import OID_ANNA, Browser, PersonWorld
 from test_m365_person_rotation import link
 
-from papaia_connect.person_connections import Access
+from papaia_connect.person_connections import Access, PersonConnections
+from papaia_connect.removal import remove_service
 
 
 def make(tmp_path: Path, mp: pytest.MonkeyPatch) -> PersonWorld:
@@ -64,3 +66,32 @@ def test_a_renewal_is_refused_once_the_service_is_not_configured(
     # The refused call used none of the single exchange of the hour.
     w.registry.services = services
     assert isinstance(w.token("anna", account), Access)
+
+
+def test_a_registry_not_restarted_makes_no_connection_once_the_service_was_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = make(tmp_path, monkeypatch)
+    b = Browser(w, "anna", OID_ANNA)
+    started = w.start()  # the registry has seen the service and no removal
+    assert started.status_code == 200
+    location = b.step_start(started.json()["start_url"])
+    back = b.get(b.step_platform(location)).headers["location"]
+    # The operator removes the service from the database; this process still maps a client.
+    asyncio.run(w.store.put_hold("m365", "brake"))  # something to remove, so the run goes on
+    asyncio.run(remove_service(w.store, w.signer, "m365", operator="dora", reason="gone"))
+    assert "m365" in w.registry.services
+    done = b.get(b.step_microsoft(back)).headers["location"]
+    assert b.word(done) == "locked"
+    assert w.grants() == [] and not w.store._envelopes
+    assert [a.id for a in asyncio.run(w.store.accounts()) if a.owner == "person:anna"] == []
+    assert w.start().status_code == 409
+    # A registry started afterwards has seen the removal and works as a service installed anew.
+    w.registry.persons = PersonConnections(
+        w.registry,
+        w.config,
+        w.redeemer,
+        w.platform,
+        expected_oid=link({"anna": OID_ANNA}),
+    )
+    assert Browser(w, "anna", OID_ANNA).connect() == "connected"

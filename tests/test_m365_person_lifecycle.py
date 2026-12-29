@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -219,3 +220,23 @@ def test_after_the_whole_life_of_a_connection_no_secret_is_anywhere(
 
 def await_export(w: PersonWorld) -> Any:
     return asyncio.run(export_exit(w.store))
+
+
+def test_a_confirmation_that_the_lock_overtakes_confirms_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = make(tmp_path, monkeypatch, expected=link({}))
+    assert Browser(w, "anna", OID_ANNA).connect() == "confirm"
+    account = str(w.grants()[0].account_id)
+    real = w.store.confirm_grant
+
+    async def locked_before(account_id: str) -> bool:
+        # The lock committed between the read of the connection and the confirmation: the
+        # confirmation finds a connection that is no longer waiting for it.
+        w.store._grants[account_id] = replace(w.store._grants[account_id], state="locked")
+        return await real(account_id)
+
+    w.store.confirm_grant = locked_before  # type: ignore[method-assign]
+    answer = w.call("POST", f"/api/v1/me/m365/connections/{account}/confirm", "anna")
+    assert answer.status_code == 409, answer.text
+    assert not w.journal("m365.grant.confirmed")

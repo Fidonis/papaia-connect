@@ -131,3 +131,22 @@ def test_what_another_person_tries_leaves_the_connection_as_it_was_and_is_journa
 
 def _new(w: PersonWorld, seen: int) -> list[int]:
     return [e.seq for e in w.journal()[seen:]]
+
+
+def test_another_person_cannot_confirm_a_connection_and_it_stays_unconfirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, anna, _ = two(tmp_path, monkeypatch)  # anna's connection waits for her confirmation
+    before, seen = grant_of(w, anna), len(w.journal())
+    assert before.state == "pending-confirm" and not before.confirmed and before.display
+    refused = w.call("POST", f"/api/v1/me/m365/connections/{anna}/confirm", "bert")
+    assert refused.status_code == 404
+    after = grant_of(w, anna)
+    assert after == before  # not active, not confirmed, display text still there
+    assert w.token("anna", anna) == "CONNECT-STATE"  # and it is not usable
+    assert not [e for e in w.journal()[seen:] if e.kind == "m365.grant.confirmed"]
+    # Only the person can: the same call by anna changes exactly that.
+    done = w.call("POST", f"/api/v1/me/m365/connections/{anna}/confirm", "anna")
+    assert done.status_code == 200 and done.json()["state"] == "active"
+    assert grant_of(w, anna).confirmed and grant_of(w, anna).display == ""
+    assert isinstance(w.token("anna", anna), Access)

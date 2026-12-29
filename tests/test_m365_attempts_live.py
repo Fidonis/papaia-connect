@@ -307,3 +307,47 @@ def test_two_identical_calls_at_once_are_signed_once_and_a_refused_call_leaves_n
                 await s.pool.close()
 
     asyncio.run(go())
+
+
+def test_rows_past_the_window_that_are_not_purged_yet_count_for_no_limit() -> None:
+    async def go() -> None:
+        await migrate(DSN)
+        store = await DbStore.connect(DSN)
+        tag = uuid.uuid4().hex[:6]
+        app, who = f"app-{tag}", f"svc-{tag}"
+        try:
+            # past the minute (rate) and past the hour (ceiling), still in the table
+            await store.pool.execute(
+                "INSERT INTO m365_signatures (application, service_account, at)"
+                " SELECT $1, $2, now() - interval '90 minutes' FROM generate_series(1, 50)",
+                app,
+                who,
+            )
+            await store.pool.execute(
+                "INSERT INTO m365_signatures (application, service_account, at)"
+                " SELECT $1, $2, now() - interval '10 minutes' FROM generate_series(1, 50)",
+                app,
+                who,
+            )
+            kw = {**KW, "rate_application": 3, "rate_caller": 3}
+            first = await store.record_attempt("s", app, who, **kw)
+            assert not first.limited
+            assert (first.application_rate, first.caller_rate) == (1, 1)  # the rate: this one only
+            assert (first.application_ceiling, first.caller_ceiling) == (51, 51)  # the hour: 50 + 1
+            # the ceiling refuses by its own count, as a person's attempts are
+            kw = {**KW, "rate_application": 100, "rate_caller": 100}
+            by_app = await store.record_attempt("s", app, who, refuse_above=(52, 1000), **kw)
+            assert not by_app.limited  # 51 in the hour, the 50 of 90 minutes ago do not count
+            by_app = await store.record_attempt("s", app, who, refuse_above=(52, 1000), **kw)
+            assert by_app.limited and by_app.reason == "application_hour"
+            by_caller = await store.record_attempt(
+                "s", f"x-{tag}", who, refuse_above=(1000, 52), **kw
+            )
+            assert by_caller.limited and by_caller.reason == "person_hour"
+            ok = await store.record_attempt("s", f"y-{tag}", f"z-{tag}", refuse_above=(1, 1), **kw)
+            assert not ok.limited  # nothing of its own in the window
+        finally:
+            await store.drop_attempts([who, f"z-{tag}"])
+            await store.pool.close()
+
+    asyncio.run(go())

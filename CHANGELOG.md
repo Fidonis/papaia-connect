@@ -12,7 +12,7 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Changed
 
-- The add-on of the target m365 is named `m365-connect`, as an add-on installed from a catalog brings its names: the service is `m365-connect`, its service account `svc-m365-connect-graph` and the subject of the certificates `m365-connect-<application>`. The service account is read from the installation register of the core and needs no entry in the register of the kit. The service account of the add-on may hold its service (`CONNECT_HOLD_CALLERS=service:svc-m365-connect-graph=m365-connect`); only a person with `connect-admin` releases it.
+- The add-on of the target m365 is named `m365-connect`, as an add-on installed from a catalog brings its names: the service is `m365-connect`, its service account `svc-m365-connect-graph` and the subject of the certificates `m365-connect-<application>`. The service account is read from the installation register of the core and needs no entry in the register of the kit. The service account of the add-on may hold its service (`CONNECT_HOLD_CALLERS=admin,service:svc-m365-connect-graph=m365-connect`); only a person with `connect-admin` releases it.
 
 - The signatures made for persons are counted apart from those of the teams, with a quota of
   their own (shown under `person:<id>`; a person past it gets `CONNECT-RATE`, no person can

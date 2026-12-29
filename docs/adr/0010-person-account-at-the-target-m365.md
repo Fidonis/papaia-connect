@@ -181,8 +181,10 @@ process, and that a compromised add-on still gets, per person it can name, acces
 tokens with all permissions the person consented to for the application. Narrowing
 that is a separate decision (question 2). B has two further costs: Connect now parses
 responses from Microsoft, a new input surface in the process that holds the keys, and
-proxy and TLS settings of the outbound route belong to the operation of Connect (the
-operator guide states them). The decision is for a person.
+the outbound route has to be made: today Connect's network is not internal and has no
+limit, so the core has to give Connect a source in the single exit and limit it to the
+one host; proxy and TLS settings of that route belong to that change and to the
+operation of Connect (the operator guide states them). The decision is for a person.
 
 ### If A is chosen
 
@@ -235,7 +237,7 @@ These hold in every variant.
    delete the token in the same step. A connection nobody confirmed ends after a few days
    with its token. **The maximum age of a connection** by data profile (0007 number 8:
    off in the standard profile, 90 days under a data profile, 30 under `kritis`) is a
-   separate rule, **not built and not decided here** (question 7).
+   separate rule, decided on 2026-12-29 (decision 7 below) and **not built yet**.
 6. **`lock`.** The operator's `lock` deletes every refresh token of every person, ends
    open processes, holds the service and sets a flag that only `resume` clears; the
    release of the service hold does not clear it. In A it stops the signing but cannot
@@ -292,8 +294,10 @@ These answer the questions for the decision maker above. The status of this ADR 
 decision.
 
 1. **Variant B** (question 1). Connect redeems the refresh token, and the add-on gets
-   only short-lived access tokens. Reason: rotation, lease and generation stay in one
-   place, no second holder of a 90-day secret exists, and fewer places have to be kept
+   only short-lived access tokens. *Decided; built in part:* Connect redeems and rotates
+   the token, but no route hands an access token to the add-on yet
+   (`PersonConnections.access_token` has no caller). Reason: rotation, lease and
+   generation stay in one place, no second holder of a 90-day secret exists, and fewer places have to be kept
    clean. *Reservation:* if Microsoft does not accept the assertion in the refresh
    grant (open question 1), B stays, with a client secret of the person application
    that is held in Connect; ADR 0004 is then amended, because it builds on no such
@@ -302,17 +306,22 @@ decision.
    one access token** (question 2); one application per class of rights is built only
    on demand. Reason: the cost of an application per class is not paid by a risk that
    is bounded by the life of one token.
-3. **Connect may reach exactly one host outbound, `login.microsoftonline.com`**
-   (question 3, ADR 0005 decision 7, way 1). Reason: the redemption of the code needs it
+3. **Connect may reach exactly one host towards the internet,
+   `login.microsoftonline.com`** (question 3, ADR 0005 decision 7, way 1; the identity
+   provider of the platform is an internal peer, not a second outside host). *Decided,
+   not built:* the limit needs a change in the core (ADR 0005 decision 7, way 1).
+   Reason: the redemption of the code needs it
    in every variant, and B adds no further host.
-4. **`cp1` is off by default** (question 4). Reason: with `cp1` an access token lives up
+4. **`cp1` is off by default** (question 4); there is no switch today and Connect
+   never asks for it, so it is off because it does not exist. Reason: with `cp1` an access token lives up
    to 28 hours and cannot be recalled, which would remove most of the gain of B.
-5. **Guests are refused** (question 5). Reason: neither continuous access evaluation
+5. **Guests are refused by default** (question 5); `CONNECT_M365_ALLOW_GUESTS=1` is an
+   opt-in that exists today. Reason: neither continuous access evaluation
    nor the revocation of sessions reaches them.
 6. **After a lock, persons do not connect again by themselves** (question 6); nothing
    connects until the operator has resumed. Reason: a lock is an emergency stop, and an
    automatic return would undo it.
-7. **Maximum age of a connection** (question 7): off by default; 90 days under a data
+7. **Maximum age of a connection** (question 7; decided, not built): off by default; 90 days under a data
    profile, 30 days under `kritis`. Reason: the pattern of ADR 0002 for mandates; the
    standard installation keeps the inactivity rule of rule 5 only.
 8. **Backups** (question 8): the operator guide recommends keeping database backups at

@@ -51,8 +51,9 @@ yet unless it says it does.** What the code has today:
   (`CONNECT_SERVICE_CLIENTS`). The kit's register of names lists it with owner
   `papaia-rag`, the module name of the core profile of the ingester, which has
   no repository (`contract/names.md`, `papaia_kit/names/_data.py`,
-  `_SERVICE_ACCOUNTS`, kit 0.5.0). The register lists no account for
-  Microsoft 365.
+  `_SERVICE_ACCOUNTS`, kit 0.5.0; kit 0.6.0 is the same here). The register lists no
+  account for Microsoft 365; accounts of add-ons come from the installation register
+  that Connect 0.3.0 and later reads.
 
 What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 
@@ -277,17 +278,27 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
    add-on in its installation register (`names-installation.json`, mounted
    read-only at `/etc/papaia/names`) and the registry reads it once at start
    (ADR 0003, addendum of 2026-12-24). The loader of the kit accepts an entry only
-   in the namespace of its add-on: `svc-<namespace>-<purpose>` for a service
+   in a namespace that fits its owner: `svc-<namespace>-<purpose>` for a service
    account, `mcp-<namespace>` for an audience, never a name or module of the
-   platform. The registry then accepts the service account of an installed add-on
+   platform. The spelling alone does not bind the registry: it relies on the owner
+   of the entry. The registry then accepts the service account of an installed add-on
    only for the service that bears the add-on's name (`belongs_to`,
    `service_accounts.py`): `svc-m365-connect-graph` belongs to `m365-connect` and to
    no other service, and no account of another add-on or of the platform can be
    mapped to it. The installation sets `CONNECT_SERVICE_CLIENTS` to contain
    `svc-m365-connect-graph=m365-connect`, and `CONNECT_PERSON_TOKEN_SERVICES`
    contains `m365-connect`, so the service never receives the account of a person
-   (the setting ADR 0003 names). The registry needs no change for this; the add-on
-   declares the account in its manifest.
+   (the setting ADR 0003 names). The registry needs no new mechanism for this (only
+   the name constant and the certificate subject changed); the add-on declares the
+   account in its manifest.
+
+   What this needs from the core, as the core stands on 2026-12-29: Connect 0.3.0 or
+   later has to be part of the core release that installs the add-on, and the core
+   has to let the add-on's service account obtain a token for the audience of this
+   registry. Today the core keeps no audience outside its own namespace for the
+   service account of an add-on, so the account does not reach this registry until
+   the core changes (an exception for this registry, a pairing the operator
+   confirms, or an account of the core's own). This repository cannot supply that.
 
    What the registry checks is who asks (the token of that service account,
    `owning`, `api.py`), whose account it is, that the target is approved,
@@ -309,7 +320,7 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
      holds the service **by itself** (`service.held` in the journal, the
      reason names the ceiling), and only a `connect-admin` releases it.
    Security goes before availability here, and the consequence is this: a hold
-   of the service `m365` stops signatures for every application of the
+   of the service `m365-connect` stops signatures for every application of the
    installation. One installation serves one customer, so that is the whole
    Microsoft 365 connection of that customer, and it stays down until a person
    releases it by hand. If personal accounts are later fetched through the
@@ -498,8 +509,11 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     `_key_check_failures_total`, `_key_check_ok`, `_token_renew_failures_total`,
     `_token_ttl_seconds`, `_certificate_days_left{application}`. A certificate with
     thirty days left or fewer is logged as a warning every five minutes.
-    *Amended 2026-12-29:* `/metrics` is for the internal network only and carries
-    neither content nor addresses, only counts and registry ids. Reason: the
+    *Amended 2026-12-29:* the metrics carry neither content nor addresses, only counts
+    and registry ids (a test holds this). The registry does not authenticate
+    `/metrics` and serves it on the port of the API, which also carries the routes a
+    browser uses; keeping `/metrics` inside the internal network is therefore a duty of
+    the installation: the proxy must not forward it to the outside. Reason: the
     figures serve the operation and must not become a second place where mailboxes
     or persons can be read.
     `deploy/alerts/m365.rules.yaml` holds example alert rules.
@@ -521,8 +535,10 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     the role `connect-admin`.
 
     *Amended 2026-12-29:* the add-on's own service account,
-    `svc-m365-connect-graph`, may hold the service `m365-connect` (entry
-    `service:svc-m365-connect-graph=m365-connect`); only a person with
+    `svc-m365-connect-graph`, may hold the service `m365-connect` once the
+    installation lists it in `CONNECT_HOLD_CALLERS` (entry
+    `service:svc-m365-connect-graph=m365-connect`, next to `admin`; the default stays
+    `admin` alone, and without the entry the account holds nothing); only a person with
     `connect-admin` releases it, and there is no new kind of caller. Reason: a hold
     needs no proof and a release does, so the account that notices a misuse may stop
     it at once and cannot undo that. This answers open question 3.
@@ -579,7 +595,9 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
    larger than 2048 bits in both providers.
 3. **How does a tool of the add-on on the host call the hold route?**
    *Answered 2026-12-29:* with the token of the add-on's own service account,
-   `svc-m365-connect-graph`, which decision 20 allows to hold its one service; only a
+   `svc-m365-connect-graph`, which decision 20 allows to hold its one service once the
+   installation has listed it in `CONNECT_HOLD_CALLERS` (without the entry nobody but a
+   person holds); only a
    person releases, and there is no new kind of caller. Reason: a hold needs no
    proof and a release does. Earlier text: the route needs the role `connect-admin`,
    which a person has; a tool on the host has no person's token, and which identity
@@ -641,9 +659,11 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
   required), and the four enums; the German operator pages next
   to `konten-fuer-dienste.md`, including who releases a held service.
 - **Before this ADR is accepted:** the answers to Open questions 1 and 2.
-- **Outside this repository:** the register entry and the declaring module in
-  the kit and the releases of decision 7: kit, core with its new snapshot,
-  registry. The add-on has its own ADR 0001.
+- **Outside this repository:** a core release that ships this version of the
+  registry, and the change in the core that lets the add-on's service account obtain
+  a token for the audience of the registry (decision 7). The operator variables
+  (`CONNECT_SERVICE_CLIENTS`, `CONNECT_PERSON_TOKEN_SERVICES`, `CONNECT_HOLD_CALLERS`)
+  belong to the installation guide of the add-on. The add-on has its own ADR 0001.
 - **A compromised add-on** can obtain assertions for its application, up to
   the ceiling, and each buys a token for its lifetime. What it can reach with
   them is limited by the customer's side of Microsoft, not by the registry.

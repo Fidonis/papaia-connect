@@ -113,9 +113,9 @@ retention of 180 days by default (`docs/betrieb/journal-aufbewahrung.md`).
 8. **A maximum age of a connection** (a variable of the installation; default
    off in `standard`, 90 days under a data profile (ADR 0009), 30 days under
    `kritis`, the pattern of ADR 0002 for mandates): after it the person has to
-   connect again even if the token is alive. *Decided 2026-12-29: default off in
-   `standard`, 90 days under a data profile, 30 days under `kritis` (ADR 0010). Reason:
-   the pattern of ADR 0002.*
+   connect again even if the token is alive. *Decided 2026-12-29, not built yet:
+   default off in `standard`, 90 days under a data profile, 30 days under `kritis`
+   (ADR 0010). Reason: the pattern of ADR 0002.*
 
 ### Ways to end a connection
 
@@ -159,8 +159,9 @@ retention of 180 days by default (`docs/betrieb/journal-aufbewahrung.md`).
     grants to `locked`, and writes one journal entry with the counts. It needs no
     person's token and no route, which also answers for this part the question of
     ADR 0004 (open question 3) of which identity the lock uses: the operator name
-    given to a command on the host. The hold route and the identity `papaia-ctl
-    m365 lock` uses for the **hold** stay as ADR 0004 left them. After `lock` every
+    given to a command on the host. The hold route and the caller that may use it
+    stay as ADR 0004 decision 20 has them (a person with `connect-admin`, and the
+    add-on's own service account where the installation lists it). After `lock` every
     person has to connect again, and **no connection of any kind starts until the
     operator releases it**: `lock` sets a persistent flag, the start route and the
     callback refuse while it is set (also mode B and a person's own start), and only

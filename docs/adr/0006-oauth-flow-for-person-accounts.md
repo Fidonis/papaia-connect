@@ -32,8 +32,11 @@ What the documentation says and this ADR relies on (references at the end):
   for the application and the permissions; an administrator can consent for the
   whole organisation and can require assignment of users to the application.
 
-The registry has an API behind the platform's proxy and no pages of its own; a
-person's browser reaches it only through the Me area and the proxy. The person
+The registry has an API and no pages of its own. Today the platform's proxy does not
+serve it and it has no host port: the Me area reaches it from the server side over the
+connect network with mutual TLS, and add-ons that attach to it reach it too. A
+person's browser cannot reach it directly today; this flow assumes a public host for
+the registry that the core would have to provide. The person
 is known to the registry through the platform's identity provider (the
 Keycloak subject), not through Microsoft.
 
@@ -122,7 +125,8 @@ Keycloak subject), not through Microsoft.
    response to a navigation to the registry's own host, whether or not that host is
    the host of the interface; `SameSite=Lax` sends it on the top-level `GET` that
    brings the browser back. The registry's public host must be reachable by the
-   person's browser, which the redirect URI requires anyway. The cookie is deleted
+   person's browser, which the redirect URI requires anyway; no such host exists in
+   the core today (open question 2). The cookie is deleted
    at the callback.
 
 5. **Which `tid` and `oid` are expected.** The id token is validated: signature
@@ -327,14 +331,17 @@ Keycloak subject), not through Microsoft.
    and does its single sign-on session last long enough for `prompt=none` to be the
    normal case? If not, the fallback of the alternatives (links only) applies.
 2. **Does the platform's proxy serve the registry's public host and path to a
-   browser** (the start navigation and the callback)? Expected yes; the redirect
-   URI needs it.
+   browser** (the start navigation and the callback)? **No, today:** the registry is
+   no host of the proxy and has no host port. The core has to add a proxy host and
+   the public URL setting for the registry, or forward through the public URL of the
+   Me area; the redirect URI needs one of them.
 3. **Where does the expected `oid` come from** when the identity provider knows
    the link: a claim in the person's token, or a read of the identity provider?
    Depends on the federation (ADR 0008).
 4. **Is the id token of the code redemption signed with a key set the registry can
    fetch from the one host,** and does the egress of ADR 0005 decision 7 cover that
-   path? Expected yes; not yet shown.
+   path? The key set of a tenant lies on `login.microsoftonline.com` too, so one host
+   covers it once the core limits the exit to that host; today there is no limit.
 5. **Which of the permission classes need administrator consent** in a customer's
    tenant, and which does the customer want to allow? Read at set-up.
 6. **Does the id token of a guest carry an `idp` that differs from the issuer?**

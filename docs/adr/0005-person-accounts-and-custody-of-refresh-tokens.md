@@ -68,7 +68,9 @@ speaks to the sign-in endpoint with it.
    A below); the reasons and the price are in the comparison.
    *Decided 2026-12-29: variant B stays, with the reservation of ADR 0010 (decisions of
    2026-12-29, number 1): a client secret of the person application if Microsoft does
-   not accept the assertion in the refresh grant.*
+   not accept the assertion in the refresh grant. Decided, not built in full: Connect
+   redeems the refresh token (`PersonConnections.access_token`), but no route hands an
+   access token to the add-on yet.*
 
 2. **A separate Microsoft application for person accounts.** The record
    `Application` of ADR 0004 decision 2 gets a kind, `team` or `person`
@@ -116,7 +118,7 @@ speaks to the sign-in endpoint with it.
    that holds a token for `mail.read` can use it for everything the person
    consented to, for the life of that token. This is the central exposure of the
    design and decision 10 names the choices that reduce it.
-5. **No mandate for person accounts of `m365`.** `m365` stays in
+5. **No mandate for person accounts of `m365-connect`.** `m365-connect` stays in
    `CONNECT_PERSON_TOKEN_SERVICES` (ADR 0004 decision 7). The sentence of that
    decision "the service never receives the account of a person" is read as
    "never without the person's token"; a call as the person through the gate is
@@ -147,9 +149,11 @@ speaks to the sign-in endpoint with it.
      place where the refresh tokens of all persons and the key of the person
      application meet, with a way out to the internet (limited to one host, but a
      way out); a compromise of the Connect process yields all of it at once. The
-     core has to give a core module an exit (the single exit `papaia-egress` lists
-     hosts per add-on today, not per core service), which is outside this
-     repository.
+     core has to give Connect a limited exit. Core services can be sources of the
+     single exit `papaia-egress` through code in the core (the audit service is one),
+     so a source for Connect follows that pattern. Today Connect is no source and its
+     network is not internal, so it has no limit at all; "exactly one host" needs that
+     core change, which is outside this repository.
    - **Way 2: variant D.** A second process of the core, built from the same image,
      holds the egress and the person application's key and does the exchanges;
      the registry itself stays without outbound connections. Price: the process
@@ -176,7 +180,8 @@ speaks to the sign-in endpoint with it.
    `cp1` only when the add-on handles challenges end to end and the customer wants
    faster revocation at the price of longer-lived tokens in the add-on's memory.
    Guest accounts are not covered by continuous access evaluation either way (ADR
-   0006 decision 10). *Decided 2026-12-29: `cp1` is off by default (ADR 0010).*
+   0006 decision 10). *Decided 2026-12-29: `cp1` is off by default (ADR 0010); there
+   is no switch for it, Connect never asks for it.*
 
 10. **Choosing how much a compromised add-on may get.** Three ways, from least to
     most work: (B) as designed, with the registry rule of decision 4, one-hour
@@ -377,8 +382,8 @@ the only real stop of a stolen chain in the operator guide.
 7. **Maximum age of a connection:** off in the standard profile, 90 days under a data
    profile, 30 under `kritis` (ADR 0007 decision 8, ADR 0009).
 8. **Start and callback on the same host as the interface:** not needed with the
-   start by navigation proposed in ADR 0006; confirm that the platform's proxy
-   serves the registry's public host for a browser.
+   start by navigation proposed in ADR 0006; the platform's proxy does **not** serve
+   the registry's public host for a browser today (see ADR 0006, open question 2).
 9. **Unattended use of a person account:** no (decision 5).
 10. **The basis for mode B and the federation direction** (ADR 0008).
 

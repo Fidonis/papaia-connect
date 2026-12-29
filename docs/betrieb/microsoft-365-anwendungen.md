@@ -20,6 +20,11 @@ Der Client `svc-m365-connect-graph` darf in `CONNECT_SERVICE_CLIENTS` nur dem Di
 Installationsregister nicht da oder führt es den Client nicht, weist das Register den Eintrag
 ab und **der ganze Dienst startet nicht**; trägt man ihn nicht ein, bekommt das Add-on 401.
 
+Voraussetzung im Core: Das Dienstkonto braucht ein Token für die Zielgruppe des Registers.
+Heute behält der Core einem Dienstkonto eines Add-ons keine Zielgruppe außerhalb des eigenen
+Namensraums; das Konto erreicht das Register daher erst nach einer Änderung im Core. Ebenso
+muss der Core ein Register einbinden, das Connect 0.3.0 oder neuer ist.
+
 ## Einrichten, in dieser Reihenfolge
 
 1. **Ziel anlegen und freigeben** (Protokoll `m365`, Host
@@ -348,7 +353,10 @@ als Halt. Der Ordner wird nur gelesen, wenn das Ziel `m365` benutzt wird.
   kein Mandant, kein Postfach.
 - Der Dienst `m365-connect` liest `jti` und Zeit seiner eigenen Signaturen über
   `POST /api/v1/use/own/signatures` und vergleicht sie mit seinen Entscheidungen.
-- Metriken unter `/metrics`: `connect_m365_signing_configured`,
+- Metriken unter `/metrics` (ohne Anmeldung, auf dem Port der API, auf dem auch die Routen
+  für den Browser liegen): **Pflicht der Installation** ist, dass der Proxy `/metrics` nicht nach
+  außen leitet. Die Metriken tragen keine Inhalte und keine Adressen, nur Zähler,
+  Fehlercodes und Ids des Registers (ein Test hält das fest). Namen: `connect_m365_signing_configured`,
   `connect_m365_assertions_handed_total`, `connect_m365_refusals_total{code}`, `connect_m365_rate_refusals_total`,
   `connect_m365_key_service_failures_total`, `connect_m365_key_check_failures_total`,
   `connect_m365_key_check_ok`, `connect_m365_token_renew_failures_total`,

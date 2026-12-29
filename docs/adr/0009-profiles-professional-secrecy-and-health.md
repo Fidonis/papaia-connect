@@ -79,7 +79,9 @@ module).
    registry does and (a) for the rest, which the core decides (open question 1).
    *Decided 2026-12-29: variant (c); the core gets no new profile variable, and the
    data profile follows from `max_class` of the `m365` target. Reason: it needs no
-   second variable in the core and covers what the registry decides itself.*
+   second variable in the core and covers what the registry decides itself. Decided,
+   not built: the registry derives nothing from `max_class` yet (no refusal of modes B
+   and C, no shorter age by class).*
 
 2. **What a data profile sets, by owner.**
 
@@ -90,7 +92,7 @@ module).
    | No message content in model logs | core | already so; the profile pins it and refuses an override | `model-gateway.md` |
    | Mode C is refused | registry | start of a flow, setting of a mode | this ADR, ADR 0008 |
    | Mode B only with an agreement with the employee representatives (health) and with the first notice (both) | registry records, core shows | ADR 0008 decision 3 | this ADR |
-   | Person accounts are never used without the person | registry | `m365` stays in `CONNECT_PERSON_TOKEN_SERVICES` | ADR 0005 decision 5 |
+   | Person accounts are never used without the person | registry | `m365-connect` stays in `CONNECT_PERSON_TOKEN_SERVICES` | ADR 0005 decision 5 |
    | Shorter maximum age of a connection | registry | ADR 0007 decision 8; proposal: 90 days under a data profile, 30 under `kritis`; not set in the standard profile (ADR 0007 decision 8 agrees) | pattern of ADR 0002 |
    | Sending needs a second person or the sender's confirmation | add-on and flow | `papaia-confirm` exists; the add-on has no send yet | not evidenced for this connection |
    | Messages carrying a blocked label do not go to models | add-on | needs the label of a message | not evidenced; open question 3 |

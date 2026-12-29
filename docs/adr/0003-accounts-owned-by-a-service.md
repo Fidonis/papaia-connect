@@ -119,3 +119,11 @@ configuration still maps the service. Accounts of a service account name
 their service (set when they are added and never changed), so the command
 needs no list of accounts and no register; a reinstalled add-on of the same
 name starts without them.
+
+**The connection of a person to an add-on's service.** The rule that an add-on's
+service is never chosen for a person concerns accounts added without a list of
+services. The connection of a person to Microsoft 365 (ADR 0006) is the person's own,
+explicit act: the person starts it, and the account it creates names the service
+`m365-connect`. A second protection stays in force: the service is listed in
+`CONNECT_PERSON_TOKEN_SERVICES`, so it never receives the account of a person
+without that person's token.

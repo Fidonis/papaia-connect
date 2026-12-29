@@ -36,7 +36,10 @@ Der Start der Verbindung und der Rückweg liegen auf **demselben Host** wie die 
 Adresse des Registers; dieser Host muss für den Browser der Person erreichbar sein. Die drei
 Browser-Routen (`.../connect/start`, `.../connect/session`, `.../connect/callback`) tragen
 kein Bearer-Token und sind keine Operationen des Katalogs; der Proxy muss sie ohne
-Anmeldung durchlassen. Ihre Query (Ticket, State, Code) steht in keinem Log.
+Anmeldung durchlassen. Einen solchen Proxy-Host für das Register stellt der Core heute
+nicht bereit: Das Register ist kein Host des Proxys und hat keinen Host-Port, der
+Browser erreicht es also nicht. Der Host ist eine Voraussetzung, die der Core schaffen
+muss (siehe ADR 0006, offene Frage 2). Ihre Query (Ticket, State, Code) steht in keinem Log.
 
 ## Anwendung für Personen
 
@@ -95,8 +98,11 @@ mit `CONNECT-STATE`; die Grenze je Person und Stunde meldet `CONNECT-RATE`. Jede
 die das Register für eine Person signiert, steht mit ihrer `jti` im Journal
 (`m365.assertion.signed`: Anwendung, `jti`, Schlüssel, Version, Verfahren und, wo es sie
 gibt, das Konto), wie beim Konto eines Dienstes.
-Die Übergabe eines Zugangstokens an einen Aufrufer gibt es **nicht**; wer das Token einlöst
-und in welcher Form es das Register verlässt, ist offen und hier nicht festgelegt.
+Das Register löst das Refresh-Token selbst ein und behält es (Variante B, ADR 0010,
+entschieden am 2026-12-29); das Add-on soll nur kurzlebige Zugangstokens bekommen. Die
+Übergabe eines Zugangstokens an einen Aufrufer ist **entschieden, aber noch nicht gebaut**:
+Es gibt keine Route dafür, und `PersonConnections.access_token` hat keinen Aufrufer. Wer das
+Token anfragen darf und in welcher Form es das Register verlässt, legt erst diese Route fest.
 
 ## Die Verbindung gehört ihrer Person
 
@@ -154,7 +160,9 @@ GUID ist) und mit dem Identitätsdienst der Plattform. Er übernimmt **keine** P
 Zertifikatseinstellungen aus der Umgebung (`trust_env` aus) und folgt keinen Weiterleitungen.
 Das Netz des Registers muss diese beiden Ziele daher direkt oder über eine ausdrückliche
 Regel der Plattform erreichen; ein Pflicht-Proxy der Umgebung wird nicht stillschweigend
-benutzt.
+benutzt. Das Register selbst begrenzt den Verkehr nicht: Dass es im Internet nur
+`login.microsoftonline.com` erreicht (ADR 0010, entschieden, noch nicht gebaut), setzt eine
+Begrenzung im Core voraus; sein Netz ist heute nicht abgeschottet.
 
 ## Auskunft und Export
 

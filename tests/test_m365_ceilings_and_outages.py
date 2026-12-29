@@ -8,6 +8,7 @@ from typing import Any
 
 import jwt
 import pytest
+from api_client import fresh_nonce
 from cryptography.hazmat.primitives.asymmetric import rsa
 from m365_world import OTHER, SVC, World, callers, installed_names
 from test_m365_handover import make
@@ -90,7 +91,7 @@ def test_a_hold_set_before_the_signature_stops_it_and_one_set_during_it_leaves_a
         return {SERVICE} if w.assertions() else set()
 
     w.store.holds = held_after_signing  # type: ignore[method-assign]
-    r, _ = w.use_own(account, nonce="n-2")
+    r, _ = w.use_own(account, nonce=fresh_nonce())
     assert r.json()["code"] == "CONNECT-SERVICE-HELD" and len(w.assertions()) == 1
     assert w.journal("m365.assertion.refused")[-1].facts["jti"]  # signed, discarded, recorded
 

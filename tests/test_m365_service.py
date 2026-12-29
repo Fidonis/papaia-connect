@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from api_client import fresh_nonce
 from m365_world import CLIENT, DRIVE, FOLDER, SITE, SVC, TENANT, World
 from memory_keys import MemoryRsa
 
@@ -181,7 +182,7 @@ def test_the_first_application_made_at_run_time_gets_its_signing_on_the_first_us
     account = w.account(target, app)
     assert calls == []
     assert w.use_own(account)[0].status_code == 200
-    assert w.use_own(account, nonce="n-2")[0].status_code == 200
+    assert w.use_own(account, nonce=fresh_nonce())[0].status_code == 200
     assert calls == [1]  # built once, with the same checks as at the start
 
 
@@ -283,7 +284,8 @@ def test_the_metrics_name_registry_ids_and_counts_only_and_warn_of_an_ending_cer
     w.key(app)
     account = w.account(target, app)
     w.use_own(account)
-    w.use_own(account, nonce="n-2")  # refused by the rate
+    refused, _ = w.use_own(account, nonce=fresh_nonce())
+    assert refused.json()["code"] == "CONNECT-RATE"  # by the rate, not by the nonce
     w.rsa.down = True
     text = w.call("GET", "/metrics", "dora").text
     assert "connect_m365_assertions_handed_total 1" in text
@@ -308,7 +310,8 @@ def test_the_metrics_hold_no_content_and_no_address(
     w.key(app)
     account = w.account(target, app)
     w.use_own(account)
-    w.use_own(account, nonce="n-2")  # refused by the rate
+    refused, _ = w.use_own(account, nonce=fresh_nonce())
+    assert refused.json()["code"] == "CONNECT-RATE"  # by the rate, not by the nonce
     text = w.call("GET", "/metrics", "dora").text
     # nothing a customer released or a person is named: no mailbox, tenant, client, site,
     # drive, folder, person or service account

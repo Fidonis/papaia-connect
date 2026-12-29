@@ -335,7 +335,8 @@ class Store(Protocol):
         self, account_id: str, generation: int, lease_id: str | None, state: str
     ) -> bool:
         """Move an `active` grant to `reconnect` or `locked` and delete its token, in one step;
-        only while the generation (and, when given, the lease) still stand."""
+        only while the generation (and, when given, the lease) still stand. Any other state is
+        a programming error (`ValueError`), and nothing changes."""
         ...
 
     async def swap_envelope(self, old: Envelope, new: Envelope) -> bool:

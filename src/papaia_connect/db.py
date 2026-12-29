@@ -34,7 +34,7 @@ from papaia_connect.model import (
     Target,
     chained,
 )
-from papaia_connect.person_model import PENDING_FIELDS, PENDING_KEYS, Grant, Pending
+from papaia_connect.person_model import END_STATES, PENDING_FIELDS, PENDING_KEYS, Grant, Pending
 from papaia_connect.store import Attempts, now
 
 MIGRATIONS = "papaia_connect.migrations"
@@ -1073,6 +1073,8 @@ class DbStore:
     async def end_grant(
         self, account_id: str, generation: int, lease_id: str | None, state: str
     ) -> bool:
+        if state not in END_STATES:
+            raise ValueError("end state")  # noqa: TRY003 - a programming error
         async with self.atomic():
             done = await self._db().execute(
                 "UPDATE m365_person_grants SET state = $4, lease_id = NULL, lease_until = NULL"

@@ -8,6 +8,8 @@ from papaia_connect.crypto import Envelope
 
 PHASES = ("ticket", "session", "checking", "microsoft")
 GRANT_STATES = ("pending-confirm", "active", "reconnect", "locked")
+# The states an `active` connection is ended into; its token goes with it.
+END_STATES = ("reconnect", "locked")
 
 
 @dataclass(frozen=True)

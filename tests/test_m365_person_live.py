@@ -29,7 +29,7 @@ from papaia_connect.crypto import MasterKeys, seal_values
 from papaia_connect.db import DbStore, migrate
 from papaia_connect.keyceremony import Ceremony
 from papaia_connect.m365 import Quota, Signing
-from papaia_connect.model import Account, Person, RegistryError
+from papaia_connect.model import CONSENT_MISSING, Account, Person, RegistryError
 from papaia_connect.person_config import PersonsConfig
 from papaia_connect.person_connections import PersonConnections
 from papaia_connect.person_model import Grant
@@ -282,6 +282,126 @@ def test_the_lock_and_a_new_connection_never_leave_a_live_token_behind(
             await store.delete_account(account.id)
         await store.drop_hold("m365")
         await store.pool.close()
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_two_callbacks_with_one_microsoft_account_at_once_make_exactly_one_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        first, second, oid = person(), person(), str(uuid.uuid4())
+        calls = [
+            await rig.prepare(first, oid, replica=0),
+            await rig.prepare(second, oid, replica=1),
+        ]
+        words = await asyncio.gather(*[call() for call in calls])
+        assert sorted(words) == ["confirm", "forbidden"], words
+        store = rig.stores[0]
+        made = [g for g in await store.grants() if g.oid == oid]
+        assert len(made) == 1
+        loser = second if made[0].person == first else first
+        # The refused one left nothing behind: no grant, no account, no sealed token.
+        assert await store.grant_of(loser, rig.application) is None
+        assert [a for a in await store.accounts() if a.owner == f"person:{loser}"] == []
+        assert await store.pending_of(loser) == 0
+        assert await store.envelope(made[0].account_id) is not None
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_two_flows_of_one_person_at_once_end_in_one_connection_and_one_renewal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        anna, oid = person(), str(uuid.uuid4())
+        store = rig.stores[0]
+        # A new connection: the second start replaces the process of the first.
+        first = await rig.prepare(anna, oid, replica=0)
+        second = await rig.prepare(anna, oid, replica=1)
+        words = await asyncio.gather(first(), second())
+        assert sorted(words) == ["confirm", "invalid"], words
+        [made] = [g for g in await store.grants() if g.person == anna]
+        assert made.generation == 1 and await store.pending_of(anna) == 0
+        # A renewal: of two flows at once one ends the connection once more, the other is void.
+        again = await rig.prepare(anna, oid, replica=0)
+        and_again = await rig.prepare(anna, oid, replica=1)
+        words = await asyncio.gather(again(), and_again())
+        assert sorted(words) == ["confirm", "invalid"], words
+        [renewed] = [g for g in await store.grants() if g.person == anna]
+        assert renewed.account_id == made.account_id and renewed.generation == 2
+        assert len([a for a in await store.accounts() if a.owner == f"person:{anna}"]) == 1
+        assert await store.envelope(made.account_id) is not None
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_the_lock_during_an_exchange_leaves_no_token_and_no_active_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        anna = person()
+        assert await rig.flow(anna, str(uuid.uuid4())) == "confirm"
+        account = await rig.account_of(anna)
+        await rig.persons[0].confirm(Person(anna, frozenset()), account)
+        owner = await DbStore.connect(DSN)
+        try:
+            rig.replica.gate = asyncio.Event()
+            exchange = asyncio.create_task(rig.persons[0].access_token(anna, account))
+            while rig.replica.entered < 1:  # noqa: ASYNC110 - the exchange has no event to wait for
+                await asyncio.sleep(0.01)
+            # The operator locks on the owner's login while the sign-in service holds the call.
+            await person_lock.lock(owner, ephemeral_signer(), operator="ops", reason="x", now=1.0)
+            rig.replica.gate.set()
+            [answer] = await asyncio.gather(exchange, return_exceptions=True)
+            assert getattr(answer, "code", None) == CONSENT_MISSING, answer
+            grant = await owner.grant(account)
+            assert grant is not None and grant.state == "locked" and not grant.lease_id
+            assert await owner.envelope(account) is None  # no token, not the old and not the new
+            assert [g for g in await owner.grants() if g.state == "active"] == []
+        finally:
+            await owner.set_person_lock(False, "ops", "done", 2.0)
+            await owner.drop_hold("m365")
+            await owner.pool.close()
+
+    run(tmp_path, monkeypatch, body)
+
+
+def test_a_confirmation_and_the_lock_at_once_end_locked_and_confirm_nothing_afterwards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        anna = person()
+        assert await rig.flow(anna, str(uuid.uuid4())) == "confirm"
+        account = await rig.account_of(anna)
+        store, owner = rig.stores[0], await DbStore.connect(DSN)
+        locked = asyncio.Event()
+        real = store.confirm_grant
+
+        async def after_the_lock(account_id: str) -> bool:
+            await locked.wait()  # the confirmation has read the connection; the lock commits now
+            return await real(account_id)
+
+        store.confirm_grant = after_the_lock  # type: ignore[method-assign]
+        try:
+            confirming = asyncio.create_task(
+                rig.persons[0].confirm(Person(anna, frozenset()), account)
+            )
+            await asyncio.sleep(0.2)
+            await person_lock.lock(owner, ephemeral_signer(), operator="ops", reason="x", now=1.0)
+            locked.set()
+            outcome: Any = (await asyncio.gather(confirming, return_exceptions=True))[0]
+            assert getattr(outcome, "code", None) == "CONNECT-STATE", outcome
+            grant = await owner.grant(account)
+            assert grant is not None and grant.state == "locked" and not grant.confirmed
+            assert await owner.envelope(account) is None
+            entries = [e for e in await owner.journal() if e.kind == "m365.grant.confirmed"]
+            assert all(e.facts.get("account") != account for e in entries)
+        finally:
+            store.confirm_grant = real  # type: ignore[method-assign]
+            await owner.set_person_lock(False, "ops", "done", 2.0)
+            await owner.drop_hold("m365")
+            await owner.pool.close()
 
     run(tmp_path, monkeypatch, body)
 

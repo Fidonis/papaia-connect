@@ -3,6 +3,7 @@ against the in-memory store (unit tests) and against PostgreSQL (live tests)."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -305,3 +306,19 @@ async def an_identity_is_the_tenant_and_the_object_id(
     assert {g.person for g in await store.grants() if g.oid == oid} == {f"a-{tag}", f"b-{tag}"}
     for account in made:
         await store.delete_account(account.id)
+
+
+async def a_nonce_is_taken_once(stores: list[Any]) -> None:
+    """A client nonce is taken once within the time kept, also by many at once through every
+    connection to the store, and again once that time is over."""
+    digest = uuid.uuid4().hex
+    got = await asyncio.gather(
+        *[stores[i % len(stores)].take_nonce(digest, NOW, 100.0) for i in range(8)]
+    )
+    assert sorted(got) == [False] * 7 + [True]
+    assert not await stores[0].take_nonce(digest, NOW + 99, 100.0)
+    assert await stores[-1].take_nonce(digest, NOW + 101, 100.0)  # its time is over: taken anew
+    assert not await stores[0].take_nonce(digest, NOW + 102, 100.0)
+    assert await stores[0].purge_nonces(NOW + 200) >= 1
+    assert await stores[0].take_nonce(digest, NOW + 201, 100.0)
+    await stores[0].purge_nonces(NOW + 400)

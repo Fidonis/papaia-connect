@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from api_client import CALLERS, Client
+from api_client import CALLERS, Client, fresh_nonce
 from memory_store import MemoryStore
 from papaia_kit.audit import validate_event
 from papaia_kit.audit.outbox import outbox_ddl
@@ -26,7 +26,12 @@ CID = "X-Papaia-Correlation-Id"
 
 def use(c: Client, account: str, who: str = "flow", person: str = "anna", **kw: Any) -> Any:
     _, public = recipient_key()
-    body = {"person": person, "account": account, "public_key": public, "client_nonce": "n-1"}
+    body = {
+        "person": person,
+        "account": account,
+        "public_key": public,
+        "client_nonce": fresh_nonce(),
+    }
     if who.startswith("gate"):
         del body["person"]
     return c.call("POST", "/api/v1/use", who, json=body, **kw)

@@ -555,7 +555,9 @@ except ConnectError as refused:
   the run or turn); the person finds the uses under `GET /api/v1/me/uses`.
 - **Checked input.** `person`, `account`, `public_key` and `client_nonce` are
   texts within their limits; anything else is refused with
-  `CONNECT-INVALID` before an account is read.
+  `CONNECT-INVALID` before an account is read. A `client_nonce` is used once: the
+  registry keeps a digest of it for a day, and a second use is refused with
+  `CONNECT-INVALID`, so a request that was recorded cannot be put again.
 
 What a person sees and does when a service is refused (German):
 [`docs/betrieb/nutzung-durch-dienste.md`](docs/betrieb/nutzung-durch-dienste.md).

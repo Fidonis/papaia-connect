@@ -66,7 +66,8 @@ def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
             ANNA, t.id, label="Post", username="anna", secret={"password": "pw-db"}
         )
         private, public = recipient_key()
-        handed = await reg.use("flow", "anna", a.id, public, "n-db", actor="flow-control")
+        nonce = uuid.uuid4().hex
+        handed = await reg.use("flow", "anna", a.id, public, nonce, actor="flow-control")
         assert (
             open_sealed(
                 handed.sealed,
@@ -75,7 +76,7 @@ def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
                 service="flow",
                 account=a.id,
                 person="anna",
-                client_nonce="n-db",
+                client_nonce=nonce,
             )["values"]["password"]
             == "pw-db"
         )
@@ -85,7 +86,7 @@ def test_the_whole_way_through_the_database(tmp_path: Path) -> None:
         assert b"pw-db" not in bytes(raw)  # sealed at rest
         await reg.delete_account(ANNA, a.id)
         with pytest.raises(RegistryError):
-            await reg.use("flow", "anna", a.id, public, "n-db", actor="flow-control")
+            await reg.use("flow", "anna", a.id, public, uuid.uuid4().hex, actor="flow-control")
         before = len(await reg.journal())
         with pytest.raises(asyncpg.RaiseError):
             await store.pool.execute("DELETE FROM journal")  # refused by the trigger
@@ -456,7 +457,9 @@ def test_audit_rows_commit_with_the_change_and_leave_once_acknowledged(tmp_path:
         assert count >= 1 and retired == ["k1"]
         assert await store.audit_depth() == before + 1
         _, public = recipient_key()
-        assert (await reg.use("flow", "anna", a.id, public, "n-db", actor="flow-control")).reference
+        assert (
+            await reg.use("flow", "anna", a.id, public, uuid.uuid4().hex, actor="flow-control")
+        ).reference
 
         # A row written in a transaction that fails is gone with it, and its number too.
         last = await store.pool.fetchval("SELECT last_source_seq FROM audit_outbox_state")
@@ -567,22 +570,37 @@ def test_an_ended_mandate_stays_ended_in_the_database(tmp_path: Path) -> None:
             await reg.end_mandate(anna, account.id, "flow")
             await reg.seen(anna)  # the person's next request
             with pytest.raises(RegistryError) as seen:
-                await reg.use("flow", anna.subject, account.id, public, "n-1", actor=FLOW)
+                await reg.use(
+                    "flow", anna.subject, account.id, public, uuid.uuid4().hex, actor=FLOW
+                )
             assert seen.value.code == "CONNECT-CONSENT-MISSING"
-            await reg.use("flow", anna.subject, account.id, public, "n-2", by_person=True)
+            await reg.use(
+                "flow", anna.subject, account.id, public, uuid.uuid4().hex, by_person=True
+            )
             with pytest.raises(RegistryError) as used:
-                await reg.use("flow", anna.subject, account.id, public, "n-3", actor=FLOW)
+                await reg.use(
+                    "flow", anna.subject, account.id, public, uuid.uuid4().hex, actor=FLOW
+                )
             assert used.value.code == "CONNECT-CONSENT-MISSING"
             assert await reg.use(
-                "studio", anna.subject, account.id, public, "n-4", actor="svc-studio-notify"
+                "studio",
+                anna.subject,
+                account.id,
+                public,
+                uuid.uuid4().hex,
+                actor="svc-studio-notify",
             )
             # the same choice again keeps it ended; choosing the service anew gives one
             await reg.set_services(anna, account.id, ["studio", "flow"])
             with pytest.raises(RegistryError):
-                await reg.use("flow", anna.subject, account.id, public, "n-5", actor=FLOW)
+                await reg.use(
+                    "flow", anna.subject, account.id, public, uuid.uuid4().hex, actor=FLOW
+                )
             await reg.set_services(anna, account.id, ["studio"])
             await reg.set_services(anna, account.id, ["studio", "flow"])
-            assert await reg.use("flow", anna.subject, account.id, public, "n-6", actor=FLOW)
+            assert await reg.use(
+                "flow", anna.subject, account.id, public, uuid.uuid4().hex, actor=FLOW
+            )
             # fail closed: an ended row counts as ended whatever its end time says
             await reg.end_mandate(anna, account.id, "flow")
             await store.pool.execute(
@@ -590,7 +608,9 @@ def test_an_ended_mandate_stays_ended_in_the_database(tmp_path: Path) -> None:
             )
             assert await store.mandate(account.id, "flow") == (False, None)
             with pytest.raises(RegistryError):
-                await reg.use("flow", anna.subject, account.id, public, "n-7", actor=FLOW)
+                await reg.use(
+                    "flow", anna.subject, account.id, public, uuid.uuid4().hex, actor=FLOW
+                )
             await reg.delete_account(anna, account.id)
         finally:
             await store.pool.close()
@@ -744,10 +764,14 @@ def test_remove_person_in_the_database(tmp_path: Path) -> None:
 
             _, public = recipient_key()
             with pytest.raises(RegistryError) as refused:
-                await reg.use("flow", anna.subject, shared.id, public, "n", actor="flow-control")
+                await reg.use(
+                    "flow", anna.subject, shared.id, public, uuid.uuid4().hex, actor="flow-control"
+                )
             assert refused.value.code == "CONNECT-FORBIDDEN"
             assert (
-                await reg.use("flow", cem.subject, shared.id, public, "n", actor="flow-control")
+                await reg.use(
+                    "flow", cem.subject, shared.id, public, uuid.uuid4().hex, actor="flow-control"
+                )
             ).reference
 
             journal = await store.journal()
@@ -832,7 +856,8 @@ def test_accounts_of_services_and_server_kinds_in_the_database(tmp_path: Path) -
             )
             assert (await store.account(a.id)) == a and a.owner == "service:svc-flow-events"
             private, public = recipient_key()
-            handed = await reg.use_own("flow", "svc-flow-events", a.id, public, "n-src")
+            nonce = uuid.uuid4().hex
+            handed = await reg.use_own("flow", "svc-flow-events", a.id, public, nonce)
             claims = open_sealed(
                 handed.sealed,
                 private,
@@ -840,7 +865,7 @@ def test_accounts_of_services_and_server_kinds_in_the_database(tmp_path: Path) -
                 service="flow",
                 account=a.id,
                 person=a.owner,
-                client_nonce="n-src",
+                client_nonce=nonce,
             )
             assert claims["values"]["password"] == "pw-src"
             assert claims["target"]["kind"] == "sharepoint"

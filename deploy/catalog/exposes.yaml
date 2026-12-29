@@ -511,7 +511,7 @@ exposes:
         method: POST
         path: /api/v1/use
         effect: read
-        retry: safe
+        retry: at_most_once
         input_schema:
           type: object
           additionalProperties: false
@@ -702,7 +702,7 @@ exposes:
         method: POST
         path: /api/v1/use/own
         effect: read
-        retry: safe
+        retry: at_most_once
         input_schema:
           type: object
           additionalProperties: false

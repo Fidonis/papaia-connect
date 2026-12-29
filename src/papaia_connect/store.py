@@ -376,6 +376,15 @@ class Store(Protocol):
         self, locked: bool, operator: str, reason: str, now: float
     ) -> None: ...
 
+    async def take_nonce(self, digest: str, now: float, keep: float) -> bool:
+        """Remember the digest of a client nonce; False when it was taken within `keep`
+        seconds before `now` (the nonce was used)."""
+        ...
+
+    async def purge_nonces(self, before: float) -> int:
+        """Forget the nonces taken at or before `before`; the number forgotten."""
+        ...
+
     async def ping(self) -> None:
         """Raises when the storage does not answer."""
         ...

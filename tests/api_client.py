@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,15 @@ from memory_store import MemoryStore, ephemeral_signer
 from papaia_connect.api import Caller, create_app
 from papaia_connect.crypto import MasterKeys
 from papaia_connect.registry import Registry
+
+_NONCES = itertools.count(1)
+
+
+def fresh_nonce() -> str:
+    """A client nonce that no earlier call of the test run has named: the registry takes
+    each nonce once."""
+    return f"n-{next(_NONCES)}"
+
 
 CALLERS = {
     "t-dora": Caller.person("dora", {"staff"}, {"connect-admin"}, client="connect-web"),

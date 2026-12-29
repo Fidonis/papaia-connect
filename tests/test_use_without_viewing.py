@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
-from api_client import CALLERS, Client
+from api_client import CALLERS, Client, fresh_nonce
 from papaia_kit.audit import validate_event
 
 from papaia_connect.api import Caller, create_app
@@ -39,7 +39,7 @@ def registry(tmp_path: Path) -> tuple[Client, str]:
 
 def use(c: Client, account: str, who: str, person: str | None = "anna") -> httpx.Response:
     _, public = recipient_key()
-    body = {"account": account, "public_key": public, "client_nonce": "n-1"}
+    body = {"account": account, "public_key": public, "client_nonce": fresh_nonce()}
     if person is not None:
         body["person"] = person
     return c.call("POST", "/api/v1/use", who, json=body)

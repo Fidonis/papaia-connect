@@ -494,6 +494,15 @@ def test_the_database_knows_an_identity_by_tenant_and_object_id(
     run(tmp_path, monkeypatch, body)
 
 
+def test_the_database_takes_a_client_nonce_once_for_all_replicas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body(rig: Rig) -> None:
+        await person_store_checks.a_nonce_is_taken_once(rig.stores)
+
+    run(tmp_path, monkeypatch, body)
+
+
 def test_the_limit_per_person_is_shared_by_the_replicas_of_the_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

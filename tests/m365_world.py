@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from api_client import fresh_nonce
 from catalogs import four_eyes
 from memory_keys import MemoryRsa
 from memory_store import MemoryStore, ephemeral_signer
@@ -113,6 +114,7 @@ class World:
         self.store = store or MemoryStore()
         self.rsa = rsa or MemoryRsa()
         self.signer = ephemeral_signer()
+        self._nonce_of: dict[int, str] = {}
         self.signing = Signing(self.rsa, "openbao", quota, halt=halt) if signing else None
         self.registry = Registry(
             self.store,
@@ -179,16 +181,21 @@ class World:
         return [ref.version for ref, _, message in self.rsa.signed if message.startswith(b"eyJ")]
 
     def use_own(
-        self, account: str, who: str = "m365", nonce: str = "n-1"
+        self, account: str, who: str = "m365", nonce: str | None = None
     ) -> tuple[httpx.Response, Any]:
+        """A call of the add-on; without a nonce of its own it names a new one, as a client
+        does (the registry takes each nonce once)."""
         private, public = recipient_key()
+        nonce = nonce or fresh_nonce()
+        self._nonce_of[id(private)] = nonce
         body = {"account": account, "public_key": public, "client_nonce": nonce}
         return self.call("POST", "/api/v1/use/own", who, json=body), private
 
     def values(
-        self, response: httpx.Response, private: Any, account: str, nonce: str = "n-1"
+        self, response: httpx.Response, private: Any, account: str, nonce: str | None = None
     ) -> dict[str, str]:
         """The sealed values of an answer, opened by the add-on's key of this call."""
+        nonce = nonce or self._nonce_of[id(private)]
         data = response.json()
         opened = open_sealed(
             data["sealed"],

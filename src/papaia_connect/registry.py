@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
 import time
 import unicodedata
@@ -110,6 +111,8 @@ REFUSALS_KEPT = 4096
 
 log = logging.getLogger("papaia_connect.journal")
 NONCE_MAX = 128
+# How long the registry remembers a client nonce: far longer than the token that asked.
+NONCE_KEEP_S = 86400.0
 HOUR_S = 3600.0
 # The service whose quota and hold the signatures of persons share with those of the teams.
 PERSON_SERVICE = "m365"
@@ -753,6 +756,13 @@ class Registry:
             for e in await self.store.uses_of(person.subject, limit)
         ]
 
+    async def _once(self, client_nonce: str) -> None:
+        """The client names a nonce for each call: a second use of it is refused, in every
+        replica, so a recorded request cannot be put to the registry again."""
+        digest = hashlib.sha256(client_nonce.encode()).hexdigest()
+        if not await self.store.take_nonce(digest, self.wall(), NONCE_KEEP_S):
+            raise RegistryError("CONNECT-INVALID", "client nonce")
+
     async def use(
         self,
         service: str,
@@ -808,6 +818,7 @@ class Registry:
         """Credentials sealed for one call; a missing and a foreign account look alike."""
         if not client_nonce or len(client_nonce) > NONCE_MAX:
             raise RegistryError("CONNECT-INVALID", "client nonce")
+        await self._once(client_nonce)
         if await self._removed(person):
             raise RegistryError("CONNECT-FORBIDDEN")
         account = await self.store.account(account_id)
@@ -1184,7 +1195,8 @@ class Registry:
         """The steps of the periodic tick. Each stands alone: one that fails is logged and
         the others still run (the scan reads every account, so it comes last)."""
         steps: list[tuple[str, Callable[[], Awaitable[None]]]] = [
-            ("flush_refusals", self.flush_refusals)
+            ("flush_refusals", self.flush_refusals),
+            ("purge_nonces", self.purge_nonces),
         ]
         if self.persons is not None:
             steps.append(("housekeeping", self.persons.housekeeping))
@@ -1201,6 +1213,10 @@ class Registry:
                 )
             else:
                 log.debug("periodic run=%d step=%s result=ok", run, name)
+
+    async def purge_nonces(self) -> None:
+        """Forget the nonces that are past their day."""
+        await self.store.purge_nonces(self.wall() - NONCE_KEEP_S)
 
     async def scan_resources(self) -> None:
         """Count the accounts by the state of their stored `resources` (for the gauge)."""
@@ -1342,6 +1358,7 @@ class Registry:
     ) -> Handed:
         if not client_nonce or len(client_nonce) > NONCE_MAX:
             raise RegistryError("CONNECT-INVALID", "client nonce")
+        await self._once(client_nonce)
         account = await self.store.account(account_id)
         if account is None or not self._owned_by(service, service_account, account):
             raise RegistryError("CONNECT-NOT-ALLOWED")
@@ -1469,6 +1486,8 @@ class Registry:
             raise RegistryError("CONNECT-SERVICE-HELD")
         if not call.nonce or len(call.nonce) > NONCE_MAX:
             raise RegistryError("CONNECT-INVALID", "client nonce")
+        # Before anything is signed; the nonce stays used whatever the later steps say.
+        await self._once(call.nonce)
         if call.target.state != "approved":
             raise RegistryError("CONNECT-TARGET-NOT-APPROVED")
         if read_resources(call.account.resources, call.account.id) is None:

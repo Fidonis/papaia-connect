@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import jwt
 import person_store_checks
 import pytest
+from memory_store import MemoryStore
 from papaia_kit.halt import HaltGuard
 from person_world import COOKIE, OID_ANNA, OID_BERT, Browser, PersonWorld
 from test_m365_person_rotation import grant_of, link, make
@@ -379,6 +380,10 @@ def test_the_store_knows_an_identity_by_tenant_and_object_id(
             w.store, w.registry.keys, w.target_id, w.app_id
         )
     )
+
+
+def test_the_store_takes_a_client_nonce_once() -> None:
+    asyncio.run(person_store_checks.a_nonce_is_taken_once([MemoryStore()]))
 
 
 # --- the signatures of persons ---------------------------------------------------------------

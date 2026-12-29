@@ -1129,6 +1129,23 @@ class DbStore:
             done = await self._db().execute("DELETE FROM m365_person_pending")
             return len(rows), int(done.rsplit(" ", 1)[-1])
 
+    async def take_nonce(self, digest: str, now: float, keep: float) -> bool:
+        # One statement: a new digest is stored, one that is older than `keep` is taken over,
+        # one that is younger changes nothing and returns no row.
+        taken = await self._db().fetchval(
+            "INSERT INTO hand_over_nonces (digest, at) VALUES ($1, $2)"
+            " ON CONFLICT (digest) DO UPDATE SET at = excluded.at"
+            " WHERE hand_over_nonces.at <= $2 - $3 RETURNING 1",
+            digest,
+            now,
+            keep,
+        )
+        return taken is not None
+
+    async def purge_nonces(self, before: float) -> int:
+        done = await self._db().execute("DELETE FROM hand_over_nonces WHERE at <= $1", before)
+        return int(done.rsplit(" ", 1)[-1])
+
     async def last_removal(self, service: str) -> int:
         found = await self._db().fetchval(
             "SELECT max(seq) FROM journal"

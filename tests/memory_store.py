@@ -66,6 +66,7 @@ class MemoryStore:
     _grants: dict[str, Grant] = field(default_factory=dict)
     _person_lock: bool = False
     _exchanges: dict[str, list[float]] = field(default_factory=dict)
+    _nonces: dict[str, float] = field(default_factory=dict)
     # (application, caller, time) of every counted attempt; they survive a rollback,
     # as a committed transaction of its own does.
     attempts: list[tuple[str, str, float]] = field(default_factory=list)
@@ -99,6 +100,7 @@ class MemoryStore:
                 dict(self._pending),
                 dict(self._grants),
                 self._person_lock,
+                dict(self._nonces),
             )
             token = self._inside.set(True)
             try:
@@ -119,6 +121,7 @@ class MemoryStore:
                     self._pending,
                     self._grants,
                     self._person_lock,
+                    self._nonces,
                 ) = state
                 raise
             finally:
@@ -696,6 +699,19 @@ class MemoryStore:
             dropped = len(self._pending)
             self._pending.clear()
             return len(changed), dropped
+
+    async def take_nonce(self, digest: str, now: float, keep: float) -> bool:
+        taken = self._nonces.get(digest)
+        if taken is not None and taken > now - keep:
+            return False
+        self._nonces[digest] = now
+        return True
+
+    async def purge_nonces(self, before: float) -> int:
+        gone = [d for d, at in self._nonces.items() if at <= before]
+        for d in gone:
+            del self._nonces[d]
+        return len(gone)
 
     async def last_removal(self, service: str) -> int:
         return max(

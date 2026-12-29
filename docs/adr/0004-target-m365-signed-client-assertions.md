@@ -258,8 +258,10 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
    and `resources`. The assertion is signed after every check of ADR 0003
    section 5 and decisions 8 and 9 passed, immediately before sealing. It is
    valid for two minutes, the sealed claims for one, so the add-on redeems it
-   at once. The operation is marked `retry: safe` in the catalog; here each
-   retry signs again and uses quota.
+   at once. The registry takes each client nonce once, so a request put again
+   is refused before a key is used; the operation is marked `retry:
+   at_most_once` in the catalog, and a caller that wants another answer asks
+   with a new key and a new nonce.
 
 7. **The team account is owned by the service.** The account is
    `svc-m365-graph`, the service is `m365`. The kit's register lists

@@ -568,9 +568,9 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 3. **How does `papaia-ctl m365 lock` call the hold route?** The route needs
    the role `connect-admin`, which a person has; a tool on the host has no
    person's token. Which identity it uses, and whether that is a new kind of
-   caller, is not decided here. By the binding rule of decision 20 it can only
-   be a service account that belongs to the module `papaia-m365`, named for the
-   service `m365`; an account of another module cannot be entered. The add-on's
+   caller, is not decided here. By the binding rule of decision 20, if it is a
+   service account, it can only be a service account of `papaia-m365`, named for
+   the service `m365`; an account of another module cannot be entered. The add-on's
    ADR 0001 (decision on the lock) leaves the same question open and points
    here.
 4. **Manager only with a CSR endpoint?** Decision 13 shows that the manager's

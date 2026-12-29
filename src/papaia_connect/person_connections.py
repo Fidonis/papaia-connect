@@ -666,7 +666,8 @@ class PersonConnections:
     # --- an access token from a connection ----------------------------------
 
     async def _exchange_allowed(self, person: str) -> None:
-        """The checks before any exchange, in the order of ADR 0005: person, lock, service, hold, rate."""
+        """The checks before any exchange, in the order of ADR 0005: person, lock, service, hold,
+        rate."""
         if await self.registry._removed(person):  # noqa: SLF001
             raise RegistryError("CONNECT-FORBIDDEN")
         if await self.store.person_locked():

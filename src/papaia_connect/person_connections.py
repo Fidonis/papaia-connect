@@ -685,7 +685,9 @@ class PersonConnections:
                 raise RegistryError("CONNECT-NOT-FOUND")
             if grant.state != "pending-confirm":
                 raise RegistryError("CONNECT-STATE", "nothing to confirm")
-            await self.store.confirm_grant(account_id)
+            if not await self.store.confirm_grant(account_id):
+                # Locked, ended or confirmed meanwhile: nothing was confirmed, and nothing says so.
+                raise RegistryError("CONNECT-STATE", "nothing to confirm")
             await self.registry._log(  # noqa: SLF001
                 "m365.grant.confirmed", person.subject, {"account": account_id}
             )

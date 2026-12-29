@@ -1,6 +1,6 @@
 # Signaturschlüssel für das Ziel `m365`
 
-Für Microsoft 365 meldet sich das Add-on (Modul `papaia-m365`) an Entra ID als
+Für Microsoft 365 meldet sich das Add-on (`m365-connect`) an Entra ID als
 Anwendung mit einem Zertifikat an. Der Beweis ist eine kurzlebige signierte
 Zusicherung (Client Assertion). Der private Schlüssel dazu liegt im
 Schlüsseldienst (OpenBao Transit oder ein PKCS#11-Hardwaremodul) und verlässt
@@ -190,7 +190,7 @@ kein Token.
 | `csr` | `m365.csr.issued` | Zertifikatsanforderung für eine Stelle des Kunden, vom Schlüssel signiert |
 | `certificate`, `list` | – | zeigen nur Gespeichertes (öffentlich) an |
 
-Das Zertifikat trägt den Namen `CN=papaia-m365-<Anwendung>`. Ausgegeben werden
+Das Zertifikat trägt den Namen `CN=m365-connect-<Anwendung>`. Ausgegeben werden
 der SHA-1-Fingerabdruck in Hex (so zeigt ihn das Entra-Portal), `x5t` und
 `x5t#S256` (Base64URL, wie im Kopf der Zusicherung). Das öffentliche Zertifikat
 ist keine Zugangsinformation und darf weitergegeben werden.

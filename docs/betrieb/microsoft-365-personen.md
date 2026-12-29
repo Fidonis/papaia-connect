@@ -20,12 +20,12 @@ selbst auf. Falsche Einstellungen stoppen den Start:
 | `CONNECT_M365_RETURN_PATH` | Pfad der Oberfläche auf demselben Host, zu dem der Browser zurückkehrt (Standard `/`). |
 | `CONNECT_M365_PERSON_IDLE_DAYS` | Tage ohne erfolgreiche Nutzung, nach denen die Person neu verbinden muss (Standard 90, 1 bis 365). |
 | `CONNECT_M365_PERSON_CONFIRM_DAYS` | Tage, nach denen eine nie bestätigte Verbindung samt Token endet (Standard 7, 1 bis 90). |
-| `CONNECT_M365_PERSON_EXCHANGES_PER_HOUR` | Höchstzahl je Person und Stunde, getrennt für Token-Erneuerungen, Starts einer Verbindung und Einlösungen eines Codes; Standard 60. Eine Überschreitung wird wie beim Kontingent der Teams mit `CONNECT-RATE` abgewiesen. `0` heißt keine Grenze und gilt nur, wenn es ausdrücklich gesetzt ist; der Start schreibt dann eine Warnung ins Log. Gezählt wird in der Datenbank: dieselbe Grenze für alle Replikas, auch nach einem Neustart. Jede Signatur für eine Person wird außerdem gezählt (Tabelle der Signaturen, Name `person:<Kennung>`), mit einem eigenen Kontingent, nicht dem der Teams: höchstens 30 je Person und Minute (eine Salve paralleler Erneuerungen geht durch) und 300 je Person und Stunde (60 Erneuerungen und 60 Einlösungen je Stunde, je mit einer Wiederholung) sowie für die ganze Personen-Anwendung 1200 je Minute und 24 000 je Stunde, also mindestens das Vierzigfache bzw. Achtzigfache dessen, was eine einzelne Person ausschöpfen kann. Wer sein Kontingent überschreitet, bekommt `CONNECT-RATE` mit `Retry-After`, und sonst niemand. Eine Person kann den Dienst `m365` nie anhalten; der Halt der Teams (`Obergrenze`) wird durch Personen nicht ausgelöst. |
+| `CONNECT_M365_PERSON_EXCHANGES_PER_HOUR` | Höchstzahl je Person und Stunde, getrennt für Token-Erneuerungen, Starts einer Verbindung und Einlösungen eines Codes; Standard 60. Eine Überschreitung wird wie beim Kontingent der Teams mit `CONNECT-RATE` abgewiesen. `0` heißt keine Grenze und gilt nur, wenn es ausdrücklich gesetzt ist; der Start schreibt dann eine Warnung ins Log. Gezählt wird in der Datenbank: dieselbe Grenze für alle Replikas, auch nach einem Neustart. Jede Signatur für eine Person wird außerdem gezählt (Tabelle der Signaturen, Name `person:<Kennung>`), mit einem eigenen Kontingent, nicht dem der Teams: höchstens 30 je Person und Minute (eine Salve paralleler Erneuerungen geht durch) und 300 je Person und Stunde (60 Erneuerungen und 60 Einlösungen je Stunde, je mit einer Wiederholung) sowie für die ganze Personen-Anwendung 1200 je Minute und 24 000 je Stunde, also mindestens das Vierzigfache bzw. Achtzigfache dessen, was eine einzelne Person ausschöpfen kann. Wer sein Kontingent überschreitet, bekommt `CONNECT-RATE` mit `Retry-After`, und sonst niemand. Eine Person kann den Dienst `m365-connect` nie anhalten; der Halt der Teams (`Obergrenze`) wird durch Personen nicht ausgelöst. |
 
 **Zwei Zähler, ein fester.** `CONNECT_M365_PERSON_EXCHANGES_PER_HOUR` zählt *Vorgänge* je Person (Erneuerungen, Starts, Einlösungen, je für sich). Das Kontingent der *Signaturen* (`PERSON_QUOTA`, oben) ist fest und nicht einstellbar; eine Erneuerung oder Einlösung kann mit einer Wiederholung zwei Signaturen brauchen. Steht die Variable über 150 oder auf 0, bremst das feste Kontingent still bei 300 Signaturen je Person und Stunde mit `CONNECT-RATE`; der Start schreibt dann eine Warnung. Abgewiesene Versuche zählen im Kontingent der Personen nicht mit: wer weiter anfragt, wird nach dem Ende des Stundenfensters wieder bedient. (Das Kontingent der Teams zählt auch Versuche über der Obergrenze, hält dort aber den Dienst an; das ist so gewollt und blieb unverändert.)
 | `CONNECT_M365_ALLOW_GUESTS` | `1` erlaubt Gäste (B2B). Standard: Gäste werden abgewiesen. |
 
-Ist die Funktion an, der Dienst `m365` aber weder in `CONNECT_SERVICE_CLIENTS` noch in
+Ist die Funktion an, der Dienst `m365-connect` aber weder in `CONNECT_SERVICE_CLIENTS` noch in
 `CONNECT_DELEGATE_CLIENTS` genannt, schreibt der Start eine Warnung: Dann wird jeder Start und
 jede Erneuerung einer Verbindung mit `CONNECT-STATE` abgewiesen.
 
@@ -119,9 +119,9 @@ Verwaltungsroute ohne die Rolle `connect-admin`.
   Liste zeigt weder Token noch Mandant noch Microsoft-Konto.
 - **Der Betreiber:** `python -m papaia_connect.main m365-persons lock --confirm --operator NAME
   --reason TEXT` (mit dem Login des Eigentümers, ohne `--confirm` nur eine Vorschau) löscht
-  **jedes** Token, beendet offene Vorgänge, hält den Dienst `m365` an und setzt eine Sperre.
+  **jedes** Token, beendet offene Vorgänge, hält den Dienst `m365-connect` an und setzt eine Sperre.
   Bis `m365-persons resume --operator NAME --reason TEXT` gibt es keine neue und keine erneuerte
-  Verbindung, auch nicht durch die Freigabe des Dienstes (`/services/m365/release`), die
+  Verbindung, auch nicht durch die Freigabe des Dienstes (`/services/m365-connect/release`), die
   getrennt bleibt. Nach `resume` verbindet jede Person erneut. `status` zeigt den Stand.
 - **Austritt:** `remove-person` nimmt die Verbindung und offene Vorgänge mit dem Konto; das
   Journal (`person-removed`) nennt nur Anzahl und Konto-Ids (`connections`, `connection_ids`,

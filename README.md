@@ -671,8 +671,9 @@ at start:
   this is refused as a whole, and the registry does not start.
 - **Who is who.** A service account listed for the add-on `acme` may be mapped
   to the service `acme` only (`CONNECT_SERVICE_CLIENTS=svc-acme-sync=acme`),
-  never to a service of the platform and never to another add-on. Gates stay
-  clients of the platform.
+  never to a service of the platform and never to another add-on (the add-on
+  `m365-connect` brings `svc-m365-connect-graph` for the service `m365-connect`
+  and `mcp-m365-connect` as its audience). Gates stay clients of the platform.
 - **Choice.** An add-on's service is a service persons may choose for their
   accounts, but it is never chosen for them: an account added without a list of
   services gets the services of the platform only, so an add-on has a mandate

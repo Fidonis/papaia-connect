@@ -18,7 +18,8 @@ Verwaltung nicht.
   Namen hält der Core im Installationsregister (`names-installation.json`,
   nur lesbar unter `/etc/papaia/names` eingebunden). Das Dienstkonto eines
   Add-ons `acme` lässt sich nur dem Dienst `acme` zuordnen
-  (`CONNECT_SERVICE_CLIENTS=svc-acme-sync=acme`). Das Register liest die Datei
+  (`CONNECT_SERVICE_CLIENTS=svc-acme-sync=acme`; für das Add-on `m365-connect`:
+  `svc-m365-connect-graph=m365-connect`). Das Register liest die Datei
   beim Start: eine reguläre Datei, kein Link, nicht für Gruppe oder andere
   schreibbar, Eigentümer root oder das Konto, das die Dateien des Core
   schreibt. Eine Datei, die das nicht erfüllt oder die der Kit ablehnt

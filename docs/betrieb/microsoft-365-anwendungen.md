@@ -1,18 +1,24 @@
 # Microsoft-365-Anwendungen, Konten, Kontingent und Sperre
 
-Das Ziel `m365` gibt dem Dienst `m365` für die Verbindung zu Microsoft 365 eine
+Das Ziel `m365` gibt dem Dienst `m365-connect` (dem Add-on `m365-connect`) für die Verbindung zu Microsoft 365 eine
 kurzlebige, signierte **Client-Zusicherung** (Client Assertion) statt eines
 Passworts. Das Register hält keinen Zugangscode des Kunden und spricht nie mit
 Microsoft: Die Zusicherung löst der Dienst selbst bei Entra ein. Die Schlüssel
 und die Zeremonie stehen in `signaturschluessel.md`.
 
-## Voraussetzung: das Kit kennt das Dienstkonto
+## Voraussetzung: der Core kennt die Namen des Add-ons
 
-Der Client `svc-m365-graph` darf erst in `CONNECT_SERVICE_CLIENTS` eingetragen
-werden, wenn das Kit ihn im Namensregister führt (Eigentümer `papaia-m365`).
-Vorher weist das Register den Eintrag ab und **der ganze Dienst startet nicht**;
-trägt man ihn nicht ein, bekommt das Add-on 401. Die Tests ersetzen den
-Registereintrag, eine echte Installation kann das nicht.
+Das Add-on `m365-connect` bringt seine Namen selbst mit: das Dienstkonto
+`svc-m365-connect-graph` (Dienst `m365-connect`), die Zielgruppe
+`mcp-m365-connect` und seine Rollen. Der Core trägt sie bei der Installation in das
+Installationsregister ein (`names-installation.json`, nur lesbar unter
+`/etc/papaia/names` eingebunden; siehe `konten-fuer-dienste.md`). Ein Eintrag im
+Namensregister des Kits ist nicht nötig.
+
+Der Client `svc-m365-connect-graph` darf in `CONNECT_SERVICE_CLIENTS` nur dem Dienst
+`m365-connect` zugeordnet werden (`svc-m365-connect-graph=m365-connect`). Ist das
+Installationsregister nicht da oder führt es den Client nicht, weist das Register den Eintrag
+ab und **der ganze Dienst startet nicht**; trägt man ihn nicht ein, bekommt das Add-on 401.
 
 ## Einrichten, in dieser Reihenfolge
 
@@ -40,11 +46,11 @@ Registereintrag, eine echte Installation kann das nicht.
    `activate` (siehe `signaturschluessel.md`); das Zertifikat lädt der Kunde in
    seiner Entra-Anwendung hoch.
 4. **Konto anlegen** (`connect-admin`): `POST /api/v1/service-owned/accounts` mit
-   `service_account` (`svc-m365-graph`), `target`, `label`, `application` und
+   `service_account` (`svc-m365-connect-graph`), `target`, `label`, `application` und
    `resources` (JSON-Text, die vom Kunden freigegebenen Postfächer und
    Dateibereiche, Format Version 1, höchstens 15 KiB, siehe
    „Freigegebene Ressourcen“). Ein `secret`, `client_secret` oder `private_key` wird abgelehnt: das
-   Konto hat keine Zugangsdaten. Das Dienstkonto muss dem Dienst `m365`
+   Konto hat keine Zugangsdaten. Das Dienstkonto muss dem Dienst `m365-connect`
    zugeordnet sein (`CONNECT_SERVICE_CLIENTS`, `CONNECT_PERSON_TOKEN_SERVICES`,
    siehe `konten-fuer-dienste.md`). `resources` und `label` ändert
    `PATCH /api/v1/service-owned/accounts/{id}` an Ort und Stelle.
@@ -170,8 +176,8 @@ der gehobene Text gelesen wird und dieselbe Übergabe ergibt wie der ältere; so
 
 ## Wer eine Zusicherung bekommt
 
-Nur das Dienstkonto, dem das Konto gehört (`svc-m365-graph` für den Dienst
-`m365`), mit seinem Dienst-Token. Nie eine Person, nie ein anderes Dienstkonto
+Nur das Dienstkonto, dem das Konto gehört (`svc-m365-connect-graph` für den Dienst
+`m365-connect`), mit seinem Dienst-Token. Nie eine Person, nie ein anderes Dienstkonto
 (`CONNECT-FORBIDDEN` bzw. `CONNECT-NOT-ALLOWED`). Der Aufrufer bestimmt weder
 Zielgruppe (`aud`), Aussteller, Betreff, Laufzeit noch Format, sondern nur,
 **welches** seiner Konten: Der Aufruf `POST /api/v1/use/own` nimmt nur `account`,
@@ -183,9 +189,9 @@ Wiederholung signiert neu und zählt.
 ## Schnittstelle der Übergabe und Ablehnungen
 
 `POST /api/v1/use/own`, Header `Authorization: Bearer <Dienst-Token>`. Das Token
-kommt aus dem Identitätsdienst für den Client `svc-m365-graph` und nennt das
+kommt aus dem Identitätsdienst für den Client `svc-m365-connect-graph` und nennt das
 Register als **einzige** Zielgruppe (`aud`); ein Token mit weiteren Zielgruppen
-wird für `m365` nicht angenommen. Body genau `{"account", "public_key",
+wird für `m365-connect` nicht angenommen. Body genau `{"account", "public_key",
 "client_nonce"}` (jedes weitere Feld und jeder doppelte Schlüssel: 422); pro
 Aufruf ein frischer Empfängerschlüssel und eine frische Nonce. Antwort 200:
 `reference`, `sealed` und die Kontoangaben; geöffnet ergibt `sealed` die Werte
@@ -257,11 +263,11 @@ sind die Werte zugleich das Maximum; ein höherer Wert verhindert den Start (sob
 
 Die Rate lehnt ab (`CONNECT-RATE`). Die **Obergrenze sperrt den Dienst von
 selbst**: genau ein Eintrag `service.held` im Journal, danach `CONNECT-SERVICE-HELD`. Die
-Sperre trifft den Dienst `m365` für **alle** Anwendungen der Installation, also
+Sperre trifft den Dienst `m365-connect` für **alle** Anwendungen der Installation, also
 die ganze Verbindung zu Microsoft 365 des Kunden. Der Dienst bekommt dann keinen
 neuen Zugriffstoken; Lesen und Entwürfe enden, sobald seine zwischengespeicherten
 Tokens ablaufen. Nur eine Person mit `connect-admin` hebt sie auf
-(`POST /api/v1/services/m365/release`); die Freigabe beginnt ein neues Zählfenster
+(`POST /api/v1/services/m365-connect/release`); die Freigabe beginnt ein neues Zählfenster
 (Journal: Feld `quota_reset` des Eintrags `service.released`). Legen Sie fest, wer das ist, und überwachen Sie die
 Ablehnungen durch die Rate, bevor die Obergrenze greift.
 
@@ -269,11 +275,11 @@ Ablehnungen durch die Rate, bevor die Obergrenze greift.
 (oder je Aufrufer), die Wirkung dienstweit: Überschreitet die Zahl der Versuche
 **einer** Anwendung die Obergrenze je Anwendung (oder die eines Aufrufers die
 Obergrenze je Aufrufer) innerhalb einer Stunde, sperrt das Register den Dienst
-`m365`, und **jede** Anwendung, jeder Mandant und jedes Konto hinter ihm bekommt
+`m365-connect`, und **jede** Anwendung, jeder Mandant und jedes Konto hinter ihm bekommt
 `CONNECT-SERVICE-HELD`. Das gilt auch dann, wenn alle anderen Anwendungen weit unter
 ihrer Grenze liegen. Die Sperre endet nicht von selbst und nicht durch Zeitablauf,
 sondern nur durch eine Person mit `connect-admin` über
-`POST /api/v1/services/m365/release` (siehe oben). Eine Schleife, ein Fehler oder
+`POST /api/v1/services/m365-connect/release` (siehe oben). Eine Schleife, ein Fehler oder
 ein missbrauchtes Dienst-Token genügt also für einen Ausfall aller
 Microsoft-365-Verbindungen, bis jemand freigibt. Wählen Sie die Obergrenze je
 Anwendung so, dass sie die größte erwartete Stundenlast der **einzelnen** Anwendung
@@ -289,43 +295,44 @@ Grenzen auch bei gleichzeitigen Anfragen genau bleiben.
 
 ## Sperre von Hand
 
-`POST /api/v1/services/m365/hold` sperrt den Dienst mit dem Grund `operator`. Wer
+`POST /api/v1/services/m365-connect/hold` sperrt den Dienst mit dem Grund `operator`. Wer
 das darf, steht in `CONNECT_HOLD_CALLERS` (Komma-Liste; `admin` ist eine Person
 mit der Rolle `connect-admin`, Vorgabe; `service:<Dienstkonto>=<Dienst>` erlaubt
 einem Dienstkonto, **genau diesen einen Dienst** zu sperren, keinen anderen).
-Ein Dienstkonto ohne Eintrag sperrt nichts. Das Token eines Dienstkontos aus der
-Liste muss das Register als einzige Zielgruppe nennen. Ein Eintrag mit einem
-Dienstkonto, das weder das Namensregister des Kits noch das Installationsregister
-eines Add-ons kennt, mit einem unbekannten Dienst oder mit einem Dienst, zu dem das
-Dienstkonto nicht gehört (Eigentümer des Registereintrags ist ein anderes Modul),
-verhindert den Start mit einer Meldung. So lässt sich später ein Dienstkonto
-zulassen, ohne Route oder Logik zu ändern; das Journal nennt dann das
-Dienstkonto. Das gilt nur für Konten desselben Moduls: Die Bindung erlaubt für
-den Dienst `m365` nur ein Dienstkonto, das zum Modul `papaia-m365` gehört. Die
-Identität eines Sperrbefehls auf dem Host kann daher nur ein solches Konto sein. Warum die Bindung: Sperren braucht keinen Nachweis, aufheben darf nur
-eine Person; ein ungebundener Eintrag wäre ein Mittel, jeden Dienst lahmzulegen. **Aufheben darf immer nur eine
-Person** mit `connect-admin`. Die Sperre hält über Neustarts und gilt auf jeder
-Instanz. Sie ruft eine schon ausgegebene Zusicherung nicht zurück und ist kein
-Widerruf bei Microsoft: Dazu muss der Kunde das Zertifikat entfernen. Wer den
-Befehl `papaia-ctl m365 lock` an diese Route bindet, ist offen (ADR 0004,
-Offene Frage 3).
+Für das Add-on lautet der Eintrag `service:svc-m365-connect-graph=m365-connect`: Das
+**eigene Dienstkonto des Add-ons** darf den Dienst anhalten, etwa wenn das Add-on
+einen Missbrauch bemerkt. Es ist keine neue Art von Aufrufer: Die Route entscheidet nach
+der Art des Aufrufers und der Liste, nicht nach einem Namen. Ein Dienstkonto ohne
+Eintrag sperrt nichts. Das Token eines Dienstkontos aus der Liste muss das Register
+als einzige Zielgruppe nennen. Ein Eintrag mit einem Dienstkonto, das weder das
+Namensregister des Kits noch das Installationsregister eines Add-ons kennt, mit
+einem unbekannten Dienst oder mit einem Dienst, zu dem das Dienstkonto nicht gehört
+(Eigentümer des Registereintrags ist ein anderes Modul oder ein anderes Add-on),
+verhindert den Start mit einer Meldung. Das Journal nennt bei einer Sperre durch das
+Dienstkonto dieses als Akteur. Warum die Bindung: Sperren braucht keinen Nachweis,
+aufheben darf nur eine Person; ein ungebundener Eintrag wäre ein Mittel, jeden Dienst
+lahmzulegen. **Aufheben darf immer nur eine Person** mit `connect-admin`, nie das
+Dienstkonto, auch nicht das, das gesperrt hat, und auch kein Dienst, der für eine
+Person handelt. Die Sperre hält über Neustarts und gilt auf jeder Instanz. Sie ruft
+eine schon ausgegebene Zusicherung nicht zurück und ist kein Widerruf bei Microsoft:
+Dazu muss der Kunde das Zertifikat entfernen.
 
 ## Dienst anhalten im Notfall
 
 Bei Verdacht sperrt eine Person mit der Rolle `connect-admin` den Dienst:
-`POST /api/v1/services/m365/hold` mit `Authorization: Bearer <Token der Person>`
+`POST /api/v1/services/m365-connect/hold` mit `Authorization: Bearer <Token der Person>`
 (Antwort 204; der Eintrag `service.held` nennt sie als Akteur). Aufheben:
-`POST /api/v1/services/m365/release`, ebenfalls nur durch eine Person.
+`POST /api/v1/services/m365-connect/release`, ebenfalls nur durch eine Person.
 
 Das Token der Person stellt der Identitätsdienst für einen Client aus
 `CONNECT_PERSON_CLIENTS` aus. Damit es nicht in der Prozessliste landet, geben Sie
 es nicht als Argument an: `curl` liest Kopfzeilen aus einer Datei
-(`curl -X POST -H @kopfzeile.txt https://…/api/v1/services/m365/hold`, die Datei
+(`curl -X POST -H @kopfzeile.txt https://…/api/v1/services/m365-connect/hold`, die Datei
 mit Modus 0600 und der Zeile `Authorization: Bearer …`, danach löschen).
-**Offener Punkt:** Das Register bringt keinen Befehl mit, der ein Token einer
-Person holt, und `papaia-ctl m365 lock` gehört nicht in dieses Repository; wie ein
-Werkzeug auf dem Host an die Route kommt, ist die offene Frage 3 des ADR 0004.
-Bis dahin gilt der Weg über die Route mit einem selbst beschafften Token.
+Ein Werkzeug des Add-ons auf dem Host ruft dieselbe Route mit dem Token des
+Dienstkontos `svc-m365-connect-graph` auf, wenn der Eintrag in `CONNECT_HOLD_CALLERS`
+steht; ein Token einer Person braucht es dafür nicht. Das Register bringt selbst
+keinen Befehl dafür mit.
 
 ## Plattform-Halt
 
@@ -339,7 +346,7 @@ als Halt. Der Ordner wird nur gelesen, wenn das Ziel `m365` benutzt wird.
 - `account.used` (Journal): je Signatur ein Eintrag mit Konto, Dienst, Anwendung,
   `jti`, Schlüsselname und -version, Verfahren. Keine Zusicherung, keine Signatur,
   kein Mandant, kein Postfach.
-- Der Dienst `m365` liest `jti` und Zeit seiner eigenen Signaturen über
+- Der Dienst `m365-connect` liest `jti` und Zeit seiner eigenen Signaturen über
   `POST /api/v1/use/own/signatures` und vergleicht sie mit seinen Entscheidungen.
 - Metriken unter `/metrics`: `connect_m365_signing_configured`,
   `connect_m365_assertions_handed_total`, `connect_m365_refusals_total{code}`, `connect_m365_rate_refusals_total`,

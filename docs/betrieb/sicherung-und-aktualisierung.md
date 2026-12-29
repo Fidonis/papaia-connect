@@ -65,6 +65,9 @@ In eine Installation mit neuen, leeren Volumes und denselben Passwortdateien:
 4. Prüfen: `docker compose logs connect-migrate` nennt die eingespielten
    Migrationen; `verify-journal` wie oben.
 
+   Die Migration `0025` legt einen Index auf dem Journal an und sperrt es dafür kurz
+   für Schreibzugriffe; bei großen Journalen das Zeitfenster dafür einplanen.
+
 **Zurück zur Vorversion.** Migrationen laufen nur vorwärts, und ein älteres
 Image bemerkt ein neueres Schema nicht. Deshalb: Register anhalten, die
 Sicherung aus Schritt 1 (Datenbank und Schlüssel-Volume) wiederherstellen und

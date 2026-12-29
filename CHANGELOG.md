@@ -20,7 +20,7 @@ based on merged pull requests; this file mirrors the published releases.
 
 - Refused signatures of persons are counted by the limit that caused them (`connect_m365_person_signatures_refused_total{reason}`: person or application, minute or hour; no person named), leave at most one log line a minute for each reason, and the example rules gain `ConnectM365PersonApplicationQuotaReached`.
 
-- The registry takes each client nonce of a hand-over once (`CONNECT-INVALID` for a second use, in every replica, for a day), so a request that was recorded cannot be put to it again. The operations `use_account` and `use_own_account` are marked `retry: at_most_once` in the catalog: a retry of the same request is refused, and a caller asks again with a new key and a new nonce, as the client of this package does. The migration `0026` adds the table of the nonces.
+- The registry takes each client `client_nonce` of a hand-over for an account of the target m365 once (`CONNECT-INVALID` for a second use, in every replica, for a day): a repeated request would cost quota and another signature. Other targets are unchanged and the catalog keeps `retry: safe`; the `client_nonce` field of `use_own_account` in the catalog states the rule for m365. The migration `0026` adds the table of the nonces.
 
 ### Fixed
 
@@ -34,7 +34,7 @@ based on merged pull requests; this file mirrors the published releases.
 - A connection of a person is started or completed only while the service `m365` is configured, and `remove-service` and a connection being made exclude each other, so no connection is left without its service.
 - A registry that was not restarted after `remove-service` makes no further connection of a person to the removed service: the removal in the journal stops every start and completion in a registry started before it, also one under way. A renewal of a connection needs the configured service like the start and the completion do, and the start of the registry warns when connections of persons are on and the service `m365` is not configured.
 - An attempt of a person on the connection of another person (exchange, confirm, end, delete, change of services, end of a mandate, use) is journalled as `m365.grant.foreign`, with who tried (the person, or the service account that named the person), the connection and the kind of attempt.
-- A connection of a person ends only into the state `reconnect` or `locked`; the database refuses any other. The migration `0025` adds an index for the lookup of the removal of a service.
+- A connection of a person ends only into the state `reconnect` or `locked`; the store refuses any other state as an additional safeguard. The migration `0025` adds an index for the lookup of the removal of a service.
 - The operator command `end-connections SERVICE` ends every connection of persons that hangs on a service (token, account and grant; one journal entry and one audit row each), as a dry run unless confirmed, whatever the switch for connections says.
 
 ## [0.3.0] - 2026-12-29

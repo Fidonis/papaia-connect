@@ -769,8 +769,9 @@ class Registry:
         ]
 
     async def _once(self, client_nonce: str) -> None:
-        """The client names a nonce for each call: a second use of it is refused, in every
-        replica, so a recorded request cannot be put to the registry again."""
+        """On the path of the target m365 the client names a nonce for each call: a second use
+        of it is refused, in every replica, so a recorded request cannot make the registry sign
+        again (a repeat costs quota and a signature)."""
         digest = hashlib.sha256(client_nonce.encode()).hexdigest()
         if not await self.store.take_nonce(digest, self.wall(), NONCE_KEEP_S):
             raise RegistryError("CONNECT-INVALID", "client nonce")
@@ -834,7 +835,6 @@ class Registry:
         """Credentials sealed for one call; a missing and a foreign account look alike."""
         if not client_nonce or len(client_nonce) > NONCE_MAX:
             raise RegistryError("CONNECT-INVALID", "client nonce")
-        await self._once(client_nonce)
         if await self._removed(person):
             raise RegistryError("CONNECT-FORBIDDEN")
         account = await self.store.account(account_id)
@@ -1374,7 +1374,6 @@ class Registry:
     ) -> Handed:
         if not client_nonce or len(client_nonce) > NONCE_MAX:
             raise RegistryError("CONNECT-INVALID", "client nonce")
-        await self._once(client_nonce)
         account = await self.store.account(account_id)
         if account is None or not self._owned_by(service, service_account, account):
             raise RegistryError("CONNECT-NOT-ALLOWED")

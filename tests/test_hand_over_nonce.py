@@ -1,4 +1,4 @@
-"""A client nonce is used once in the registry, and a recorded answer is no use to another call."""
+"""On the target m365 a client nonce is used once; a recorded answer is no use to another call."""
 
 from __future__ import annotations
 
@@ -21,26 +21,15 @@ def team_account(w: PersonWorld) -> str:
     return w.account(w.target_id, app)
 
 
-def test_a_nonce_of_the_hand_over_to_a_service_is_used_once(tmp_path: Path) -> None:
+def test_a_repeated_request_for_another_target_is_still_accepted(tmp_path: Path) -> None:
     c, account = registry(tmp_path)
-
-    def use(nonce: str) -> httpx.Response:
-        _, public = recipient_key()
-        body = {"person": "anna", "account": account, "public_key": public, "client_nonce": nonce}
-        return c.call("POST", "/api/v1/use", "flow", json=body)
-
-    assert use("nonce-a").status_code == 200
-    again = use("nonce-a")
-    assert again.status_code == 422 and again.json()["code"] == "CONNECT-INVALID"
-    assert "sealed" not in again.text
-    assert use("nonce-b").status_code == 200
-    # Another service with the same nonce is the same nonce: the registry knows it once.
     _, public = recipient_key()
-    body = {"account": account, "public_key": public, "client_nonce": "nonce-a"}
-    assert c.call("POST", "/api/v1/use", "gate-anna", json=body).status_code == 422
+    body = {"person": "anna", "account": account, "public_key": public, "client_nonce": "same"}
+    assert c.call("POST", "/api/v1/use", "flow", json=body).status_code == 200
+    assert c.call("POST", "/api/v1/use", "flow", json=body).status_code == 200  # `retry: safe`
 
 
-def test_a_nonce_of_the_hand_over_of_an_own_account_is_used_once_and_signs_nothing_twice(
+def test_a_nonce_of_the_hand_over_of_an_m365_account_is_used_once_and_signs_nothing_twice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     w = PersonWorld(tmp_path, monkeypatch)

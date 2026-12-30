@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from catalogs import four_eyes
 from memory_store import MemoryStore, ephemeral_signer
-from papaia_kit.names import Kind, lookup
+from papaia_kit.names import InstallationRegister, InstalledName, Kind, lookup
 
 from papaia_connect.api import Caller, create_app
 from papaia_connect.auth import TokenVerifier
@@ -23,6 +23,8 @@ from papaia_connect.model import Person, RegistryError
 from papaia_connect.registry import Registry
 from papaia_connect.sealing import recipient_key
 from papaia_connect.service_accounts import (
+    AWAITED_ACCOUNTS,
+    ServiceAccounts,
     check_gates,
     check_service_clients,
     is_service_account,
@@ -146,6 +148,60 @@ def test_the_service_clients_of_the_installation_are_checked_against_the_registe
         with pytest.raises(RegistryError) as exc:
             check_service_clients(wrong)
         assert exc.value.code == "CONNECT-INVALID"
+
+
+# --- an account the kit's register does not list yet -------------------------
+
+
+def test_the_account_of_the_messenger_belongs_to_its_service_only() -> None:
+    accounts = ServiceAccounts()
+    assert service_account("svc-messenger-connect") == "svc-messenger-connect"
+    assert accounts.belongs_to("svc-messenger-connect", "messenger")
+    for other in ("papaia-messenger", "flow", "assist", "connect", ""):
+        assert not accounts.belongs_to("svc-messenger-connect", other)
+    check_service_clients({"svc-messenger-connect": "messenger"})
+    with pytest.raises(RegistryError):
+        check_service_clients({"svc-messenger-connect": "flow"})
+
+
+@pytest.mark.parametrize(
+    "client",
+    ["svc-messenger", "svc-messenger-events", "svc-messenger-connect-2", "papaia-messenger-gate"],
+)
+def test_no_other_name_of_the_messenger_is_an_account(client: str) -> None:
+    assert service_account(client) is None
+
+
+def test_no_account_of_another_module_acts_as_the_messenger() -> None:
+    assert not ServiceAccounts().belongs_to("flow-control", "messenger")
+    assert not ServiceAccounts().belongs_to("svc-flow-events", "messenger")
+
+
+def test_the_messenger_is_a_module_of_the_platform_not_an_installed_add_on() -> None:
+    register = InstallationRegister(
+        (
+            InstalledName(
+                name="svc-messenger-other",
+                kind=Kind.SERVICE_ACCOUNT,
+                owner="messenger",
+                namespace="messenger",
+                layer="addon",
+                catalog="",
+                ref="",
+                content="",
+                confirmation="",
+            ),
+        )
+    )
+    accounts = ServiceAccounts(register)
+    assert not accounts.of_add_on("messenger")
+    assert not accounts.belongs_to("svc-messenger-other", "messenger")
+
+
+def test_the_list_goes_when_the_kit_lists_the_accounts() -> None:
+    """Remove `AWAITED_ACCOUNTS` when this fails: the vendored kit carries the names."""
+    listed = [name for name in AWAITED_ACCOUNTS if lookup(name, Kind.SERVICE_ACCOUNT)]
+    assert listed == [], "the kit lists them, AWAITED_ACCOUNTS has to go"
 
 
 def test_the_gates_of_the_installation_are_checked_against_the_register() -> None:

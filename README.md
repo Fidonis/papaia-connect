@@ -43,7 +43,9 @@ rights.
   service's name ([installed add-ons](#accounts-of-installed-add-ons)), and
   every gate in `CONNECT_DELEGATE_CLIENTS` a registered client with token
   exchange, otherwise the registry does not start; a token of any other
-  client is refused (401). No field of a request names an account.
+  client is refused (401). No field of a request names an account. The account
+  `svc-messenger-connect` of the service `messenger` counts as registered
+  until a kit release lists it.
 - **The person's own token.** A service's gate exchanges the person's
   standing grant for a token meant only for the registry
   (`CONNECT_DELEGATE_CLIENTS`); the person then comes from the token, not

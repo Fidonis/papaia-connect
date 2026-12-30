@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release notes are generated automatically by [release-drafter](https://github.com/release-drafter/release-drafter)
 based on merged pull requests; this file mirrors the published releases.
 
+## [Unreleased]
+
+### Added
+
+- **Service account of the messenger module**: the registry accepts
+  `svc-messenger-connect` for the service `messenger`
+  (`CONNECT_SERVICE_CLIENTS=svc-messenger-connect=messenger`), although
+  papaia-kit 0.6.0 does not list it yet. The entry goes when a kit release
+  lists the account.
+
 ## [0.3.0] - 2026-12-29
 
 An add-on installed from a catalog owns accounts like a service of the

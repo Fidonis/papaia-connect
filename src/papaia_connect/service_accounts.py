@@ -11,6 +11,9 @@ refused; no field of a request names an account.
 
 The kit's register lists the accounts of the platform. The installation
 register (`installation.py`) lists those of add-ons installed from a catalog.
+`AWAITED_ACCOUNTS` holds the account of a module of the platform that is ready
+before the kit release with its names; where the kit lists an account, the kit
+alone counts.
 
 The installation maps clients to the services persons choose for their
 accounts (`CONNECT_SERVICE_CLIENTS`, `CONNECT_DELEGATE_CLIENTS`).
@@ -25,13 +28,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from papaia_kit.names import MAX_NAME_LENGTH, InstallationRegister, Kind, lookup
 from papaia_kit.names.layers import platform_modules
 
 from papaia_connect.model import RegistryError
 
-_PLATFORM_MODULES = platform_modules()
+# Service account -> its module, until the vendored kit lists them. The test
+# test_the_list_goes_when_the_kit_lists_the_accounts fails from then on.
+AWAITED_ACCOUNTS: Mapping[str, str] = MappingProxyType(
+    {"svc-messenger-connect": "papaia-messenger"}
+)
+
+_PLATFORM_MODULES = platform_modules() | frozenset(AWAITED_ACCOUNTS.values())
 
 
 def _module(service: str) -> str:
@@ -41,6 +51,12 @@ def _module(service: str) -> str:
 def _platform_service(service: str) -> bool:
     """Whether `service` is a module of the platform, with or without its prefix."""
     return service in _PLATFORM_MODULES or _module(service) in _PLATFORM_MODULES
+
+
+def _platform_owner(account: str) -> str | None:
+    """The module of the platform a service account belongs to, or None."""
+    entry = lookup(account, Kind.SERVICE_ACCOUNT)
+    return AWAITED_ACCOUNTS.get(account) if entry is None else entry.owner
 
 
 @dataclass(frozen=True)
@@ -53,9 +69,9 @@ class ServiceAccounts:
         """The registered service account of a client, or None when no register lists one."""
         if not isinstance(client, str) or not 0 < len(client) <= MAX_NAME_LENGTH:
             return None
-        entry = lookup(client, Kind.SERVICE_ACCOUNT) or self.installed.lookup(
-            client, Kind.SERVICE_ACCOUNT
-        )
+        if _platform_owner(client) is not None:
+            return client
+        entry = self.installed.lookup(client, Kind.SERVICE_ACCOUNT)
         return None if entry is None else entry.name
 
     def belongs_to(self, account: object, service: str) -> bool:
@@ -63,9 +79,9 @@ class ServiceAccounts:
         name = self.account(account)
         if name is None:
             return False
-        entry = lookup(name, Kind.SERVICE_ACCOUNT)
-        if entry is not None:
-            return entry.owner == _module(service)
+        owner = _platform_owner(name)
+        if owner is not None:
+            return owner == _module(service)
         own = self.installed.lookup(name, Kind.SERVICE_ACCOUNT)
         return own is not None and own.owner == service and not _platform_service(service)
 
@@ -97,17 +113,17 @@ PLATFORM_ACCOUNTS = ServiceAccounts()
 
 
 def service_account(client: object) -> str | None:
-    """The service account of the kit's register for a client, or None."""
+    """The service account of the platform for a client, or None."""
     return PLATFORM_ACCOUNTS.account(client)
 
 
 def is_service_account(name: object) -> bool:
-    """Whether the kit's register lists `name` as a service account."""
+    """Whether `name` is a service account of the platform."""
     return service_account(name) is not None
 
 
 def check_service_clients(clients: Mapping[str, str]) -> None:
-    """`ServiceAccounts.check_service_clients` against the kit's register alone."""
+    """`ServiceAccounts.check_service_clients` against the accounts of the platform alone."""
     PLATFORM_ACCOUNTS.check_service_clients(clients)
 
 

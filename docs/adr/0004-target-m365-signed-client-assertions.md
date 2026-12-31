@@ -13,9 +13,10 @@ its own, one per customer, with a certificate instead of a secret. At the
 token endpoint the application proves itself with a short-lived signed token,
 a client assertion (RFC 7523). Whoever holds the private key of the
 certificate can sign in as the application, at any time and from anywhere.
-Whoever holds an assertion can do the same, but only for the one sign-in it
-buys, and what that sign-in yields lasts much longer than the assertion
-(decision 11).
+Whoever holds an assertion can do the same, for as long as the assertion
+lasts, and what a sign-in yields lasts much longer than the assertion
+(decision 11). The identity platform does not limit an assertion to one
+sign-in (Addendum on the measured behaviour).
 
 The registry is the one place for saved credentials of the platform, and it
 never sees the content a service works on (ADR 0003). This ADR keeps it free
@@ -72,8 +73,9 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
   `EXTRACTABLE=false` after a switch but keeps `NEVER_EXTRACTABLE=false`.
 - Transit can make a certificate request from its key but no self-signed
   certificate; the registry can build one with the provider signing.
-- Whether Entra redeems an assertion with PS256, `x5t#S256` and that salt has
-  not been tried yet.
+- Whether Entra redeems an assertion with PS256, `x5t#S256` and that salt was
+  not tried at first; it was measured on 2026-12-31 and it does (Addendum on
+  the measured behaviour).
 
 ## Decision
 
@@ -237,18 +239,23 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
      `x5t#S256`, the default, and `RS256` with `x5t` as the fallback. No other
      algorithm or header can be set; `none` and `HS*` do not exist for this
      target. Microsoft's documentation names `PS256` and `x5t#S256`; it
-     announces no end for the other and does not guarantee it.
+     announces no end for the other and does not guarantee it. Both were
+     redeemed in the tests of 2026-12-30 and 2026-12-31 (Addendum on the
+     measured behaviour).
    - **PSS with explicit parameters, always.** The registry sends
      `signature_algorithm`, `hash_algorithm` `sha2-256` and `salt_length`
      `hash` itself and never the defaults (RFC 7518 section 3.5: the salt is
      as long as the hash). `RS256` sends `pkcs1v15`.
-   - **Entra's behaviour is not yet shown.** Whether it accepts PS256 with
-     that salt, whether it still accepts RS256 with `x5t`, whether a
-     self-signed certificate is enough, and whether it refuses a repeated
-     `jti` within the two minutes, are open until the test against a test
-     tenant (Open questions). The registry does not rely on any `jti` check
-     of Entra; it only creates it and records it. A third combination
-     (`PS256` with `x5t`) enters only if that test shows it is needed.
+   - **Entra's behaviour, as measured.** For the client-credentials grant
+     Entra accepts PS256 with `x5t#S256` and that salt, and RS256 with
+     `x5t`; it refuses an assertion with no thumbprint header; it does not
+     refuse a repeated `jti`; and it enforces neither the lifetime of 120
+     seconds nor the exact `aud`. The details are in the Addendum on the
+     measured behaviour. The registry does not rely on any `jti` check of
+     Entra; it only creates the `jti` and records it, and the short lifetime
+     and the strict `aud` are its own discipline. A third combination
+     (`PS256` with `x5t`) was accepted but is not needed, so it stays out of
+     the closed list.
 
 6. **Hand-over.** The operation `use_own_account` (`POST /api/v1/use/own`)
    serves the target; its route, body and answer do not change. The client of
@@ -325,7 +332,7 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 
    **What the quota is.** It is a means to detect and to stop a service that
    asks too often. It does not limit the damage of one assertion, which buys
-   a token for its whole lifetime (decision 11). It is not containment.
+   tokens for their whole lifetime (decision 11). It is not containment.
 
 9. **Stopping the service by hand, new.** A held service gets no assertion
    (`use_own` checks the hold first). What is missing is the stop by hand: a
@@ -334,7 +341,8 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
    journal entry `service.held`. Release stays as it is. The hold lives in
    the database (`service_holds`, `db.py`), so it lasts across a restart and
    every replica refuses. It does not recall an assertion already handed
-   over, and it is not a revocation at Microsoft (ADR 0001 of
+   over, which stays redeemable, as often as its holder likes, until its
+   `exp`, and it is not a revocation at Microsoft (ADR 0001 of
    the add-on). This amends ADR 0003 section 6: a hold is set by the
    brake, by the ceiling and by hand. Who calls the route for the operator's
    lock command, with which identity, is open (Open questions).
@@ -357,13 +365,19 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     envelope, audit row or metric.
 
 11. **What an assertion is worth to a thief.** It is a bearer token without
-    a binding to a key or a sender. Whoever holds it within its two minutes,
+    a binding to a key or a sender. Whoever holds it within its two minutes (by the clock of the registry's
+    host, plus the platform's tolerance; see the Addendum on the measured
+    behaviour),
     for instance from a memory dump, a log or an audit device of the key
     service that writes values unhashed (`log_raw`), redeems it from anywhere,
     for any resource the application may reach, and gets an access token for
     that token's whole lifetime: typically about an hour, up to 24 hours when
-    continuous access evaluation is on (Microsoft's documentation). The
-    exposure of one assertion is that, not two minutes. Against it stand
+    continuous access evaluation is on (Microsoft's documentation; the access
+    token of the client-credentials test had `expires_in` 3599 seconds). Entra
+    does not take a `jti` only once, so the holder can redeem the same
+    assertion as often as it likes until its `exp`, and each redemption yields
+    a token of its own. The exposure of one assertion is that, not two
+    minutes and not one sign-in. Against it stand
     nothing in the registry; only a conditional-access policy of the customer
     for workload identities with a named location (a licence, planned under
     `kritis`) stops redeeming from elsewhere. The operator guide says: no
@@ -390,8 +404,13 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     assertion against the certificate it has, not against who asked the key
     service. So whoever holds the manager's token or its PKCS#11 PIN can sign
     an assertion of any application whose key it can reach, with a claim set of
-    its own choosing, and the registry does not see it. This is true for
-    `RS256` and `PS256` alike: the manager is restricted to `pkcs1v15`
+    its own choosing, and the registry does not see it. The platform sets no
+    short maximum on the lifetime of an assertion (an assertion of 25 hours
+    was accepted, Addendum on the measured behaviour) and takes a `jti` more
+    than once, so such an assertion can be redeemed again and again for as
+    long as its signer chose (25 hours were accepted; Microsoft's
+    documentation names no limit); only the removal of the certificate at
+    Microsoft ends it. This is true for `RS256` and `PS256` alike: the manager is restricted to `pkcs1v15`
     (`RS256`) only to keep it from forging the PSS form the service signs, and
     that narrows nothing about what Entra accepts. It is not a gap of one
     format. What stands against it: the manager's token is short-lived and
@@ -473,7 +492,7 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     (503) and journalled. A missing or unreadable halt folder counts as a halt.
     The state folder (`PAPAIA_HALT_DIR`) is read only on the `m365` path, so a
     standard installation does not need it. A halt does not recall an assertion
-    already handed over.
+    already handed over, which stays redeemable until its `exp`.
 
 18. **Only the active version signs, and the database decides.** The registry
     takes the version to sign with from its own table: the active one, whose
@@ -558,12 +577,11 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 
 ## Open questions
 
-1. **Does Entra redeem the assertions as built?** PS256 with `x5t#S256`,
-   salt equal to the hash length, a self-signed certificate; RS256 with
-   `x5t`; and what it does with a repeated `jti`. A test against a test
-   tenant answers it, and stays as a recurring contract test. If the default
-   fails, this ADR is amended before it is accepted. A third combination
-   (`PS256` with `x5t`) is added only if the test shows it is needed.
+1. **Does Entra redeem the assertions as built?** Answered for this ADR
+   (Addendum on the measured behaviour): PS256 with `x5t#S256` and RS256 with
+   `x5t` are accepted and a repeated `jti` is not refused. The refresh grant
+   is a question of ADR 0005 and ADR 0010. The test stays as a recurring
+   contract test for the client-credentials grant.
 2. **Does the key service sign as assumed on the target hardware?** In
    particular PSS with the explicit salt in a hardware module, and RSA keys
    larger than 2048 bits in both providers.
@@ -587,8 +605,8 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 
 - **The key in the add-on.** The simplest. A compromise of the add-on would
   then expose a key that signs for a year, from any place. Rejected: with
-  assertions the add-on never holds a key, and the sign-ins it buys are
-  bounded by quota and hold.
+  assertions the add-on never holds a key; the assertions it obtains are
+  bounded by quota and hold, and each is redeemable only until its `exp`.
 - **The registry redeems the assertion and hands over the access token.** The
   add-on would never see a key or an assertion. But the registry would need a
   connection to Microsoft, a cache for tokens that live up to 24 hours, and a
@@ -630,15 +648,20 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
   two `PATCH` operations, the changed creation of an `m365` account (an
   application reference and `resources` instead of a secret, which today is
   required), and the four enums; the German operator pages next
-  to `konten-fuer-dienste.md`, including who releases a held service.
-- **Before this ADR is accepted:** the answers to Open questions 1 and 2.
+  to `konten-fuer-dienste.md`, including who releases a held service; a
+  recurring contract test of the client-credentials grant against a test tenant
+  (Open question 1).
+- **Before this ADR is accepted:** the answer to Open question 2 and the
+  recurring contract test for the client-credentials grant. The refresh grant
+  belongs to ADR 0005 and ADR 0010 and does not hold this ADR back.
 - **Outside this repository:** the register entry and the declaring module in
   the kit and the releases of decision 7: kit, core with its new snapshot,
   registry. The add-on has its own ADR 0001.
 - **A compromised add-on** can obtain assertions for its application, up to
-  the ceiling, and each buys a token for its lifetime. What it can reach with
+  the ceiling, and each buys tokens for their lifetime. What it can reach with
   them is limited by the customer's side of Microsoft, not by the registry.
-  The hold ends further signatures; tokens already redeemed live on.
+  The hold ends further signatures; assertions already handed over stay
+  redeemable until their `exp`, and tokens already redeemed live on.
 - A lost key in the provider means a new version and a new upload of the
   certificate by the customer; the registry keeps no copy to restore.
 - A key service that is down stops every sign-in of the add-on; its
@@ -713,3 +736,85 @@ unchanged.
   service that is retried. Nothing is signed and no quota is used. A counter
   without label and an alert rule make such accounts visible; the log warns
   once an hour for each account. The operator mends it by changing `resources`.
+
+## Addendum (2026-12-30 and 2026-12-31): measured behaviour of the identity platform
+
+Until now this ADR rested on Microsoft's documentation for what the identity
+platform does with an assertion. The behaviour below was measured against a
+test tenant, for the client-credentials grant at the v2.0 token endpoint, with
+an application that has a certificate credential. On 2026-12-30 hand-built
+assertions with the seven claims `aud`, `iss`, `sub`, `jti`, `iat`, `nbf` and
+`exp`, with `exp - iat` of 120 seconds and `aud` the v2.0 token endpoint of the
+tenant, were redeemed, varied as the table says. On 2026-12-31 assertions made
+by `build_assertion` itself were redeemed, two in succession for each format,
+each with its own `jti`; for that test the key was held in a file in place of
+the key service, so the signing paths of OpenBao and PKCS#11 against the
+platform are not shown by it (Open question 2). Status of this ADR unchanged.
+
+| Probe | Result |
+|---|---|
+| PS256 with `x5t#S256` (SHA-256 thumbprint) | accepted, HTTP 200 |
+| RS256 with `x5t` (SHA-1 thumbprint) | accepted |
+| RS256 with `x5t#S256`; PS256 with `x5t`; PS384 with `x5t#S256` | accepted |
+| No thumbprint header | refused, HTTP 401 `invalid_client`, AADSTS5002723 |
+| The same assertion presented twice | accepted both times |
+| A new assertion that reuses an earlier `jti` | accepted |
+| Lifetime of 10 minutes; of 25 hours | accepted |
+| Expired assertion (`exp` about 11 minutes in the past) | refused, HTTP 401 `invalid_client`, AADSTS700024 |
+| `aud` = the v1 token endpoint; the v2.0 issuer URL; the token endpoint under the `common` path (instead of the v2.0 token endpoint of the tenant) | accepted |
+| Access token of the grant | `expires_in` 3599 seconds, about 2.2 kB |
+
+What follows, and what stays as decided:
+
+- **Both formats work.** The default (PS256, `x5t#S256`, salt equal to the hash
+  length) and the fallback (RS256, `x5t`) are redeemed. The closed list of
+  decision 5 stays at these two. Other combinations are accepted too
+  (`PS256` with `x5t`, `RS256` with `x5t#S256`, `PS384`), but nothing needs
+  them, so none is added. A thumbprint header is required; `header_of` always
+  sets one.
+- **No one-time use of `jti`.** For this grant the platform does not refuse a
+  repeated `jti`, neither on the same assertion nor on a new one. What stands
+  against the replay of a captured assertion is that it stays secret (the
+  sealed hand-over, TLS to the platform, no assertion in a log, no `log_raw`),
+  that it expires, and, where the customer has the licence, a conditional-access
+  policy with a named location; not the server. How long it can be replayed is
+  its lifetime of 120 seconds by the clock of the registry's host, plus the
+  error of that clock, plus whatever tolerance the platform allows after `exp`,
+  which was not measured (an assertion about 11 minutes past `exp` was
+  refused); whether the platform checks `nbf` was not measured either. The
+  registry compares its time only with the system clock of its own host
+  (`CLOCK_WINDOW_S` in `assertion.py` checks the clock it is given against
+  `time.time()`), so a synchronised host clock is part of the bound, and the
+  operator guide says so. Decision 5 already said the registry does not rely on
+  a `jti` check; that is now the measured state. The quota counts signatures,
+  so redeeming one assertion several times is not counted (decision 11).
+  Neither the journal nor the add-on's audit (decision 12) sees a second
+  redemption of the same assertion: a `jti` stands for one signature, not for
+  one sign-in. Only the sign-in logs of the customer's tenant show redemptions.
+- **No short maximum lifetime at the platform.** Assertions of 10 minutes and of
+  25 hours were accepted. The 120 seconds are the service's own choice and stay
+  enforced by the service (`LIFETIME_S`, `claims_of`); an assertion with a longer
+  life would be redeemed. The expiry itself is enforced: an expired assertion is
+  refused with AADSTS700024. The same holds for an assertion that the manager
+  signs directly (decision 13).
+- **The check of `aud` is lax.** Three other values were accepted. The strict
+  `aud` that decision 5 writes (the v2.0 token endpoint of the approved target,
+  never from a request) is the service's own discipline, not something the
+  platform would catch.
+- **Access token.** The token of the client-credentials grant lived 3599
+  seconds, which fits "about an hour" in decision 11. Tokens with a longer life
+  under continuous access evaluation were not measured.
+- **Certificate.** The certificate of the test was self-signed but not made by
+  the ceremony of decision 4 (built with the provider signing). That a
+  self-signed certificate is accepted is shown; that the certificate of the
+  ceremony is accepted is not.
+
+Not measured, and open:
+
+- the refresh-token grant with an assertion (Open question 1 of ADR 0005 and
+  of ADR 0010);
+- the lifetime of a refresh token and whether its window slides;
+- the error numbers for a locked or disabled account and for a revocation;
+- the signing paths of OpenBao and PKCS#11 against the platform, in particular
+  PSS with salt equal to the hash length (Open question 2);
+- Open questions 3 and 4.

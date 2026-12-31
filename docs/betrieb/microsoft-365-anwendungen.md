@@ -305,7 +305,8 @@ den Dienst `m365` nur ein Dienstkonto, das zum Modul `papaia-m365` gehört. Die
 Identität eines Sperrbefehls auf dem Host kann daher nur ein solches Konto sein. Warum die Bindung: Sperren braucht keinen Nachweis, aufheben darf nur
 eine Person; ein ungebundener Eintrag wäre ein Mittel, jeden Dienst lahmzulegen. **Aufheben darf immer nur eine
 Person** mit `connect-admin`. Die Sperre hält über Neustarts und gilt auf jeder
-Instanz. Sie ruft eine schon ausgegebene Zusicherung nicht zurück und ist kein
+Instanz. Sie ruft eine schon ausgegebene Zusicherung nicht zurück, die bis zu ihrem
+Ablauf beliebig oft einlösbar bleibt, und ist kein
 Widerruf bei Microsoft: Dazu muss der Kunde das Zertifikat entfernen. Wer den
 Befehl `papaia-ctl m365 lock` an diese Route bindet, ist offen (ADR 0004,
 Offene Frage 3).
@@ -361,11 +362,18 @@ als Halt. Der Ordner wird nur gelesen, wenn das Ziel `m365` benutzt wird.
 ## Was eine Zusicherung wert ist
 
 Sie ist ein Inhaber-Token ohne Bindung: Wer sie in ihren zwei Minuten besitzt,
-löst sie von überall ein und erhält einen Zugriffstoken für dessen ganze
-Laufzeit (meist etwa eine Stunde). Das Kontingent erkennt und stoppt einen
-Dienst, der zu oft fragt; es begrenzt nicht den Schaden einer einzelnen
-Zusicherung. Schalten Sie an den Audit-Geräten des Schlüsseldienstes kein
-`log_raw` ein.
+löst sie von überall ein, und zwar beliebig oft: Entra nimmt eine `jti` nicht
+nur einmal an (gemessen, ADR 0004, Nachtrag). Jede Einlösung ergibt einen
+eigenen Zugriffstoken für dessen ganze Laufzeit (meist etwa eine Stunde). Wie
+lange das möglich ist, hängt von der Uhr des Rechners ab, auf dem das Register
+läuft: Die Zusicherung gilt 120 Sekunden nach dieser Uhr, dazu kommt ihr Fehler
+und eine Toleranz nach Ablauf, die Microsoft zulässt und die nicht gemessen ist.
+Halten Sie die Uhr synchron. Das Kontingent zählt Signaturen, nicht
+Einlösungen; es erkennt und stoppt einen Dienst, der zu oft fragt, begrenzt
+aber nicht den Schaden einer einzelnen Zusicherung. Journal und Audit des
+Add-ons sehen eine zweite Einlösung derselben Zusicherung nicht; nur die
+Anmeldeprotokolle des Mandanten des Kunden zeigen Einlösungen. Schalten Sie
+an den Audit-Geräten des Schlüsseldienstes kein `log_raw` ein.
 
 ## Anwendungen für Personen
 

@@ -31,8 +31,8 @@ selbst; Entscheidung und Begründung: `docs/adr/0004-target-m365-signed-client-a
   Anbieter `file` kann solche Schlüssel nicht halten (eine Datei ist lesbar)
   und wird mit `CONNECT-KEYS` abgelehnt.
 - Eine Zusicherung ist ein Inhaber-Token ohne Bindung: wer sie in ihren zwei
-  Minuten besitzt, löst sie von überall ein. Deshalb gehört **kein `log_raw`**
-  an die Audit-Geräte des Schlüsseldienstes.
+  Minuten besitzt, löst sie von überall und beliebig oft ein. Deshalb gehört
+  **kein `log_raw`** an die Audit-Geräte des Schlüsseldienstes.
 
 ## Zwei Zugänge, getrennt
 
@@ -311,7 +311,12 @@ Das Token des Verwalters darf signieren (es signiert das Zertifikat), und
 Entra prüft eine Zusicherung gegen das Zertifikat, nicht gegen den Aufrufer
 des Schlüsseldienstes. Wer das Verwalter-Token oder die PIN hat, kann deshalb
 eine Zusicherung **jeder** Anwendung signieren, deren Schlüssel er erreicht,
-mit Behauptungen nach eigener Wahl. Das gilt für `RS256` und `PS256` gleich;
+mit Behauptungen nach eigener Wahl. Microsoft begrenzt die Laufzeit einer
+Zusicherung nach der eigenen Dokumentation nicht; 25 Stunden wurden
+angenommen. Es nimmt eine `jti` mehrfach an; eine so signierte Zusicherung ist
+daher so lange beliebig oft einlösbar, wie ihr Aussteller wählt (gemessen sind
+25 Stunden), bis der Kunde das Zertifikat entfernt. Das gilt für `RS256` und
+`PS256` gleich;
 dass der Verwalter nur `pkcs1v15` darf, schmälert nur, was er im Namen des
 Dienstes signiert, nicht, was Entra annimmt. Das Register sieht eine solche
 Signatur nicht.

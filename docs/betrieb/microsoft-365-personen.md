@@ -175,7 +175,7 @@ enthalten, sind personenbezogene Daten.
 
 ## Was nur der Mandant zeigt
 
-Nicht getestet, weil kein Mandant zur Verfügung stand: ob Microsoft das alte Refresh-Token
+Noch nicht getestet (gemessen ist bisher nur der Grant client_credentials, ADR 0004, Nachtrag): ob Microsoft das alte Refresh-Token
 bei Benutzung widerruft, ob eine Client-Zusicherung im Refresh-Aufruf angenommen wird, wie
 Gäste im id_token erscheinen (`idp`, `acct`, `#EXT#`), ob die Zustimmung für die gewählten
 Klassen eine Administrator-Zustimmung braucht und welche Rechte ein Zugangstoken tatsächlich

@@ -50,7 +50,8 @@ ADR 0005 recommends that **Connect holds the refresh token and redeems it itself
 ### What Microsoft documents (checked 2026-12-25)
 
 Every statement about Microsoft's behaviour comes from a page of Microsoft Learn with
-the date of its last update. What could not be shown is marked **open**.
+the date of its last update. Statements marked [M] were measured, not read. What could
+not be shown is marked **open**.
 
 | Statement | Source | Page updated |
 |---|---|---|
@@ -60,8 +61,8 @@ the date of its last update. What could not be shown is marked **open**.
 | **The old refresh token is not revoked when used**; the client must discard it. A copy made before a rotation keeps working until it expires or is revoked. | [R], [A] | 2026-12-10, 2026-12-05 |
 | A confidential client proves itself at the token endpoint: `client_secret` "required for web apps", or an assertion in its place. Without that the refresh token alone is not redeemable. | [A] | 2026-12-05 |
 | An assertion signed with a certificate can be used "anywhere a client secret would be used"; `alg` PS256, `typ` JWT, `x5t#S256`; claims `aud`, `iss` and `sub` (both the **client id**), `jti`, `nbf`, `exp`, `iat`. | [C] | 2026-12-05 |
-| The page advises an `exp` of 5 to 10 minutes after `nbf` at most; "Microsoft Entra ID doesn't place restrictions on the `exp` time currently." | [C] | 2026-12-05 |
-| Whether Microsoft accepts a `jti` only once is **not documented. Open.** | [C] | 2026-12-05 |
+| The page advises an `exp` of 5 to 10 minutes after `nbf` at most; "Microsoft Entra ID doesn't place restrictions on the `exp` time currently." Measured 2026-12-30 for the client-credentials grant: assertions of 10 minutes and of 25 hours were accepted; an expired one was refused. | [C], [M] | 2026-12-05 |
+| Whether Microsoft accepts a `jti` only once is not documented. **Measured 2026-12-30 for the client-credentials grant: it does not enforce it** (the same assertion twice, and a new assertion with an earlier `jti`, were accepted). For the refresh grant **open.** | [C], [M] | 2026-12-05 |
 | The refresh request of the protocol page shows the secret only. That an assertion is accepted in the **refresh grant** is derived from [C], not shown. **Open**: one contract test against a customer's tenant. | [A], [C] | 2026-12-05 |
 | Whether a refresh token can be redeemed **without** client authentication when the registration allows public client flows is **not documented. Open.** | [A] | 2026-12-05 |
 | Confidential client tokens stay alive on password expiry, change by the user, self-service reset and an administrator's reset in two of three admin tools; they are revoked when the user or an administrator revokes the refresh tokens and on a reset through the Microsoft 365 admin centre. | [R] | 2026-12-10 |
@@ -77,6 +78,7 @@ the date of its last update. What could not be shown is marked **open**.
 [A] https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow
 [C] https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials
 [V] https://learn.microsoft.com/en-us/graph/api/user-revokesigninsessions
+[M] measured at a test tenant, ADR 0004, Addendum on the measured behaviour
 [E] https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-continuous-access-evaluation
 [T] https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens
 
@@ -110,9 +112,11 @@ authentication in that case is open (open question 3).
 2. **An assertion is bound to the client, not to a person.** `iss` and `sub` are the
    client id ([C]). An assertion issued to redeem the token of person X redeems the
    stolen token of person Y as well, for as long as its `exp` runs.
-3. **Microsoft sets no limit on `exp`** ([C]). Only Connect keeps assertions short.
-   Whether a `jti` is accepted only once is **not documented** (open), so an
-   assertion must be treated as reusable until `exp`.
+3. **Microsoft sets no limit on `exp`** ([C]); assertions of up to 25 hours were
+   accepted (measured 2026-12-30, ADR 0004 Addendum, [M]). Only Connect keeps
+   assertions short. A `jti` is not accepted only once there (measured, same
+   place, [M]; the refresh grant is open), so an assertion must be treated as
+   reusable until `exp`.
 4. **A write-back that cannot be verified.** The id token of the refresh grant is
    unsigned ([A]), so Connect cannot tell that a written-back token belongs to the same
    person. A late write-back after `lock` or exit must be stopped by the generation.
@@ -336,7 +340,8 @@ decision.
 
 1. **Is an assertion accepted in the refresh grant** of the person application? A
    precondition of A and of B (above).
-2. **Is a `jti` accepted only once?** Not documented.
+2. **Is a `jti` accepted only once?** Not for the client-credentials grant (measured
+   2026-12-30, ADR 0004 Addendum). For the refresh grant open.
 3. **Can a refresh token be redeemed without client authentication** if the
    registration allows public client flows?
 4. **Do the 90 days slide with each use?** Not stated in [R]; the warning time before the

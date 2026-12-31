@@ -45,8 +45,8 @@ class AssertionFormat:
     thumbprint: str  # name of the header field
 
 
-# A closed list; no `none`, no `HS*`. A third combination (PS256 with `x5t`) enters
-# only if the test against Entra shows it is needed.
+# A closed list; no `none`, no `HS*`. The platform also accepts other combinations
+# (ADR 0004, Addendum on the measured behaviour); none is needed, so none is listed.
 FORMATS: dict[str, AssertionFormat] = {
     PS256: AssertionFormat(PS256, "x5t#S256"),
     RS256: AssertionFormat(RS256, "x5t"),

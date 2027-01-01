@@ -29,7 +29,7 @@ selbst; Entscheidung und Begründung: `docs/adr/0004-target-m365-signed-client-a
 - Ein Hardwaremodul schützt durch die Merkmale des Objekts. Deshalb erlaubt das
   Profil `kritis` für Signaturschlüssel nur `CONNECT_KEY_PROVIDER=pkcs11`. Der
   Anbieter `file` kann solche Schlüssel nicht halten (eine Datei ist lesbar)
-  und wird mit `CONNECT-KEYS` abgelehnt.
+  und wird mit `CONNECT-KEYS` abgelehnt, auch beim Anlegen einer Anwendung.
 - Eine Zusicherung ist ein Inhaber-Token ohne Bindung: wer sie in ihren zwei
   Minuten besitzt, löst sie von überall und beliebig oft ein. Deshalb gehört
   **kein `log_raw`** an die Audit-Geräte des Schlüsseldienstes.
@@ -333,8 +333,13 @@ Zertifikatsanfrage stellen darf, die Lücke schließt, ist eine offene Frage
 ## Betrieb des laufenden Dienstes
 
 - **Start.** Gibt es eine Microsoft-Anwendung, baut der Dienst den
-  Schlüsselzugang auf. Verwalter-Zugang in der Umgebung oder der Anbieter
-  `file` beenden den Start mit Fehler. Ein Schlüssel, der seine Prüfung nicht
+  Schlüsselzugang auf. Verwalter-Zugang in der Umgebung oder ein fehlendes
+  Token beenden den Start mit Fehler. Kann der Anbieter keine Signaturschlüssel
+  halten (`file`, unter `kritis` auch `openbao`), beendet das den Start nicht: Das
+  Register läuft weiter, meldet den Grund im Log, zeigt
+  `connect_m365_signing_configured 0` und lehnt jede Übergabe für `m365` mit
+  `CONNECT-KEYS` ab, bis der Anbieter umgestellt und der Dienst neu gestartet ist.
+  Eine Anwendung legt Connect bei einem solchen Anbieter gar nicht erst an. Ein Schlüssel, der seine Prüfung nicht
   besteht, beendet den Start nicht: Er wird bei jeder Nutzung abgelehnt, gezählt
   und alle fünf Minuten neu geprüft. Gibt es noch keine Anwendung, ändert sich
   nichts am Start. Wird die erste Anwendung im Betrieb angelegt, baut der

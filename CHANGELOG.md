@@ -26,6 +26,8 @@ based on merged pull requests; this file mirrors the published releases.
 
 ### Fixed
 
+- The registry no longer fails to start once an application of the target m365 exists on the default key provider `file`: creating an application is refused with `CONNECT-KEYS` while the provider cannot hold signing keys (`file`, or `openbao` under the profile `kritis`), and a start with such an application already in the database runs, reports the signing as not configured and refuses every hand-over for m365, instead of exiting. The manager's credentials in the service environment and a missing token still stop the start, and nothing signs with a file key.
+
 - A hand-over for an account of the target m365 that the quota refuses (`CONNECT-RATE`, `CONNECT-SERVICE-HELD`) no longer leaves a client nonce behind and may be sent again with the same nonce; the nonce is taken once after the quota, before anything is signed, and two equal requests at once still give one signature. A request with a used nonce now counts as an attempt before it is refused.
 - Counting the attempts to sign no longer takes one lock for the whole service and no longer cleans up on every attempt: an attempt locks only its application and its caller, the counts use the existing indexes, and the periodic run removes old attempts in bounded steps. The migration `0027` adds an index on the time of the attempts (short write lock on a small table; see the update notes).
 - The platform halt is checked again after the signature of an assertion, so a halt that

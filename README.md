@@ -720,7 +720,8 @@ it works whatever the switch for connections says). The steps for operators (Ger
 
 Preparation for the target `m365` (ADR 0004): RSA keys that sign the client
 assertions of an application live in OpenBao Transit or in a PKCS#11 token and
-never leave it. The provider `file` cannot hold them and is refused; the
+never leave it. The provider `file` cannot hold them and is refused, as is the
+creation of an application while it is the provider; the
 profile `kritis` takes `pkcs11` only. The service signs with a token of its own
 (`CONNECT_M365_SIGN_TOKEN_FILE`) that may sign and read the public key; keys are
 made, switched and retired by the operator's command

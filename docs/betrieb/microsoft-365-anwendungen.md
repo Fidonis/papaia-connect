@@ -38,6 +38,10 @@ Installationsregister gibt es ab 0.3.0).
    Client-ID sind nicht geheim. Eine andere Client-ID oder ein anderer Mandant ist
    eine andere Anwendung mit eigenem Schlüssel und Zertifikat, **außer** Sie
    korrigieren sie, solange noch kein Schlüssel dieser Anwendung je aktiv war.
+   Connect legt die Anwendung nur an, solange der Schlüsselanbieter Signaturschlüssel
+   halten kann (`CONNECT_KEY_PROVIDER=openbao` oder `pkcs11`, unter `kritis` nur
+   `pkcs11`); beim Anbieter `file`, dem Standard, antwortet es mit `CONNECT-KEYS`
+   (503) und legt nichts an. Stellen Sie den Anbieter vorher um.
    `GET /api/v1/m365/applications` listet sie. Das Format ändert
    `PATCH /api/v1/m365/applications/{id}`; dasselbe PATCH ändert `client_id`
    und `tenant_id`, aber nur, solange für die Anwendung keine Schlüsselversion

@@ -190,7 +190,8 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
      needs OpenBao or PKCS#11 for Microsoft 365. The signing keys use the
      provider of `CONNECT_KEY_PROVIDER`, so the profile `kritis`, which allows
      OpenBao for the AES keys today (`keys_from_env`), needs `pkcs11` for the
-     whole registry as soon as it holds an `m365` target.
+     whole registry as soon as it holds an `m365` target. The creation of an
+     application is refused while the provider is refused (decision 19).
    - **Fail closed.** If the key service is not reachable, the call fails with
      `CONNECT-KEYS` (503). There is no local fallback, timeouts and repeats
      are bounded, the error text holds no token, assertion or key value, and
@@ -517,9 +518,17 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
 19. **Start, renewal and alarm.** The service builds the signing part only when
     an application exists in the database (an installation without the target
     does not read its variables and does not call the provider factory). At
-    start it refuses the manager's credentials and the provider `file`, and
-    exits; a key that fails its check does not stop the start, it is refused at
-    every use and checked again every five minutes. An application made at run
+    start it refuses the manager's credentials and exits; a key that fails its
+    check does not stop the start, it is refused at every use and checked again
+    every five minutes. A provider that cannot hold signing keys (`file`, or
+    OpenBao under `kritis`) does not stop the start either: the registry runs,
+    logs the reason and refuses every hand-over for `m365` with `CONNECT-KEYS`,
+    and the creation of an application is refused with the same code while the
+    provider is such a one, so no application can be made that could not be signed
+    for. *Amended 2027-01-01 (earlier text: the start exits on the provider
+    `file`); reason: the default provider is `file`, an application cannot be
+    deleted, and the start would not have come back after the first one. Nothing
+    signs with a file key in either version.* An application made at run
     time gets its signing on the first use. The token of the service is renewed
     at the key service (`auth/token/renew-self`, allowed by the service policy,
     at half its lifetime, at most every six hours; a failure is counted and tried

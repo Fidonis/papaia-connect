@@ -292,6 +292,7 @@ class Registry:
         known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
         signing: Signing | None = None,
         signing_factory: Callable[[], Awaitable[Signing]] | None = None,
+        application_check: Callable[[], object] | None = None,
     ) -> None:
         if profile not in PROFILES:
             raise RegistryError("CONNECT-INVALID", f"profile {profile}")
@@ -300,6 +301,8 @@ class Registry:
         # None while the installation has not set it up; every hand-over then fails closed.
         self.signing = signing
         self._signing_factory = signing_factory
+        # Asked before an application is made: raises while the installation cannot sign.
+        self._application_check = application_check
         self._refusals: dict[tuple[str, str, str, str], tuple[float, int]] = {}
         # The connections of persons to m365: set by the service when the function is on.
         self.persons: PersonConnections | None = None
@@ -1068,6 +1071,8 @@ class Registry:
         """A Microsoft application: tenant, client, target and assertion format; no key yet."""
         if not by.admin:
             raise RegistryError("CONNECT-FORBIDDEN")
+        if self._application_check is not None:
+            self._application_check()
         target = await self._target(str(spec.get("target", "")))
         if target.state != "approved" or target.protocol != "m365":
             raise RegistryError("CONNECT-INVALID", "target")

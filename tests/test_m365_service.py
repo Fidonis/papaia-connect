@@ -101,7 +101,7 @@ def test_with_an_application_the_start_builds_the_signing_and_checks_the_keys(
     assert built._checked and all(error is None for _, error in built._checked.values())
 
 
-def test_a_start_with_an_application_stops_on_the_manager_credentials_and_on_the_file_provider(
+def test_a_start_with_an_application_stops_on_the_manager_credentials_and_on_a_missing_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     w = World(tmp_path, monkeypatch, signing=False)
@@ -116,20 +116,69 @@ def test_a_start_with_an_application_stops_on_the_manager_credentials_and_on_the
             "CONNECT_M365_SIGN_TOKEN_FILE": str(token),
             "CONNECT_M365_MANAGER_TOKEN_FILE": str(token),
         },
-        {"CONNECT_KEY_PROVIDER": "file"},
         {"CONNECT_KEY_PROVIDER": "openbao", "CONNECT_OPENBAO_URL": "http://bao.test"},
-        {
-            "CONNECT_KEY_PROVIDER": "openbao",
-            "CONNECT_PROFILE": "kritis",
-            "CONNECT_OPENBAO_URL": "https://bao.test",
-            "CONNECT_M365_SIGN_TOKEN_FILE": str(token),
-        },
         {"CONNECT_KEY_PROVIDER": "pkcs11", "CONNECT_M365_MANAGER_PKCS11_PIN_FILE": str(token)},
     ):
         with pytest.raises(SystemExit) as stop:
             run(service.start_signing(w.registry, w.store, service.signing_factory(env)))
         assert stop.value.code == 1, env
         assert w.registry.signing is None
+
+
+UNSUITED: tuple[dict[str, str], ...] = (
+    {"CONNECT_KEY_PROVIDER": "file"},
+    {},  # the default provider is `file`
+    {
+        "CONNECT_KEY_PROVIDER": "openbao",
+        "CONNECT_PROFILE": "kritis",
+        "CONNECT_OPENBAO_URL": "https://bao.test",
+    },
+)
+
+
+def test_a_provider_that_cannot_hold_signing_keys_does_not_take_the_registry_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An application row can outlive a provider change; m365 then refuses, nothing else stops."""
+    for env in UNSUITED:
+        w = World(tmp_path / str(len(env)), monkeypatch, signing=False)
+        target = w.target()
+        app = w.application(target)
+        w.key(app)
+        account = w.account(target, app)
+        w.registry._signing_factory = service.signing_factory(env)
+        run(service.start_signing(w.registry, w.store, service.signing_factory(env)))  # no exit
+        assert w.registry.signing is None, env
+        assert w.call("GET", "/api/v1/targets", "dora").status_code == 200
+        r, _ = w.use_own(account)
+        assert r.status_code == 503 and r.json()["code"] == "CONNECT-KEYS", env
+        assert w.assertions() == [], env  # never signed, with no file key either
+        assert "connect_m365_signing_configured 0" in w.call("GET", "/metrics", "dora").text
+
+
+def test_an_application_is_not_made_while_the_provider_cannot_hold_signing_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for env in UNSUITED:
+        w = World(
+            tmp_path / str(len(env)),
+            monkeypatch,
+            signing=False,
+            application_check=lambda env=env: service.check_signing_provider(env),
+        )
+        target = w.target()
+        body = {"tenant_id": TENANT, "client_id": CLIENT, "target": target}
+        r = w.call("POST", "/api/v1/m365/applications", "dora", json=body)
+        assert r.status_code == 503 and r.json()["code"] == "CONNECT-KEYS", env
+        assert run(w.store.applications()) == [], env
+    suited = {"CONNECT_KEY_PROVIDER": "openbao", "CONNECT_OPENBAO_URL": "http://bao.test"}
+    w = World(
+        tmp_path / "ok",
+        monkeypatch,
+        signing=False,
+        application_check=lambda: service.check_signing_provider(suited),
+    )
+    assert w.application(w.target())
 
 
 def test_a_valid_environment_builds_the_service_part_only(

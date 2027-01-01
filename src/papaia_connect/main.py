@@ -1070,23 +1070,42 @@ MANAGER_ENV = "CONNECT_M365_MANAGER_TOKEN_FILE"
 MANAGER_PKCS11_ENV = "CONNECT_M365_MANAGER_PKCS11_PIN_FILE"
 
 
+class SigningUnavailableError(RegistryError):
+    """The configured key provider cannot hold signing keys (a state of the installation,
+    not a fault of a secret or a token: the rest of the registry is unaffected)."""
+
+
+def check_signing_provider(env: Mapping[str, str]) -> str:
+    """The key provider that holds signing keys, or `SigningUnavailableError`.
+
+    The provider `file` cannot hold such a key (a file can be read) and is refused; the
+    profile `kritis` takes `pkcs11` only. The creation of an application asks this too, so
+    that no application exists that could not be signed for.
+    """
+    kind = env.get("CONNECT_KEY_PROVIDER", "file")
+    if kind == "file":
+        raise SigningUnavailableError(
+            "CONNECT-KEYS",
+            "the key provider file cannot hold signing keys for m365; use openbao or pkcs11",
+        )
+    if kind == "openbao" and profile_of(env) == "kritis":
+        raise SigningUnavailableError(
+            "CONNECT-KEYS", "critical infrastructure signs in a hardware module"
+        )
+    return kind
+
+
 async def assertion_keys_from_env(
     env: Mapping[str, str], *, manager: bool = False
 ) -> tuple[CeremonyKeys, str]:
     """The key service of the signing keys and its name (`openbao` or `pkcs11`).
 
-    The provider `file` cannot hold such a key (a file can be read) and is
-    refused; the profile `kritis` takes `pkcs11` only. The running service
+    The provider is checked by `check_signing_provider`. The running service
     takes its own credentials (`CONNECT_M365_SIGN_TOKEN_FILE`), never those of
     the AES and HMAC path; the manager's credentials belong to the ceremony
     command and a service that holds them does not start.
     """
-    kind = env.get("CONNECT_KEY_PROVIDER", "file")
-    if kind == "file":
-        raise RegistryError(
-            "CONNECT-KEYS",
-            "the key provider file cannot hold signing keys for m365; use openbao or pkcs11",
-        )
+    kind = check_signing_provider(env)
     if not manager and (env.get(MANAGER_ENV) or env.get(MANAGER_PKCS11_ENV)):
         raise RegistryError(
             "CONNECT-INVALID",
@@ -1094,10 +1113,6 @@ async def assertion_keys_from_env(
             " remove them from the service",
         )
     if kind == "openbao":
-        if profile_of(env) == "kritis":
-            raise RegistryError(
-                "CONNECT-KEYS", "critical infrastructure signs in a hardware module"
-            )
         name = MANAGER_ENV if manager else SIGN_ENV
         if not env.get(name):
             raise RegistryError("CONNECT-KEYS", f"{name} is not set")
@@ -1148,14 +1163,23 @@ async def start_signing(
 ) -> None:
     """Set the signing up at the start when a Microsoft application exists; else leave it.
 
-    The manager's credentials and the provider `file` are refused here (the service
-    does not start). A key that fails its check does not stop the start: it is refused
-    at every use, counted, and checked again.
+    The manager's credentials are refused here (the service does not start). A provider
+    that cannot hold signing keys (`file`, the default) does not stop the start either: the
+    rest of the registry runs, every hand-over for m365 is refused with `CONNECT-KEYS`
+    and the signing is reported as not configured. A key that fails its check does not stop
+    the start: it is refused at every use, counted, and checked again.
     """
     if not await store.applications():
         return
     try:
         registry.signing = await build()
+    except SigningUnavailableError as exc:
+        start_log.error(
+            "m365 is not served: %s; applications exist, so every hand-over for m365 is refused"
+            " until the key provider is changed and the service restarted",
+            exc,
+        )
+        return
     except RegistryError as exc:
         start_log.error("not started: %s", exc)
         raise SystemExit(1) from None
@@ -1542,6 +1566,7 @@ def main() -> None:  # noqa: PLR0915
             service_accounts=services,
             known_accounts=known_accounts,
             signing_factory=build_signing,
+            application_check=lambda: check_signing_provider(env),
         )
         if persons.on:
             registry.persons = PersonConnections(

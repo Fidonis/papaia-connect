@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import datetime as dt
 import re
@@ -125,23 +126,35 @@ def test_a_start_with_an_application_stops_on_the_manager_credentials_and_on_a_m
         assert w.registry.signing is None
 
 
-UNSUITED: tuple[dict[str, str], ...] = (
-    {"CONNECT_KEY_PROVIDER": "file"},
-    {},  # the default provider is `file`
-    {
-        "CONNECT_KEY_PROVIDER": "openbao",
-        "CONNECT_PROFILE": "kritis",
-        "CONNECT_OPENBAO_URL": "https://bao.test",
-    },
-)
+def unsuited(tmp_path: Path) -> tuple[dict[str, str], ...]:
+    """Environments whose provider cannot hold signing keys; each one is otherwise complete,
+    so only the provider check can be what refuses (a token file exists, mode 0600)."""
+    token = tmp_path / "sign-token"
+    token.write_text("service-token")
+    token.chmod(0o600)
+    return (
+        {"CONNECT_KEY_PROVIDER": "file"},
+        {},  # the default provider is `file`
+        {
+            "CONNECT_KEY_PROVIDER": "openbao",
+            "CONNECT_PROFILE": "kritis",
+            "CONNECT_OPENBAO_URL": "https://bao.test",
+            "CONNECT_M365_SIGN_TOKEN_FILE": str(token),
+        },
+    )
+
+
+def _metric(text: str, name: str) -> float:
+    line = next(ln for ln in text.splitlines() if ln.startswith(name))
+    return float(line.rsplit(" ", 1)[1])
 
 
 def test_a_provider_that_cannot_hold_signing_keys_does_not_take_the_registry_down(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """An application row can outlive a provider change; m365 then refuses, nothing else stops."""
-    for env in UNSUITED:
-        w = World(tmp_path / str(len(env)), monkeypatch, signing=False)
+    for n, env in enumerate(unsuited(tmp_path)):
+        w = World(tmp_path / str(n), monkeypatch, signing=False)
         target = w.target()
         app = w.application(target)
         w.key(app)
@@ -152,16 +165,39 @@ def test_a_provider_that_cannot_hold_signing_keys_does_not_take_the_registry_dow
         assert w.call("GET", "/api/v1/targets", "dora").status_code == 200
         r, _ = w.use_own(account)
         assert r.status_code == 503 and r.json()["code"] == "CONNECT-KEYS", env
+        # refused by the explicit check, not by a failure that the catch-all turned into it
+        assert "hand-over of m365 failed" not in caplog.text
         assert w.assertions() == [], env  # never signed, with no file key either
-        assert "connect_m365_signing_configured 0" in w.call("GET", "/metrics", "dora").text
+        # visible to monitoring: applications exist, nothing can sign, the refusal is counted
+        text = w.call("GET", "/metrics", "dora").text
+        assert _metric(text, "connect_m365_signing_configured") == 0
+        assert _metric(text, "connect_m365_applications") == 1
+        assert _metric(text, 'connect_m365_refusals_total{code="CONNECT-KEYS"}') == 1
+
+
+def test_an_installation_with_nothing_to_sign_shows_no_application(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = World(tmp_path, monkeypatch, signing=False)
+    text = w.call("GET", "/metrics", "dora").text
+    assert _metric(text, "connect_m365_signing_configured") == 0
+    assert _metric(text, "connect_m365_applications") == 0
+
+
+def test_the_alert_for_applications_without_signing_matches_the_metrics() -> None:
+    rules = (Path(__file__).parent.parent / "deploy" / "alerts" / "m365.rules.yaml").read_text()
+    block = rules[rules.index("alert: ConnectM365SigningNotConfigured") :].split("- alert:")[0]
+    assert "connect_m365_applications > 0" in block
+    assert "connect_m365_signing_configured == 0" in block
+    assert "severity: critical" in block and "for:" in block
 
 
 def test_an_application_is_not_made_while_the_provider_cannot_hold_signing_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for env in UNSUITED:
+    for n, env in enumerate(unsuited(tmp_path)):
         w = World(
-            tmp_path / str(len(env)),
+            tmp_path / str(n),
             monkeypatch,
             signing=False,
             application_check=lambda env=env: service.check_signing_provider(env),
@@ -179,6 +215,20 @@ def test_an_application_is_not_made_while_the_provider_cannot_hold_signing_keys(
         application_check=lambda: service.check_signing_provider(suited),
     )
     assert w.application(w.target())
+
+
+def test_the_service_gives_the_registry_the_check_of_the_provider_and_the_factory() -> None:
+    """`serve()` cannot run in a test; what it passes to `Registry(...)` is read from its code."""
+    tree = ast.parse(Path(service.__file__).read_text())
+    main = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "main")
+    calls = [
+        c
+        for c in ast.walk(main)
+        if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "Registry"
+    ]
+    assert len(calls) == 1
+    passed = {k.arg for k in calls[0].keywords}
+    assert {"signing_factory", "application_check"} <= passed
 
 
 def test_a_valid_environment_builds_the_service_part_only(

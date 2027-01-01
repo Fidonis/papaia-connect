@@ -1164,9 +1164,12 @@ async def start_signing(
     """Set the signing up at the start when a Microsoft application exists; else leave it.
 
     The manager's credentials are refused here (the service does not start). A provider
-    that cannot hold signing keys (`file`, the default) does not stop the start either: the
-    rest of the registry runs, every hand-over for m365 is refused with `CONNECT-KEYS`
-    and the signing is reported as not configured. A key that fails its check does not stop
+    that cannot hold signing keys (`file`, the default; `openbao` under the profile
+    `kritis`) does not stop the start either: the rest of the registry runs, every hand-over
+    for m365 is refused with `CONNECT-KEYS` and the signing is reported as not configured
+    (the promise that `kritis` takes `pkcs11` only holds because nothing is signed and
+    nothing can be created, and a change of profile must not take the other accounts of the
+    registry down). A key that fails its check does not stop
     the start: it is refused at every use, counted, and checked again.
     """
     if not await store.applications():

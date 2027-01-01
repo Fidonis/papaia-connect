@@ -10,6 +10,15 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: The key service for Microsoft 365 assertions fails; no assertion is handed over.
+      - alert: ConnectM365SigningNotConfigured
+        expr: connect_m365_applications > 0 and connect_m365_signing_configured == 0
+        for: 30m
+        labels: {severity: critical}
+        annotations:
+          summary: >-
+            Applications of Microsoft 365 exist but the registry cannot sign (for instance the
+            key provider is file); every hand-over is refused with CONNECT-KEYS. The first
+            application made at run time is set up on its first use, hence the wait.
       - alert: ConnectM365KeyCheckFailing
         expr: connect_m365_key_check_ok == 0
         for: 5m

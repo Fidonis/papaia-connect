@@ -362,7 +362,7 @@ als Halt. Der Ordner wird nur gelesen, wenn das Ziel `m365` benutzt wird.
 - Metriken unter `/metrics` (ohne Anmeldung, auf dem Port der API, auf dem auch die Routen
   für den Browser liegen): **Pflicht der Installation** ist, dass der Proxy `/metrics` nicht nach
   außen leitet. Die Metriken tragen keine Inhalte und keine Adressen, nur Zähler,
-  Fehlercodes und Ids des Registers (ein Test hält das fest). Namen: `connect_m365_signing_configured`,
+  Fehlercodes und Ids des Registers (ein Test hält das fest). Namen: `connect_m365_signing_configured`, `connect_m365_applications` (Anzahl der Anwendungen; Anwendungen vorhanden und `connect_m365_signing_configured 0` heißt: das Register kann nicht signieren, die Regel `ConnectM365SigningNotConfigured` in `deploy/alerts/m365.rules.yaml` meldet das),
   `connect_m365_assertions_handed_total`, `connect_m365_refusals_total{code}`, `connect_m365_rate_refusals_total`,
   `connect_m365_key_service_failures_total`, `connect_m365_key_check_failures_total`,
   `connect_m365_key_check_ok`, `connect_m365_token_renew_failures_total`,

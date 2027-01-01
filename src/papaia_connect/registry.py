@@ -307,6 +307,8 @@ class Registry:
         # The connections of persons to m365: set by the service when the function is on.
         self.persons: PersonConnections | None = None
         self.person_refusals: dict[str, int] = {}
+        # Refusals of the hand-over while no signing exists (counted by code, as `Signing` does).
+        self.unsigned_refusals: dict[str, int] = {}
         self._person_refusal_log: dict[str, tuple[float, int]] = {}
         self.resource_findings: dict[str, int] = {}
         self._periodic_runs = 0
@@ -1269,13 +1271,28 @@ class Registry:
         """Counters and gauges of the target m365; empty while the signing keys are not set up."""
         persons = "" if self.persons is None else await self.persons.render()
         persons += self._findings_text() + self._person_refusal_text()
+        # A count only: it tells "applications exist but nothing can sign" from "nothing to sign".
+        applications = (
+            "# TYPE connect_m365_applications gauge\n"
+            f"connect_m365_applications {len(await self.store.applications())}\n"
+        )
         if self.signing is None:
+            refused = "# TYPE connect_m365_refusals_total counter\n" + "".join(
+                f'connect_m365_refusals_total{{code="{code}"}} {n}\n'
+                for code, n in sorted(self.unsigned_refusals.items())
+            )
             return (
                 "# TYPE connect_m365_signing_configured gauge\nconnect_m365_signing_configured 0\n"
+                + applications
+                + refused
                 + persons
             )
         keys = await self.store.assertion_keys()
-        return self.signing.render(keys, datetime.fromtimestamp(self.wall(), UTC)) + persons
+        return (
+            self.signing.render(keys, datetime.fromtimestamp(self.wall(), UTC))
+            + applications
+            + persons
+        )
 
     async def person_assertion(
         self, application: Application, person: str, account_id: str | None = None
@@ -1435,6 +1452,8 @@ class Registry:
             code, failure = "CONNECT-KEYS", RegistryError("CONNECT-KEYS", "hand-over")
         if self.signing is not None:
             self.signing.count_refusal(code)
+        else:
+            self.unsigned_refusals[code] = self.unsigned_refusals.get(code, 0) + 1
         await self._refused(call, code)
         raise failure
 

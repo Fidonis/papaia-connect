@@ -528,7 +528,12 @@ What a test of OpenBao 2.4.4 and SoftHSM 2.6.1 showed, and this ADR relies on:
     for. *Amended 2027-01-01 (earlier text: the start exits on the provider
     `file`); reason: the default provider is `file`, an application cannot be
     deleted, and the start would not have come back after the first one. Nothing
-    signs with a file key in either version.* An application made at run
+    signs with a file key in either version. For OpenBao under `kritis` the
+    promise that the profile takes `pkcs11` only holds because nothing is signed
+    and nothing can be created, and a change of profile must not take the other
+    accounts of the registry down. The state shows in `connect_m365_applications`
+    next to `connect_m365_signing_configured 0` (alert
+    `ConnectM365SigningNotConfigured`), and its refusals are counted.* An application made at run
     time gets its signing on the first use. The token of the service is renewed
     at the key service (`auth/token/renew-self`, allowed by the service policy,
     at half its lifetime, at most every six hours; a failure is counted and tried

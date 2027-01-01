@@ -8,29 +8,49 @@ import logging
 import os
 import signal
 import sys
-from collections.abc import Callable, Coroutine, Mapping
+import time
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, TextIO
 from urllib.parse import urlparse
 
 import asyncpg
 import httpx
 import uvicorn
 from papaia_kit.audit.transport import ThreadedIngestTransport
+from papaia_kit.halt import HaltGuard
 
-from papaia_connect.api import create_app
+from papaia_connect import person_lock
+from papaia_connect.api import create_app, hold_accounts, parse_hold_callers
 from papaia_connect.approvals import CATALOG_PATH, FourEyes, SettingsFollower
+from papaia_connect.assertion_keys import CeremonyKeys, OpenBaoRsa
 from papaia_connect.audit import transport_from_env
 from papaia_connect.auth import TokenVerifier
 from papaia_connect.crypto import KeyProvider, MasterKeys, OpenBaoTransit
 from papaia_connect.db import DbStore, MigrationError, grant_service, migrate
 from papaia_connect.installation import NAMES_FILE, read_installed
 from papaia_connect.journal import FileSigner, OpenBaoSigner, Signer, verify_journal
+from papaia_connect.keyceremony import (
+    APPLICATION,
+    Ceremony,
+    Step,
+    certificate_of,
+)
+from papaia_connect.logfilter import QueryRedactor
+from papaia_connect.m365 import SERVICE as M365_SERVICE
+from papaia_connect.m365 import Signing, quota_from_env, upkeep
+from papaia_connect.m365_resources import CURRENT
 from papaia_connect.model import RegistryError
+from papaia_connect.person_config import ConfigError, PersonsConfig, persons_config
+from papaia_connect.person_connections import PersonConnections
+from papaia_connect.platform_session import OidcPlatformSession
+from papaia_connect.redeemer import DirectRedeemer
 from papaia_connect.registry import Registry
 from papaia_connect.removal import (
+    end_connections,
+    plan_end_connections,
     plan_removal,
     plan_service_removal,
     remove,
@@ -40,6 +60,9 @@ from papaia_connect.removal import (
     valid_subject,
 )
 from papaia_connect.removal import remove_service as remove_held_by_service
+from papaia_connect.resources_check import counts
+from papaia_connect.resources_check import lift as lift_resources
+from papaia_connect.resources_check import scan as scan_resources
 from papaia_connect.service_accounts import PLATFORM_ACCOUNTS, ServiceAccounts, check_gates
 from papaia_connect.store import Store
 from papaia_connect.tls import openssl_conf_for, server_context
@@ -542,7 +565,7 @@ EXPORT_FORMAT = "papaia.connect-export/1"
 
 
 async def export_exit(store: Store) -> dict[str, Any]:
-    """Targets, accounts and mandates in the open format `schemas/connect-export-1.json`.
+    """Targets, accounts, Microsoft applications and mandates: `schemas/connect-export-1.json`.
 
     Credentials are not part of it, neither clear nor sealed: there is no way
     to take them out of the registry.
@@ -577,8 +600,44 @@ async def export_exit(store: Store) -> dict[str, Any]:
                 "path": a.path,
                 "services": list(a.services),
                 "created_by": a.created_by,
+                **(
+                    {"application": a.application, "resources": a.resources}
+                    if a.application
+                    else {}
+                ),
             }
             for a in accounts
+        ],
+        "applications": [
+            {
+                "id": app.id,
+                "tenant_id": app.tenant_id,
+                "client_id": app.client_id,
+                "target": app.target_id,
+                "cloud": app.cloud,
+                "assertion_format": app.assertion_format,
+                "kind": app.kind,
+                "created_by": app.created_by,
+            }
+            for app in await store.applications()
+        ],
+        "connections": [
+            {
+                "account": g.account_id,
+                "application": g.application,
+                "person": g.person,
+                "state": g.state,
+                "mode": g.mode,
+                "classes": list(g.classes),
+                "identity_fixed": g.confirmed,
+                "connected_at": datetime.fromtimestamp(g.connected_at, UTC).isoformat(
+                    timespec="seconds"
+                ),
+                "last_ok_at": datetime.fromtimestamp(g.last_ok_at, UTC).isoformat(
+                    timespec="seconds"
+                ),
+            }
+            for g in await store.grants()
         ],
         "mandates": [
             {
@@ -736,6 +795,18 @@ REMOVE_SERVICE_USAGE = (
 )
 
 
+def persons_have_their_service(persons: PersonsConfig, services: Iterable[str]) -> bool:
+    """False, with a warning, when connections of persons are on and the service `m365-connect`
+    is not configured: every start of a connection is then refused."""
+    if not persons.on or M365_SERVICE in set(services):
+        return True
+    start_log.warning(
+        "CONNECT_M365_PERSONS is on, but the service m365-connect is not configured "
+        "(CONNECT_SERVICE_CLIENTS or CONNECT_DELEGATE_CLIENTS): no connection can be made"
+    )
+    return False
+
+
 def configured_services(env: Mapping[str, str]) -> frozenset[str]:
     """The services the installation still maps a client or a gate to."""
     return frozenset(
@@ -774,6 +845,8 @@ async def remove_service(
             print(f"  take the service from account {account_id}")  # noqa: T201
         if service in configured:
             print(f"a confirmed run is refused: {still}")  # noqa: T201
+        if planned.refusal():
+            print(f"a confirmed run is refused: {planned.refusal()}")  # noqa: T201
         print("to remove: add --confirm --operator NAME --reason TEXT")  # noqa: T201
         return 0
     if service in configured:
@@ -793,6 +866,53 @@ async def remove_service(
     return 0
 
 
+END_CONNECTIONS_USAGE = (
+    "usage: end-connections SERVICE [--dry-run]\n"
+    "       end-connections SERVICE --confirm --operator NAME --reason TEXT\n"
+    "Ends every connection of persons to Microsoft 365 that hangs on SERVICE (m365-connect)."
+)
+
+
+async def end_service_connections(store: Store, signer: Signer, args: list[str]) -> int:
+    """`end-connections`: a dry run unless confirmed; prints counts and ids, never a value."""
+    parsed = _removal_args(args, valid_service)
+    if parsed is None:
+        print(END_CONNECTIONS_USAGE)  # noqa: T201
+        return 2
+    service, options = parsed
+    if "--confirm" not in options:
+        planned = await plan_end_connections(store, service)
+        if not planned:
+            print(f"no connections to end for service {service}")  # noqa: T201
+            return 0
+        print(f"dry run, nothing ended: {len(planned)} connections")  # noqa: T201
+        for account_id in planned:
+            print(f"  end connection {account_id}")  # noqa: T201
+        print("to end: add --confirm --operator NAME --reason TEXT")  # noqa: T201
+        return 0
+    try:
+        ended = await end_connections(
+            store, signer, service, operator=options["--operator"], reason=options["--reason"]
+        )
+    except RegistryError as exc:
+        print(f"not ended: {exc}")  # noqa: T201
+        return 1
+    print(f"ended: {len(ended)} connections" if ended else f"no connections to end for {service}")  # noqa: T201
+    return 0
+
+
+async def end_connections_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`end-connections` with the owner's login; arguments are checked first."""
+    if _removal_args(args, valid_service) is None:
+        print(END_CONNECTIONS_USAGE)  # noqa: T201
+        return 2
+    return await _with_owner_login(
+        env,
+        "end-connections",
+        lambda store, signer: end_service_connections(store, signer, args),
+    )
+
+
 async def remove_service_command(env: Mapping[str, str], args: list[str]) -> int:
     """`remove-service` with the owner's login; arguments are checked first."""
     if _removal_args(args, valid_service) is None:
@@ -804,6 +924,473 @@ async def remove_service_command(env: Mapping[str, str], args: list[str]) -> int
         "remove-service",
         lambda store, signer: remove_service(store, signer, args, configured=configured),
     )
+
+
+RESOURCES_USAGE = (
+    "usage: m365-resources check\n"
+    "       m365-resources lift [--confirm --operator NAME --reason TEXT]"
+)
+
+
+async def resources_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`m365-resources`: find the stored `resources` of the older form, lift what is safe."""
+    confirmed = (
+        len(args) == LIFT_ARGS
+        and args[:3:2] == ["lift", "--operator"]
+        and args[1] == "--confirm"
+        and args[4] == "--reason"
+    )
+    if args not in (["check"], ["lift"]) and not (args[:1] == ["lift"] and confirmed):
+        print(RESOURCES_USAGE)  # noqa: T201
+        return 2
+    if not env.get(OWNER_URL):
+        print(f"not done: m365-resources runs with the owner's login; set {OWNER_URL}")  # noqa: T201
+        return 1
+    try:
+        store = await DbStore.connect(env[OWNER_URL], max_size=2)
+    except (OSError, asyncpg.PostgresError) as exc:
+        print(f"not done: database not reachable ({type(exc).__name__})")  # noqa: T201
+        return 1
+    try:
+        findings = await scan_resources(store)
+        for f in findings:
+            if f.kind != CURRENT:
+                print(f"{f.account} {f.kind}")  # noqa: T201
+        print(" ".join(f"{k}={n}" for k, n in counts(findings).items()))  # noqa: T201
+        if args[0] == "lift" and confirmed:
+            done = await lift_resources(
+                store,
+                await signer_from_env(env, store),
+                operator=args[3],
+                reason=args[5],
+            )
+            print(f"lifted to version 1: {len(done)} accounts")  # noqa: T201
+        elif args[0] == "lift":
+            print("dry run, nothing done: add --confirm --operator NAME --reason TEXT")  # noqa: T201
+        return 0
+    except RegistryError as exc:
+        print(f"not done: {exc}")  # noqa: T201
+        return 1
+    finally:
+        await store.pool.close()
+
+
+LIFT_ARGS = 6
+
+PERSONS_USAGE = (
+    "usage: m365-persons status\n"
+    "       m365-persons lock [--confirm --operator NAME --reason TEXT]\n"
+    "       m365-persons resume --operator NAME --reason TEXT"
+)
+
+
+def persons_args(args: list[str]) -> tuple[str, dict[str, str]] | None:
+    """(action, options) of `m365-persons`, or None when they do not fit."""
+    if not args or args[0] not in ("status", "lock", "resume"):
+        return None
+    action, rest, options = args[0], args[1:], {}
+    while rest:
+        flag = rest.pop(0)
+        if flag not in ("--confirm", "--operator", "--reason") or flag in options:
+            return None
+        if flag == "--confirm":
+            options[flag] = ""
+        elif rest:
+            options[flag] = rest.pop(0)
+        else:
+            return None
+    named = {"--operator", "--reason"} <= set(options)
+    if (
+        (action == "status" and options)
+        or (action == "resume" and (not named or "--confirm" in options))
+        or (action == "lock" and options and ("--confirm" not in options or not named))
+    ):
+        return None
+    try:
+        if "--operator" in options:
+            valid_operator(options["--operator"])
+        if "--reason" in options:
+            valid_reason(options["--reason"])
+    except RegistryError:
+        return None
+    return action, options
+
+
+async def persons_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`m365-persons`: the lock on the connections of persons, with the owner's login."""
+    parsed = persons_args(args)
+    if parsed is None:
+        print(PERSONS_USAGE)  # noqa: T201
+        return 2
+    if not env.get(OWNER_URL):
+        print(f"not done: m365-persons runs with the owner's login; set {OWNER_URL}")  # noqa: T201
+        return 1
+    action, options = parsed
+    try:
+        store = await DbStore.connect(env[OWNER_URL], max_size=2)
+    except (OSError, asyncpg.PostgresError) as exc:
+        print(f"not done: database not reachable ({type(exc).__name__})")  # noqa: T201
+        return 1
+    try:
+        locked, connections, processes = await person_lock.status(store)
+        if action == "status":
+            state = "locked" if locked else "not locked"
+            print(f"{state}: {connections} connections, {processes} processes not finished")  # noqa: T201
+            return 0
+        if action == "lock" and "--confirm" not in options:
+            print(  # noqa: T201
+                f"dry run, nothing done: lock deletes the token of {connections} connections"
+                f" and {processes} processes\nto lock: add --confirm --operator NAME --reason TEXT"
+            )
+            return 0
+        signer = await signer_from_env(env, store)
+        now = time.time()
+        if action == "lock":
+            done = await person_lock.lock(
+                store, signer, operator=options["--operator"], reason=options["--reason"], now=now
+            )
+            print(f"locked: {done[0]} connections, {done[1]} processes")  # noqa: T201
+        else:
+            await person_lock.resume(
+                store, signer, operator=options["--operator"], reason=options["--reason"], now=now
+            )
+            print("resumed: every person connects again; the hold of the service is separate")  # noqa: T201
+        return 0
+    except RegistryError as exc:
+        print(f"not done: {exc}")  # noqa: T201
+        return 1
+    finally:
+        await store.pool.close()
+
+
+# --- signing keys of the target m365 -----------------------------------------
+
+SIGN_ENV = "CONNECT_M365_SIGN_TOKEN_FILE"
+MANAGER_ENV = "CONNECT_M365_MANAGER_TOKEN_FILE"
+MANAGER_PKCS11_ENV = "CONNECT_M365_MANAGER_PKCS11_PIN_FILE"
+
+
+class SigningUnavailableError(RegistryError):
+    """The configured key provider cannot hold signing keys (a state of the installation,
+    not a fault of a secret or a token: the rest of the registry is unaffected)."""
+
+
+def check_signing_provider(env: Mapping[str, str]) -> str:
+    """The key provider that holds signing keys, or `SigningUnavailableError`.
+
+    The provider `file` cannot hold such a key (a file can be read) and is refused; the
+    profile `kritis` takes `pkcs11` only. The creation of an application asks this too, so
+    that no application exists that could not be signed for.
+    """
+    kind = env.get("CONNECT_KEY_PROVIDER", "file")
+    if kind == "file":
+        raise SigningUnavailableError(
+            "CONNECT-KEYS",
+            "the key provider file cannot hold signing keys for m365; use openbao or pkcs11",
+        )
+    if kind == "openbao" and profile_of(env) == "kritis":
+        raise SigningUnavailableError(
+            "CONNECT-KEYS", "critical infrastructure signs in a hardware module"
+        )
+    return kind
+
+
+async def assertion_keys_from_env(
+    env: Mapping[str, str], *, manager: bool = False
+) -> tuple[CeremonyKeys, str]:
+    """The key service of the signing keys and its name (`openbao` or `pkcs11`).
+
+    The provider is checked by `check_signing_provider`. The running service
+    takes its own credentials (`CONNECT_M365_SIGN_TOKEN_FILE`), never those of
+    the AES and HMAC path; the manager's credentials belong to the ceremony
+    command and a service that holds them does not start.
+    """
+    kind = check_signing_provider(env)
+    if not manager and (env.get(MANAGER_ENV) or env.get(MANAGER_PKCS11_ENV)):
+        raise RegistryError(
+            "CONNECT-INVALID",
+            f"{MANAGER_ENV} and {MANAGER_PKCS11_ENV} belong to the ceremony command;"
+            " remove them from the service",
+        )
+    if kind == "openbao":
+        name = MANAGER_ENV if manager else SIGN_ENV
+        if not env.get(name):
+            raise RegistryError("CONNECT-KEYS", f"{name} is not set")
+        return (
+            OpenBaoRsa(
+                httpx.AsyncClient(base_url=env.get("CONNECT_OPENBAO_URL", "")),
+                token=_secret_file(env[name]),
+            ),
+            kind,
+        )
+    if kind == "pkcs11":
+        from papaia_connect.hsm import Pkcs11Rsa  # noqa: PLC0415 - optional extra
+
+        own = (
+            {**env, "CONNECT_PKCS11_PIN_FILE": env[MANAGER_PKCS11_ENV]}
+            if (manager and env.get(MANAGER_PKCS11_ENV))
+            else env
+        )
+        # Under `kritis` a key the module does not limit to the two mechanisms is refused.
+        strict = profile_of(env) == "kritis"
+        return await Pkcs11Rsa.open(_pkcs11_token(own), ceremony=manager, strict=strict), kind
+    raise RegistryError("CONNECT-KEYS", f"unknown key provider {kind}")
+
+
+def signing_factory(env: Mapping[str, str]) -> Callable[[], Awaitable[Signing]]:
+    """How the running service gets the signing of the target m365.
+
+    Called at the start when an application exists, and on the first use otherwise
+    (nothing of it runs in an installation without the target). It builds the service
+    part of the key provider, which refuses a service that holds the manager's
+    credentials, and takes the quota and the platform halt from the environment.
+    """
+
+    async def build() -> Signing:
+        keys, provider = await assertion_keys_from_env(env, manager=False)
+        quota = quota_from_env(env, profile_of(env))
+        try:
+            halt = HaltGuard.from_env(env)
+        except ValueError:
+            raise RegistryError("CONNECT-INVALID", "PAPAIA_HALT_DIR") from None
+        return Signing(keys, provider, quota, halt=halt)
+
+    return build
+
+
+async def start_signing(
+    registry: Registry, store: Store, build: Callable[[], Awaitable[Signing]]
+) -> None:
+    """Set the signing up at the start when a Microsoft application exists; else leave it.
+
+    The manager's credentials are refused here (the service does not start). A provider
+    that cannot hold signing keys (`file`, the default; `openbao` under the profile
+    `kritis`) does not stop the start either: the rest of the registry runs, every hand-over
+    for m365 is refused with `CONNECT-KEYS` and the signing is reported as not configured
+    (the promise that `kritis` takes `pkcs11` only holds because nothing is signed and
+    nothing can be created, and a change of profile must not take the other accounts of the
+    registry down). A key that fails its check does not stop
+    the start: it is refused at every use, counted, and checked again.
+    """
+    if not await store.applications():
+        return
+    try:
+        registry.signing = await build()
+    except SigningUnavailableError as exc:
+        start_log.error(
+            "m365 is not served: %s; applications exist, so every hand-over for m365 is refused"
+            " until the key provider is changed and the service restarted",
+            exc,
+        )
+        return
+    except RegistryError as exc:
+        start_log.error("not started: %s", exc)
+        raise SystemExit(1) from None
+    except (OSError, ValueError) as exc:  # a token file that is missing or unreadable
+        start_log.error(
+            "not started: the signing keys of m365 cannot be set up: %s", type(exc).__name__
+        )
+        raise SystemExit(1) from None
+    failed = await registry.signing.verify_all(await store.assertion_keys())
+    if failed:
+        start_log.error("%d signing key(s) failed their check at the start", failed)
+
+
+KEY_USAGE = (
+    "usage: m365-key list [APPLICATION]\n"
+    "       m365-key certificate APPLICATION VERSION\n"
+    "       m365-key create APPLICATION\n"
+    "       m365-key activate APPLICATION VERSION\n"
+    "       m365-key retire APPLICATION VERSION\n"
+    "       m365-key csr APPLICATION VERSION\n"
+    "       m365-key resume APPLICATION adopt|retire\n"
+    "       m365-key lost APPLICATION\n"
+    "  lost marks the versions as lost when the key service no longer holds them; the next\n"
+    "  create then makes a new key (a new generation)\n"
+    "  retire takes --db-only for a version the key service cannot retire (remove its\n"
+    "  certificate at Microsoft first). create, activate, retire, csr and resume are a\n"
+    "  dry run; to carry one out add\n"
+    "  --confirm --operator NAME --reason TEXT"
+)
+# Positional arguments of each subcommand (the last of `list` is optional).
+KEY_COMMANDS = {
+    "list": (0, 1),
+    "certificate": (2, 2),
+    "create": (1, 1),
+    "resume": (2, 2),
+    "lost": (1, 1),
+} | {name: (2, 2) for name in ("activate", "retire", "csr")}
+KEY_STEPS = ("create", "activate", "retire", "csr", "resume", "lost")
+
+
+def key_args(args: list[str]) -> tuple[str, list[str], dict[str, str]] | None:
+    """(subcommand, positional arguments, options) of `m365-key`, or None when they do not fit.
+
+    Options only for the four steps, each once; `--confirm` needs operator and
+    reason and excludes `--dry-run`. Application, version, operator and reason
+    are checked as the ceremony checks them.
+    """
+    if not args or args[0] not in KEY_COMMANDS:
+        return None
+    sub, rest = args[0], list(args[1:])
+    positional: list[str] = []
+    options: dict[str, str] = {}
+    while rest:
+        item = rest.pop(0)
+        if not item.startswith("--"):
+            positional.append(item)
+        elif sub == "retire" and item == "--db-only" and item not in options:
+            options[item] = ""
+        elif sub in KEY_STEPS and item in REMOVE_FLAGS and item not in options:
+            if REMOVE_FLAGS[item]:
+                if not rest:
+                    return None
+                options[item] = rest.pop(0)
+            else:
+                options[item] = ""
+        else:
+            return None
+    low, high = KEY_COMMANDS[sub]
+    if not low <= len(positional) <= high:
+        return None
+    if "--confirm" in options and (
+        "--dry-run" in options or not {"--operator", "--reason"} <= set(options)
+    ):
+        return None
+    try:
+        if positional and not APPLICATION.fullmatch(positional[0]):
+            return None
+        if sub == "resume":
+            if len(positional) == 2 and positional[1] not in ("adopt", "retire"):  # noqa: PLR2004
+                return None
+        elif len(positional) == 2 and not (positional[1].isdecimal() and int(positional[1]) > 0):  # noqa: PLR2004
+            return None
+        if "--operator" in options:
+            valid_operator(options["--operator"])
+        if "--reason" in options:
+            valid_reason(options["--reason"])
+    except RegistryError:
+        return None
+    return sub, positional, options
+
+
+def _print_step(step: Step, *, done: bool, file: TextIO | None = None) -> None:
+    for line in step.lines:
+        print(line.replace("would ", "") if done else line, file=file)  # noqa: T201
+    if not done:
+        print("to carry it out: add --confirm --operator NAME --reason TEXT", file=file)  # noqa: T201
+
+
+def _print_certificate(key: Any, cert: Any) -> None:
+    """The certificate for the portal: only the PEM block on the standard output, so that it
+    can be redirected into a file as it is; everything else is on the error output."""
+    _print_thumbprints(
+        cert, f"application {key.application}, version {key.version}, state {key.state}"
+    )
+    print(cert.pem, end="")  # noqa: T201
+
+
+def _print_thumbprints(cert: Any, head: str) -> None:
+    """The public fingerprints an operator compares in the portal and in the setup."""
+    note = sys.stderr
+    print(head, file=note)  # noqa: T201
+    print(f"valid until {cert.not_after:%Y-%m-%d}", file=note)  # noqa: T201
+    print(f"thumbprint SHA-1 (hex, as the portal shows it): {cert.sha1_hex}", file=note)  # noqa: T201
+    print(f"thumbprint SHA-256 (hex): {cert.sha256_hex}", file=note)  # noqa: T201
+    print(f"x5t: {cert.sha1}", file=note)  # noqa: T201
+    print(f"x5t#S256: {cert.sha256}", file=note)  # noqa: T201
+
+
+async def m365_key(
+    store: Store, signer: Signer | None, keys: CeremonyKeys | None, provider: str, parsed: Any
+) -> int:
+    """One `m365-key` subcommand over an open store; refuses with a message, never a value."""
+    sub, positional, options = parsed
+    if sub == "list":
+        for key in await store.assertion_keys(positional[0] if positional else None):
+            print(  # noqa: T201
+                f"{key.application} v{key.version} {key.state} {key.provider} {key.label}"
+                f" (key version {key.inner_version}, generation {key.generation})"
+                f" until {key.not_after:%Y-%m-%d} x5t#S256 {key.thumbprint_sha256}"
+            )
+        return 0
+    if sub == "certificate":
+        print_args = await certificate_of(store, positional[0], int(positional[1]))
+        _print_certificate(*print_args)
+        return 0
+    if keys is None:
+        raise RegistryError("CONNECT-KEYS", "no key service")
+    ceremony = Ceremony(store, keys, provider, signer)
+    who = {
+        "operator": options.get("--operator", ""),
+        "reason": options.get("--reason", ""),
+        "confirm": "--confirm" in options,
+    }
+    done = who["confirm"]
+    if sub == "create":
+        step, cert = await ceremony.create_version(positional[0], **who)
+        _print_step(step, done=bool(done), file=sys.stderr)  # the PEM alone is on stdout
+        if cert is not None:
+            _print_thumbprints(cert, f"application {positional[0]}, new version {step.version}")
+            print(cert.pem, end="")  # noqa: T201
+        return 0
+    if sub == "lost":
+        step, _ = await ceremony.lost(positional[0], **who)
+        _print_step(step, done=bool(done))
+        return 0
+    if sub == "resume":
+        _print_step(
+            await ceremony.resume(positional[0], action=positional[1], **who), done=bool(done)
+        )
+        return 0
+    version = int(positional[1])
+    if sub == "csr":
+        step, pem = await ceremony.request(positional[0], version, **who)
+        _print_step(step, done=bool(done), file=sys.stderr)
+        if pem is not None:
+            print(pem, end="")  # noqa: T201
+        return 0
+    if sub == "retire":
+        step = await ceremony.retire(positional[0], version, **who, db_only="--db-only" in options)
+    else:
+        step = await ceremony.activate(positional[0], version, **who)
+    _print_step(step, done=bool(done))
+    return 0
+
+
+async def m365_key_command(env: Mapping[str, str], args: list[str]) -> int:
+    """`m365-key` with the owner's login and the manager's credentials of the key service.
+
+    The step is a dry run unless confirmed. Arguments are checked first; no
+    URL, token or PIN is ever printed.
+    """
+    parsed = key_args(args)
+    if parsed is None:
+        print(KEY_USAGE)  # noqa: T201
+        return 2
+    if not env.get(OWNER_URL):
+        print(f"not done: m365-key runs with the owner's login; set {OWNER_URL}")  # noqa: T201
+        return 1
+    try:
+        store = await DbStore.connect(env[OWNER_URL], max_size=2)
+    except (OSError, asyncpg.PostgresError) as exc:
+        print(f"not done: database not reachable ({type(exc).__name__})")  # noqa: T201
+        return 1
+    try:
+        keys: CeremonyKeys | None = None
+        provider = ""
+        if parsed[0] in KEY_STEPS:
+            keys, provider = await assertion_keys_from_env(env, manager=True)
+        signer = await signer_from_env(env, store) if "--confirm" in parsed[2] else None
+        return await m365_key(store, signer, keys, provider, parsed)
+    except RegistryError as exc:
+        print(f"not done: {exc}")  # noqa: T201
+        return 1
+    except (OSError, KeyError) as exc:  # a token or PIN file that is missing or unreadable
+        print(f"not done: a credential of the key service cannot be read ({type(exc).__name__})")  # noqa: T201
+        return 1
+    finally:
+        await store.pool.close()
 
 
 def command(args: list[str], env: Mapping[str, str]) -> int | None:
@@ -827,8 +1414,16 @@ def command(args: list[str], env: Mapping[str, str]) -> int | None:
         return asyncio.run(migrate_command(env))
     if args[:1] == ["remove-person"]:
         return asyncio.run(remove_person_command(env, args[1:]))
+    if args[:1] == ["end-connections"]:
+        return asyncio.run(end_connections_command(env, args[1:]))
     if args[:1] == ["remove-service"]:
         return asyncio.run(remove_service_command(env, args[1:]))
+    if args[:1] == ["m365-resources"]:
+        return asyncio.run(resources_command(env, args[1:]))
+    if args[:1] == ["m365-persons"]:
+        return asyncio.run(persons_command(env, args[1:]))
+    if args[:1] == ["m365-key"]:
+        return asyncio.run(m365_key_command(env, args[1:]))
     return None
 
 
@@ -862,6 +1457,27 @@ def installed_accounts(env: Mapping[str, str], *, path: str | Path = NAMES_FILE)
         raise SystemExit(1) from None
 
 
+def checked_hold_callers(
+    env: Mapping[str, str],
+    services: Mapping[str, str],
+    gates: Mapping[str, str],
+    known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
+) -> frozenset[str]:
+    """`CONNECT_HOLD_CALLERS` as a set; exit 1 with a clear message on an entry that names a
+    service account no register lists, a service this registry does not have, or a service
+    the account does not belong to."""
+    try:
+        return parse_hold_callers(
+            env.get("CONNECT_HOLD_CALLERS", ""),
+            services=set(services.values()) | set(gates.values()),
+            is_account=lambda name: known_accounts.account(name) is not None,
+            belongs=known_accounts.belongs_to,
+        )
+    except RegistryError as exc:
+        start_log.error("not started: %s", exc)
+        raise SystemExit(1) from None
+
+
 def registered_callers(
     services: Mapping[str, str],
     gates: Mapping[str, str],
@@ -881,7 +1497,7 @@ def registered_callers(
         raise SystemExit(1) from None
 
 
-def main() -> None:
+def main() -> None:  # noqa: PLR0915
     env = {**os.environ}
     env["CONNECT_PROFILE"] = profile_of(env)
     strict = openssl_conf_for(env)
@@ -898,6 +1514,13 @@ def main() -> None:
     code = command(sys.argv[1:], env)
     if code is not None:
         sys.exit(code)
+    try:
+        persons = persons_config(env)
+    except ConfigError as exc:
+        print(f"not started: {exc} is wrong")  # noqa: T201
+        sys.exit(2)
+    if persons.on:
+        logging.getLogger(__name__).info("connections of persons to m365: %s", persons.mode)
     dsn = env["CONNECT_DB_URL"]
     # Migrations run as the owner of the schema in the init container
     # (`migrate`); the service itself as a member of connect_app, which
@@ -906,12 +1529,15 @@ def main() -> None:
     four_eyes = FourEyes.from_env(env)
     services = _pairs(env.get("CONNECT_SERVICE_CLIENTS", ""))
     mandate_days, person_token_services, gates = person_rules(env)
+    persons_have_their_service(persons, {*services.values(), *gates.values()})
     known_accounts = installed_accounts(env)
     registered_callers(services, gates, known_accounts)
+    hold_callers = checked_hold_callers(env, services, gates, known_accounts)
     profile = env["CONNECT_PROFILE"]
     tls = server_context(env)
     audience = env.get("CONNECT_AUDIENCE", "papaia-connect")
     audit_transport = transport_from_env(env)
+    build_signing = signing_factory(env)
 
     async def serve() -> None:
         # The login is checked first: a refused start touches nothing else.
@@ -925,6 +1551,7 @@ def main() -> None:
             service_clients=services,
             delegate_clients=gates,
             known_accounts=known_accounts,
+            exact_audience_clients=hold_accounts(hold_callers),
         )
         keys = await keys_from_env(env, store, http)
         signer = await signer_from_env(env, store)
@@ -941,15 +1568,37 @@ def main() -> None:
             # A service client is the service account it is named after.
             service_accounts=services,
             known_accounts=known_accounts,
+            signing_factory=build_signing,
+            application_check=lambda: check_signing_provider(env),
         )
+        if persons.on:
+            registry.persons = PersonConnections(
+                registry,
+                persons,
+                DirectRedeemer(),
+                OidcPlatformSession(
+                    persons.issuer,
+                    persons.session_client,
+                    httpx.AsyncClient(follow_redirects=False, trust_env=False),
+                ),
+            )
+            await registry.persons.remember_removal()
+        await start_signing(registry, store, build_signing)
         config = uvicorn.Config(
-            create_app(registry, verifier, audience=audience),
+            create_app(
+                registry,
+                verifier,
+                audience=audience,
+                hold_callers=hold_callers,
+            ),
             host="0.0.0.0",  # noqa: S104 - inside its container network
             port=int(env.get("CONNECT_PORT", "8080")),
             log_level="info",
             timeout_graceful_shutdown=GRACE_S,
         )
         config.load()
+        # Ticket, state and code of a connection travel in the query of the browser's routes.
+        logging.getLogger("uvicorn.access").addFilter(QueryRedactor())
         # uvicorn's own TLS settings cannot demand TLS 1.3; the server uses
         # the context of the loaded configuration, so it is replaced here.
         config.ssl = tls
@@ -958,7 +1607,19 @@ def main() -> None:
         follower = SettingsFollower(four_eyes, store.set_four_eyes, store)
         await follower.tick()
         stop = asyncio.Event()
+
+        async def tick() -> None:
+            await registry.periodic()
+
         following = asyncio.create_task(follower.run(stop))
+        upkeeping = asyncio.create_task(
+            upkeep(
+                lambda: registry.signing,
+                store.assertion_keys,
+                stop,
+                on_tick=tick,
+            )
+        )
         # One delivery loop for the audit outbox; without a client certificate
         # the rows wait in the outbox and its depth shows under /metrics.
         delivery = None
@@ -974,6 +1635,11 @@ def main() -> None:
         finally:
             stop.set()
             await following
+            await upkeeping
+            with suppress(
+                Exception
+            ):  # the left-out refusals of open windows, if the store is there
+                await registry.flush_refusals(force=True)
             if delivery is not None:
                 with suppress(asyncio.CancelledError):
                     await delivery

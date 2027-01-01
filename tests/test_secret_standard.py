@@ -14,10 +14,14 @@ from api_client import ROLES, Client
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from jsonschema import Draft202012Validator
+from person_world import FakePlatform
 
 from papaia_connect.crypto import MasterKeys, _aad, open_values
 from papaia_connect.main import export_exit, rotate_keys
 from papaia_connect.model import RegistryError
+from papaia_connect.person_config import PersonsConfig
+from papaia_connect.person_connections import PersonConnections
+from papaia_connect.redeemer import DirectRedeemer
 from papaia_connect.sealing import open_sealed, recipient_key
 
 MARK = "mark-PLT65-7f3a9c41d2"
@@ -43,8 +47,32 @@ def test_no_route_returns_the_clear_value_to_any_role(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     c = Client(tmp_path)
+    # The connections of persons are on, so their routes answer like the others; the service
+    # they belong to is configured then.
+    c.registry.services = (*c.registry.services, "m365-connect")
+    config = PersonsConfig(mode="direct", public_url="https://connect.test", issuer="https://id")
+    c.registry.persons = PersonConnections(c.registry, config, DirectRedeemer(), FakePlatform())
     target = c.target()
     account = c.account(target, MARK)
+    m365 = {
+        "protocol": "m365",
+        "host": "login.microsoftonline.com",
+        "port": 443,
+        "max_class": "confidential",
+        "groups": ["staff"],
+    }
+    m365_target = c.call("POST", "/api/v1/targets", "dora", json=m365).json()["id"]
+    person_app = c.call(
+        "POST",
+        "/api/v1/m365/applications",
+        "dora",
+        json={
+            "tenant_id": "00000000-0000-4000-8000-000000000001",
+            "client_id": "99999999-2222-4333-8444-555555555555",
+            "target": m365_target,
+            "kind": "person",
+        },
+    ).json()["id"]
     body: dict[str, Any] = {"service_account": "flow-control", "target": target}
     body |= {"label": "Source"}
     body |= {"username": "ingest", "secret": {"password": MARK}}
@@ -58,6 +86,7 @@ def test_no_route_returns_the_clear_value_to_any_role(
             "public_key": public,
             "client_nonce": "n-1",
         },
+        "start_m365_connection": {"application": person_app},
         "list_usable_accounts": {"person": "anna"},
         "list_own_accounts": {"protocol": "imap"},
         "use_own_account": {"account": account, "public_key": public, "client_nonce": "n-2"},
@@ -69,6 +98,8 @@ def test_no_route_returns_the_clear_value_to_any_role(
     for op in operations:
         if op.name in ("add_account", "add_service_owned_account", "propose_target"):
             continue  # they take values, covered by the set-up above
+        if op.name in ("hold_service", "add_m365_application", "change_m365_application"):
+            continue  # they take no credential; a hold would stop the calls that follow
         for who in ROLES:
             body = dict(bodies.get(op.name, {}))
             if who == "gate-anna":

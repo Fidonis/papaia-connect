@@ -32,7 +32,7 @@ import inspect
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -51,14 +51,19 @@ from papaia_connect.audit import (
     operation_event,
     refer,
 )
+from papaia_connect.m365_resources import handover_resources
 from papaia_connect.model import (
     CONSENT_MISSING,
     SUBJECT_MAX,
     Account,
+    Application,
+    KeyVersion,
     Person,
     RegistryError,
     Target,
 )
+from papaia_connect.person_config import CALLBACK_PATH, SESSION_PATH, START_PATH
+from papaia_connect.person_connections import COOKIE, PersonConnections, Step
 from papaia_connect.registry import NONCE_MAX, Registry
 from papaia_connect.service_accounts import PLATFORM_ACCOUNTS, ServiceAccounts
 
@@ -88,6 +93,84 @@ STATUS = {
     "CONNECT-FOUR-EYES": 403,
     "CONNECT-TARGET-NOT-APPROVED": 403,
 }
+# Who may hold a service by hand: `admin` is a person with the role connect-admin;
+# `service:<account>=<service>` is a service account that may hold that one service and no
+# other. Only a person releases.
+HOLD_CALLERS = frozenset({"admin"})
+HOLD_ADMIN = "admin"
+HOLD_SERVICE_PREFIX = "service:"
+
+
+def parse_hold_callers(
+    text: str,
+    *,
+    services: Collection[str] | None = None,
+    is_account: Callable[[str], bool] | None = None,
+    belongs: Callable[[str, str], bool] | None = None,
+) -> frozenset[str]:
+    """`CONNECT_HOLD_CALLERS`: a comma-separated list of `admin` and `service:<account>=<service>`.
+
+    With `services` and `is_account` an entry that names an unknown service or a service
+    account no register lists is refused (the start stops). With `belongs` an account may
+    be named only for the service it belongs to.
+    """
+    if not text.strip():
+        return HOLD_CALLERS
+    found = frozenset(part.strip() for part in text.split(",") if part.strip())
+    for entry in found:
+        if entry == HOLD_ADMIN:
+            continue
+        account, _, service = entry.removeprefix(HOLD_SERVICE_PREFIX).partition("=")
+        if not (entry.startswith(HOLD_SERVICE_PREFIX) and account and service):
+            raise RegistryError(
+                "CONNECT-INVALID",
+                f"CONNECT_HOLD_CALLERS entry {entry!r}: use admin or service:<account>=<service>",
+            )
+        if is_account is not None and not is_account(account):
+            raise RegistryError(
+                "CONNECT-INVALID",
+                f"CONNECT_HOLD_CALLERS: {account!r} is no registered service account",
+            )
+        if services is not None and service not in services:
+            raise RegistryError(
+                "CONNECT-INVALID",
+                f"CONNECT_HOLD_CALLERS: {service!r} is no service of this registry",
+            )
+        if belongs is not None and not belongs(account, service):
+            raise RegistryError(
+                "CONNECT-INVALID",
+                f"CONNECT_HOLD_CALLERS: {account!r} does not belong to service {service!r}",
+            )
+    return found
+
+
+def hold_accounts(permitted: Collection[str]) -> frozenset[str]:
+    """The service accounts that may hold a service: their token needs a single audience."""
+    return frozenset(
+        e.removeprefix(HOLD_SERVICE_PREFIX).partition("=")[0]
+        for e in permitted
+        if e.startswith(HOLD_SERVICE_PREFIX)
+    )
+
+
+def allowed_to_hold(caller: Caller, permitted: frozenset[str], service: str) -> str:
+    """The name for the journal when the caller may hold this service, else CONNECT-FORBIDDEN.
+
+    A person needs the role connect-admin and `admin` in the list. A service account needs the
+    entry `service:<its account>=<this service>`: it holds the one service it is bound to.
+    """
+    if caller.kind == "person":
+        if HOLD_ADMIN in permitted and caller.as_person().admin:
+            return caller.name
+    elif (
+        caller.kind == "service"
+        and caller.account
+        and f"{HOLD_SERVICE_PREFIX}{caller.account}={service}" in permitted
+    ):
+        return caller.account
+    raise RegistryError("CONNECT-FORBIDDEN")
+
+
 # Code of a failure the registry did not expect; its text is never shown.
 GENERIC_CODE = "CONNECT-ERROR"
 # Answers of the framework itself (no route, method not served).
@@ -176,6 +259,12 @@ def _target(t: Target) -> dict[str, Any]:
 
 
 def _account(a: Account, target: Target | None) -> dict[str, Any]:
+    # What the account releases, in the form the hand-over carries (also for an older text).
+    extra = (
+        {"application": a.application, "resources": handover_resources(a.resources, a.id)}
+        if a.application
+        else {}
+    )
     return {
         "id": a.id,
         "label": a.label,
@@ -183,6 +272,7 @@ def _account(a: Account, target: Target | None) -> dict[str, Any]:
         "path": a.path,
         "owner": a.owner,
         "services": list(a.services),
+        **extra,
         "target": None
         if target is None
         else {
@@ -195,6 +285,34 @@ def _account(a: Account, target: Target | None) -> dict[str, Any]:
             "max_class": target.max_class,
             "state": target.state,
         },
+    }
+
+
+def _application(a: Application, keys: list[KeyVersion]) -> dict[str, Any]:
+    """An application with its key versions: public data, never key material."""
+    return {
+        "id": a.id,
+        "tenant_id": a.tenant_id,
+        "client_id": a.client_id,
+        "target": a.target_id,
+        "cloud": a.cloud,
+        "kind": a.kind,
+        "assertion_format": a.assertion_format,
+        "created_by": a.created_by,
+        "keys": [
+            {
+                "version": k.version,
+                "generation": k.generation,
+                "label": k.label,
+                "key_version": k.inner_version,
+                "provider": k.provider,
+                "state": k.state,
+                "thumbprint_sha256": k.thumbprint_sha256,
+                "thumbprint_sha1": k.thumbprint_sha1,
+                "not_after": k.not_after.isoformat(timespec="seconds"),
+            }
+            for k in keys
+        ],
     }
 
 
@@ -285,6 +403,16 @@ class Bucket:
         return True
 
 
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A key twice in one object is refused: two readers of the body could take different ones."""
+    found: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in found:
+            raise ValueError("duplicate key")
+        found[key] = value
+    return found
+
+
 async def _json(request: Request, *fields: str) -> dict[str, Any]:
     """The body as an object with fields of `fields` only."""
     declared = request.headers.get("Content-Length", "")
@@ -296,7 +424,7 @@ async def _json(request: Request, *fields: str) -> dict[str, Any]:
         if len(raw) > BODY_MAX:
             raise RegistryError("CONNECT-TOO-LARGE")
     try:
-        body = json.loads(raw)
+        body = json.loads(raw, object_pairs_hook=_no_duplicates)
     except ValueError:
         raise RegistryError("CONNECT-INVALID", "body is not JSON") from None
     if not isinstance(body, dict):
@@ -329,6 +457,7 @@ def create_app(  # noqa: C901, PLR0915
     *,
     use_rate: tuple[int, float] = USE_RATE,
     audience: str = SOURCE,
+    hold_callers: frozenset[str] = HOLD_CALLERS,
 ) -> FastAPI:
     bucket = Bucket(*use_rate)
 
@@ -482,9 +611,13 @@ def create_app(  # noqa: C901, PLR0915
     async def scrape() -> Response:
         held = len(await registry.store.holds())
         depth = await registry.store.audit_depth()
-        text = metrics.render(held) + (
-            "# TYPE papaia_audit_outbox_depth gauge\n"
-            f'papaia_audit_outbox_depth{{source="{SOURCE}"}} {depth}\n'
+        text = (
+            metrics.render(held)
+            + await registry.m365_metrics()
+            + (
+                "# TYPE papaia_audit_outbox_depth gauge\n"
+                f'papaia_audit_outbox_depth{{source="{SOURCE}"}} {depth}\n'
+            )
         )
         return Response(text, media_type="text/plain; version=0.0.4")
 
@@ -524,6 +657,180 @@ def create_app(  # noqa: C901, PLR0915
     async def release(request: Request, caller: Caller) -> Response:
         await registry.release_service(caller.as_person(), request.path_params["service"])
         return Response(status_code=204)
+
+    @route("POST", "/api/v1/services/{service}/hold", 204, op="hold_service", effect="write")
+    async def hold(request: Request, caller: Caller) -> Response:
+        await registry.hold_service(
+            allowed_to_hold(caller, hold_callers, request.path_params["service"]),
+            request.path_params["service"],
+        )
+        return Response(status_code=204)
+
+    @route("GET", "/api/v1/m365/applications", op="list_m365_applications", effect="read")
+    async def m365_applications(request: Request, caller: Caller) -> Response:
+        found = await registry.applications(caller.as_person())
+        return JSONResponse({"applications": [_application(a, keys) for a, keys in found]})
+
+    @route("POST", "/api/v1/m365/applications", 201, op="add_m365_application", effect="write")
+    async def add_m365_application(request: Request, caller: Caller) -> Response:
+        person = caller.as_person()
+        body = await _json(request, "tenant_id", "client_id", "target", "assertion_format", "kind")
+        for name in ("tenant_id", "client_id", "target"):
+            _text(body, name, ACCOUNT_ID_MAX)
+        for name in ("assertion_format", "kind"):
+            if name in body:
+                _text(body, name, ACCOUNT_ID_MAX)
+        a = await registry.add_application(person, body)
+        return JSONResponse(_application(a, []), 201)
+
+    @route(
+        "PATCH",
+        "/api/v1/m365/applications/{application_id}",
+        op="change_m365_application",
+        effect="write",
+    )
+    async def change_m365_application(request: Request, caller: Caller) -> Response:
+        person = caller.as_person()
+        refer("application", request.path_params["application_id"])
+        body = await _json(request, "assertion_format", "tenant_id", "client_id")
+        for name in body:
+            _text(body, name, ACCOUNT_ID_MAX)
+        a = await registry.change_application(
+            person,
+            request.path_params["application_id"],
+            body.get("assertion_format"),
+            tenant_id=body.get("tenant_id"),
+            client_id=body.get("client_id"),
+        )
+        keys = await registry.store.assertion_keys(a.id)
+        return JSONResponse(_application(a, keys))
+
+    def persons() -> PersonConnections:
+        """The connections of persons, or a refusal as long as the function is off."""
+        if registry.persons is None or not registry.persons.config.on:
+            raise RegistryError("CONNECT-NOT-FOUND")
+        return registry.persons
+
+    @route("POST", "/api/v1/me/m365/connections", op="start_m365_connection", effect="write")
+    async def start_m365_connection(request: Request, caller: Caller) -> Response:
+        person = caller.as_person()
+        body = await _json(request, "application", "classes")
+        application = _text(body, "application", ACCOUNT_ID_MAX)
+        refer("application", application)
+        started = await persons().start(person, application, body.get("classes", []))
+        return JSONResponse(started)
+
+    @route("GET", "/api/v1/me/m365/connections", op="list_my_m365_connections", effect="read")
+    async def my_m365_connections(request: Request, caller: Caller) -> Response:
+        found = await persons().connections_of(caller.as_person())
+        return JSONResponse({"connections": found})
+
+    @route(
+        "POST",
+        "/api/v1/me/m365/connections/{account_id}/confirm",
+        op="confirm_m365_connection",
+        effect="write",
+    )
+    async def confirm_m365_connection(request: Request, caller: Caller) -> Response:
+        refer("account", request.path_params["account_id"])
+        done = await persons().confirm(caller.as_person(), request.path_params["account_id"])
+        return JSONResponse(done)
+
+    @route(
+        "DELETE",
+        "/api/v1/me/m365/connections/{account_id}",
+        204,
+        op="delete_my_m365_connection",
+        effect="delete",
+    )
+    async def delete_my_m365_connection(request: Request, caller: Caller) -> Response:
+        refer("account", request.path_params["account_id"])
+        await persons().revoke(caller.as_person(), request.path_params["account_id"])
+        return Response(status_code=204)
+
+    @route("GET", "/api/v1/m365/connections", op="list_m365_connections", effect="read")
+    async def list_m365_connections(request: Request, caller: Caller) -> Response:
+        found = await persons().all_connections(caller.as_person())
+        return JSONResponse({"connections": found})
+
+    @route(
+        "DELETE",
+        "/api/v1/m365/connections/{account_id}",
+        204,
+        op="delete_m365_connection",
+        effect="delete",
+    )
+    async def delete_m365_connection(request: Request, caller: Caller) -> Response:
+        refer("account", request.path_params["account_id"])
+        await persons().revoke_as_admin(caller.as_person(), request.path_params["account_id"])
+        return Response(status_code=204)
+
+    def browser(request: Request, step: Step | None = None, *, word: str | None = None) -> Response:
+        """The answer of a route the browser follows: a redirect and the binding cookie, with
+        nothing in the address and nothing kept on the way."""
+        owner = persons()
+        target = step.location if step is not None else owner.back(word or "invalid")
+        response = Response(status_code=303, headers={"Location": target})
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store"
+        value = step.cookie if step is not None else None
+        # The `__Host-` prefix needs `Secure`, `Path=/` and no `Domain`; `Lax` brings the cookie
+        # back on the top-level GET of a redirect, and only there.
+        response.set_cookie(
+            COOKIE,
+            value or "",
+            max_age=int(owner.config.pending_s) if value else 0,
+            path="/",
+            secure=True,
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+
+    async def refused_browser(request: Request, exc: RegistryError) -> Response:
+        correlation_id = correlation_id_from_headers(request.headers)
+        return _answered(_error(exc.code, correlation_id, _language(request)), correlation_id)
+
+    async def connect_start(request: Request) -> Response:
+        try:
+            owner = persons()
+        except RegistryError as exc:
+            return await refused_browser(request, exc)
+        return browser(request, await owner.begin_session(request.query_params.get("ticket", "")))
+
+    async def connect_session(request: Request) -> Response:
+        try:
+            owner = persons()
+        except RegistryError as exc:
+            return await refused_browser(request, exc)
+        q = request.query_params
+        step = await owner.session_callback(
+            code=q.get("code"),
+            state=q.get("state"),
+            error=q.get("error"),
+            cookie=request.cookies.get(COOKIE),
+        )
+        return browser(request, step)
+
+    async def connect_callback(request: Request) -> Response:
+        try:
+            owner = persons()
+        except RegistryError as exc:
+            return await refused_browser(request, exc)
+        q = request.query_params
+        word = await owner.callback(
+            code=q.get("code"),
+            state=q.get("state"),
+            error=q.get("error"),
+            cookie=request.cookies.get(COOKIE),
+        )
+        return browser(request, word=word)
+
+    # The browser's routes carry no bearer token: the ticket, the states and the cookie are
+    # the proof. They are not operations of the catalog and write no audit row of a caller.
+    app.add_api_route(START_PATH, connect_start, methods=["GET"])
+    app.add_api_route(SESSION_PATH, connect_session, methods=["GET"])
+    app.add_api_route(CALLBACK_PATH, connect_callback, methods=["GET"])
 
     @route("GET", "/api/v1/targets", op="list_targets", effect="read")
     async def targets(request: Request, caller: Caller) -> Response:
@@ -650,7 +957,15 @@ def create_app(  # noqa: C901, PLR0915
     async def add_service_owned(request: Request, caller: Caller) -> Response:
         person = caller.as_person()
         body = await _json(
-            request, "service_account", "target", "label", "username", "secret", "path"
+            request,
+            "service_account",
+            "target",
+            "label",
+            "username",
+            "secret",
+            "path",
+            "application",
+            "resources",
         )
         account = await registry.add_service_account(
             person,
@@ -658,11 +973,38 @@ def create_app(  # noqa: C901, PLR0915
             service_account=_text(body, "service_account", SUBJECT_MAX),
             label=str(body.get("label", "")),
             username=str(body.get("username", "")),
-            secret=_secret(body.get("secret")),
+            # Whether a secret is needed depends on the target; the registry decides.
+            secret=_secret(body["secret"]) if "secret" in body else None,
             path=str(body.get("path", "")),
+            application=str(body.get("application", "")),
+            resources=str(body.get("resources", "")),
         )
         [out] = await described([account])
         return JSONResponse(out, 201)
+
+    @route(
+        "PATCH",
+        "/api/v1/service-owned/accounts/{account_id}",
+        op="change_service_owned_account",
+        effect="write",
+    )
+    async def change_service_owned(request: Request, caller: Caller) -> Response:
+        person = caller.as_person()
+        refer("account", request.path_params["account_id"])
+        body = await _json(request, "label", "resources")
+        if not body:
+            raise RegistryError("CONNECT-INVALID", "nothing to change")
+        for name in body:
+            if not isinstance(body[name], str):
+                raise RegistryError("CONNECT-INVALID", name)
+        account = await registry.change_service_account(
+            person,
+            request.path_params["account_id"],
+            label=body.get("label"),
+            resources=body.get("resources"),
+        )
+        [out] = await described([account])
+        return JSONResponse(out)
 
     @route(
         "DELETE",
@@ -682,6 +1024,14 @@ def create_app(  # noqa: C901, PLR0915
         body = await _json(request, "protocol")
         accounts = await registry.own_accounts(service, service_account, protocol=protocol_of(body))
         return JSONResponse({"accounts": await described(accounts)})
+
+    @route("POST", "/api/v1/use/own/signatures", op="list_own_signatures", effect="read")
+    async def own_signatures(request: Request, caller: Caller) -> Response:
+        service, service_account = owning(caller)
+        body = await _json(request, "account")
+        account = _text(body, "account", ACCOUNT_ID_MAX) if "account" in body else None
+        found = await registry.own_signatures(service, service_account, account)
+        return JSONResponse({"signatures": found})
 
     @route("POST", "/api/v1/use/own", op="use_own_account", effect="read", always=True)
     async def use_own(request: Request, caller: Caller) -> Response:

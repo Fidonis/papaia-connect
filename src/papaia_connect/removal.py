@@ -68,17 +68,24 @@ class Removal:
     credentials: int
     mandates: int
     person: bool
+    # Connections to Microsoft 365 among the accounts (they go with them), and the processes
+    # of a connection that has not ended.
+    connections: tuple[str, ...] = ()
+    pending: int = 0
 
     @property
     def empty(self) -> bool:
-        return not self.accounts and not self.person
+        return not self.accounts and not self.person and not self.pending
 
     def counts(self) -> str:
         entry = "1 person entry" if self.person else "0 person entries"
-        return (
+        text = (
             f"{len(self.accounts)} accounts, {self.credentials} credentials,"
             f" {self.mandates} mandates, {entry}"
         )
+        if self.connections or self.pending:
+            text += f", {len(self.connections)} connections, {self.pending} open processes"
+        return text
 
 
 def valid_subject(subject: str) -> str:
@@ -120,6 +127,7 @@ async def plan_removal(store: Store, subject: str) -> Removal:
         (gone if own or _team_rule(account, subject, shared) else kept).append(account.id)
     credentials = sum([await store.envelope(i) is not None for i in gone])
     mandates = len(await store.mandates(gone)) if gone else 0
+    connected = {g.account_id for g in await store.grants() if g.account_id in set(gone)}
     return Removal(
         subject,
         tuple(sorted(gone)),
@@ -127,6 +135,8 @@ async def plan_removal(store: Store, subject: str) -> Removal:
         credentials,
         mandates,
         groups is not None,
+        tuple(sorted(connected)),
+        await store.pending_of(subject),
     )
 
 
@@ -146,11 +156,21 @@ async def remove(
         for account_id in removal.accounts:
             # Credentials and mandates go with the account (ON DELETE CASCADE).
             await store.delete_account(account_id)
+        await store.drop_pending_of(subject)
         await store.delete_person(subject)
+        extra: dict[str, object] = {}
+        if removal.connections or removal.pending:
+            # Counts and registry ids only: nothing that names the Microsoft account.
+            extra = {
+                "connections": len(removal.connections),
+                "connection_ids": ",".join(removal.connections),
+                "open_processes": removal.pending,
+            }
         entry = await store.append(
             REMOVED,
             "registry",
             {
+                **extra,
                 "subject": subject,
                 "accounts": len(removal.accounts),
                 "account_ids": ",".join(removal.accounts),
@@ -180,6 +200,8 @@ class ServiceRemoval:
     credentials: int
     mandates: int
     held: bool
+    # Accounts of the service that are connections of persons (a grant with a sealed token).
+    connections: tuple[str, ...] = ()
 
     @property
     def empty(self) -> bool:
@@ -189,7 +211,18 @@ class ServiceRemoval:
         return (
             f"{len(self.accounts)} accounts, {self.credentials} credentials,"
             f" {self.mandates} mandates, {len(self.unbound)} accounts unbound,"
-            f" {'1 hold' if self.held else '0 holds'}"
+            f" {'1 hold' if self.held else '0 holds'}, {len(self.connections)} connections"
+        )
+
+    def refusal(self) -> str:
+        """Why a confirmed run is refused, and the way out; empty when it is not."""
+        if not self.connections:
+            return ""
+        return (
+            f"{len(self.connections)} connections of persons to Microsoft 365 hold the service"
+            f" {self.service} and their refresh tokens: end them first (a person or an"
+            " the operator command end-connections does it for all of them, first as a dry run),"
+            " then run remove-service again"
         )
 
 
@@ -213,6 +246,7 @@ async def plan_service_removal(store: Store, service: str) -> ServiceRemoval:
     owned = [a.id for a in of_service if a.service_owner is not None]
     credentials = sum([await store.envelope(i) is not None for i in owned])
     mandates = await store.mandates([a.id for a in accounts])
+    granted = {g.account_id for g in await store.grants()}
     return ServiceRemoval(
         service,
         tuple(sorted(owned)),
@@ -220,7 +254,58 @@ async def plan_service_removal(store: Store, service: str) -> ServiceRemoval:
         credentials,
         sum(1 for _, of, _ in mandates if of == service),
         service in await store.holds(),
+        tuple(sorted(a.id for a in of_service if a.id in granted)),
     )
+
+
+async def plan_end_connections(store: Store, service: str) -> tuple[str, ...]:
+    """The accounts of the service that are connections of persons; changes nothing."""
+    service = valid_service(service)
+    granted = {g.account_id for g in await store.grants()}
+    return tuple(
+        sorted(a.id for a in await store.accounts() if service in a.services and a.id in granted)
+    )
+
+
+async def end_connections(
+    store: Store, signer: Signer, service: str, *, operator: str, reason: str
+) -> tuple[str, ...]:
+    """End every connection of persons that hangs on the service: the account with its sealed
+    token and its grant go, one journal entry and one audit row for each connection.
+
+    Runs with the owner's login whatever the switch for connections says; a connection being
+    made waits, and one that starts later finds this step committed. Nothing to end: nothing
+    is written. The registry cannot revoke at Microsoft; the entries name the operator and the
+    connection, never the Microsoft account.
+    """
+    service = valid_service(service)
+    operator, reason = valid_operator(operator), valid_reason(reason)
+    async with store.atomic():
+        await store.exclude_connections()
+        ended = await plan_end_connections(store, service)
+        for account_id in ended:
+            grant = await store.grant(account_id)
+            await store.delete_account(account_id)
+            entry = await store.append(
+                "m365.grant.revoked",
+                "registry",
+                {
+                    "account": account_id,
+                    "application": grant.application if grant else "",
+                    "by": "operator",
+                    "operator": operator,
+                    "reason": reason,
+                },
+                signer,
+            )
+            await store.audit(config_event("end-connections", new_correlation_id(), 1))
+            log.info(
+                "journal seq=%d kind=m365.grant.revoked digest=%s mac=%s",
+                entry.seq,
+                entry.digest,
+                entry.mac,
+            )
+    return ended
 
 
 async def remove_service(
@@ -234,7 +319,12 @@ async def remove_service(
     service = valid_service(service)
     operator, reason = valid_operator(operator), valid_reason(reason)
     async with store.atomic():
+        # A connection being made finishes first, and the next one waits for this step: the plan
+        # below is what the unbinding then acts on.
+        await store.exclude_connections()
         removal = await plan_service_removal(store, service)
+        if removal.refusal():
+            raise RegistryError("CONNECT-STATE", removal.refusal())
         if removal.empty:
             return removal
         for account_id in removal.accounts:

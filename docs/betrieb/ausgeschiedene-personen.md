@@ -117,3 +117,10 @@ geschrieben: Lässt sich der Eintrag nicht schreiben, wird nichts entfernt.
 - **Audit:** eine Zeile `config_changed` des Schreibers
   `papaia-connect/remove-person` mit der Zahl der entfernten Zugänge
   und eigener Korrelationskennung.
+
+## Verbindungen zu Microsoft 365
+
+Hat die Person Microsoft 365 verbunden, nimmt `remove-person` die Verbindung samt Token und offene
+Vorgänge mit; die Vorschau nennt sie (`connections`, `open processes`). Der Administrator des
+Kunden ruft zusätzlich im Mandanten die Sitzungen der Person zurück; siehe
+`microsoft-365-personen.md`.

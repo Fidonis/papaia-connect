@@ -555,7 +555,9 @@ except ConnectError as refused:
   the run or turn); the person finds the uses under `GET /api/v1/me/uses`.
 - **Checked input.** `person`, `account`, `public_key` and `client_nonce` are
   texts within their limits; anything else is refused with
-  `CONNECT-INVALID` before an account is read.
+  `CONNECT-INVALID` before an account is read. For an account of the target m365 a `client_nonce` is used once: the
+  registry keeps a digest of it for a day, and a second use is refused with
+  `CONNECT-INVALID`, so a request that was recorded cannot make it sign again; a request the quota refused takes no nonce and may be sent again.
 
 What a person sees and does when a service is refused (German):
 [`docs/betrieb/nutzung-durch-dienste.md`](docs/betrieb/nutzung-durch-dienste.md).
@@ -669,8 +671,9 @@ at start:
   this is refused as a whole, and the registry does not start.
 - **Who is who.** A service account listed for the add-on `acme` may be mapped
   to the service `acme` only (`CONNECT_SERVICE_CLIENTS=svc-acme-sync=acme`),
-  never to a service of the platform and never to another add-on. Gates stay
-  clients of the platform.
+  never to a service of the platform and never to another add-on (the add-on
+  `m365-connect` brings `svc-m365-connect-graph` for the service `m365-connect`
+  and `mcp-m365-connect` as its audience). Gates stay clients of the platform.
 - **Choice.** An add-on's service is a service persons may choose for their
   accounts, but it is never chosen for them: an account added without a list of
   services gets the services of the platform only, so an add-on has a mandate
@@ -707,8 +710,28 @@ Other services, persons, targets, keys and the journal are not touched. The
 removal, one journal entry `service-removed` (service, counts, removed account
 ids, operator, reason) and one audit row (`config_changed`, writer
 `papaia-connect/remove-service`) commit together. A second run finds nothing
-and exits 0. The steps for operators (German):
+and exits 0. While connections of persons to Microsoft 365 hang on the service,
+a confirmed run is refused and changes nothing; end the connections first with
+`end-connections SERVICE` (dry run unless `--confirm --operator NAME --reason TEXT`;
+it works whatever the switch for connections says). The steps for operators (German):
 [`docs/betrieb/dienste-entfernen.md`](docs/betrieb/dienste-entfernen.md).
+
+## Signing keys of the target `m365`
+
+Preparation for the target `m365` (ADR 0004): RSA keys that sign the client
+assertions of an application live in OpenBao Transit or in a PKCS#11 token and
+never leave it. The provider `file` cannot hold them and is refused, as is the
+creation of an application while it is the provider; the
+profile `kritis` takes `pkcs11` only. The service signs with a token of its own
+(`CONNECT_M365_SIGN_TOKEN_FILE`) that may sign and read the public key; keys are
+made, switched and retired by the operator's command
+`python -m papaia_connect.main m365-key` (a dry run unless `--confirm
+--operator NAME --reason TEXT`; one journal entry per step), with credentials
+the service never holds. The policies are `deploy/openbao/connect-m365-*.hcl`;
+see [`docs/betrieb/signaturschluessel.md`](docs/betrieb/signaturschluessel.md).
+Migration 0016 holds the key versions (state and public certificate, no key
+material). The target, the accounts and the hand-over come with the target
+itself.
 
 ## Minimum standard of the credential store
 

@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import pytest
+from api_client import fresh_nonce
 from catalogs import four_eyes as rule
 from memory_store import MemoryStore, ephemeral_signer
 
@@ -304,10 +305,18 @@ def test_a_service_is_slowed_down_beyond_its_rate(tmp_path: Path) -> None:
         json={"target": t, "label": "P", "username": "a", "secret": {"password": "p"}},
     ).json()["id"]
     _, public = recipient_key()
-    body = {"person": "anna", "account": acc, "public_key": public, "client_nonce": "n"}
-    codes = [c.call("POST", "/api/v1/use", "flow", json=body).status_code for _ in range(3)]
+
+    def body() -> dict[str, str]:
+        return {
+            "person": "anna",
+            "account": acc,
+            "public_key": public,
+            "client_nonce": fresh_nonce(),
+        }
+
+    codes = [c.call("POST", "/api/v1/use", "flow", json=body()).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
-    assert c.call("POST", "/api/v1/use", "gate-anna", json=body).status_code != 429  # per service
+    assert c.call("POST", "/api/v1/use", "gate-anna", json=body()).status_code != 429  # per service
 
 
 def test_a_person_lists_the_uses_of_their_accounts(tmp_path: Path) -> None:
@@ -340,7 +349,12 @@ def test_only_an_administrator_releases_a_held_service(tmp_path: Path) -> None:
             who,
             json={"target": t, "label": "P", "username": who, "secret": {"password": "p"}},
         ).json()["id"]
-        body = {"person": who, "account": acc, "public_key": public, "client_nonce": "n"}
+        body = {
+            "person": who,
+            "account": acc,
+            "public_key": public,
+            "client_nonce": fresh_nonce(),
+        }
         last = c.call("POST", "/api/v1/use", "flow", json=body)
     assert last.status_code == 429 and last.json()["code"] == "CONNECT-SERVICE-HELD"
     assert c.call("GET", "/api/v1/services/held", "dora").json()["held"] == ["flow"]
@@ -372,11 +386,16 @@ def test_with_the_persons_token_the_person_comes_from_the_token(tmp_path: Path) 
         json={"target": t, "label": "P", "username": "a", "secret": {"password": "p"}},
     ).json()["id"]
     _, public = recipient_key()
-    body = {"account": acc, "public_key": public, "client_nonce": "n"}
-    assert c.call("POST", "/api/v1/use", "gate-anna", json=body).status_code == 200
-    same = {**body, "person": "anna"}
+    body = {"account": acc, "public_key": public}
+    assert (
+        c.call(
+            "POST", "/api/v1/use", "gate-anna", json={**body, "client_nonce": fresh_nonce()}
+        ).status_code
+        == 200
+    )
+    same = {**body, "person": "anna", "client_nonce": fresh_nonce()}
     assert c.call("POST", "/api/v1/use", "gate-anna", json=same).status_code == 200
-    other = {**body, "person": "ben"}
+    other = {**body, "person": "ben", "client_nonce": fresh_nonce()}
     r = c.call("POST", "/api/v1/use", "gate-anna", json=other)
     assert r.status_code == 403 and r.json()["code"] == "CONNECT-FORBIDDEN"
     listed = c.call("POST", "/api/v1/use/accounts", "gate-anna", json={})
@@ -415,9 +434,17 @@ def test_an_ended_mandate_stays_ended_after_the_persons_next_request(tmp_path: P
     assert c.call("DELETE", f"/api/v1/me/mandates/{acc}/flow", "anna").status_code == 204
     assert c.call("GET", "/api/v1/me/accounts", "anna").status_code == 200  # renews the rest
     _, public = recipient_key()
-    body = {"account": acc, "person": "anna", "public_key": public, "client_nonce": "n"}
-    r = c.call("POST", "/api/v1/use", "flow", json=body)
+
+    def body() -> dict[str, str]:
+        return {
+            "account": acc,
+            "person": "anna",
+            "public_key": public,
+            "client_nonce": fresh_nonce(),
+        }
+
+    r = c.call("POST", "/api/v1/use", "flow", json=body())
     assert r.status_code == 403 and r.json()["code"] == "CONNECT-CONSENT-MISSING"
     # a use with the person's token (the assistant's gate) does not bring it back
-    assert c.call("POST", "/api/v1/use", "gate-anna", json=body).status_code == 200
-    assert c.call("POST", "/api/v1/use", "flow", json=body).status_code == 403
+    assert c.call("POST", "/api/v1/use", "gate-anna", json=body()).status_code == 200
+    assert c.call("POST", "/api/v1/use", "flow", json=body()).status_code == 403

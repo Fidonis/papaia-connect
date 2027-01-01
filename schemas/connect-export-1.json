@@ -16,7 +16,7 @@
         "required": ["id", "protocol", "host", "port", "tls", "max_class", "groups", "state", "proposed_by", "approved_by"],
         "properties": {
           "id": {"type": "string"},
-          "protocol": {"enum": ["imap", "caldav", "carddav", "smtp", "sql", "rest", "mcp", "webdav", "smb", "s3", "sftp"]},
+          "protocol": {"enum": ["imap", "caldav", "carddav", "smtp", "sql", "rest", "mcp", "webdav", "smb", "s3", "sftp", "m365"]},
           "kind": {"enum": ["", "nextcloud", "owncloud", "sharepoint"]},
           "host": {"type": "string"},
           "port": {"type": "integer", "minimum": 1, "maximum": 65535},
@@ -43,7 +43,48 @@
           "username": {"type": "string"},
           "path": {"type": "string"},
           "services": {"type": "array", "items": {"type": "string"}},
+          "created_by": {"type": "string"},
+          "application": {"type": "string"},
+          "resources": {"type": "string"}
+        }
+      }
+    },
+    "applications": {
+      "description": "Public identifiers of the Microsoft applications of the target m365. No key, no certificate, no secret.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "tenant_id", "client_id", "target", "cloud", "assertion_format", "created_by"],
+        "properties": {
+          "id": {"type": "string"},
+          "tenant_id": {"type": "string"},
+          "client_id": {"type": "string"},
+          "target": {"type": "string"},
+          "cloud": {"enum": ["worldwide"]},
+          "assertion_format": {"enum": ["PS256", "RS256"]},
+          "kind": {"enum": ["team", "person"]},
           "created_by": {"type": "string"}
+        }
+      }
+    },
+    "connections": {
+      "description": "Connections of persons to Microsoft 365: state and scope classes only. No token (it cannot be exported), no tenant, no Microsoft account; a person connects again in the other installation.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["account", "application", "person", "state", "mode", "classes", "identity_fixed", "connected_at", "last_ok_at"],
+        "properties": {
+          "account": {"type": "string"},
+          "application": {"type": "string"},
+          "person": {"type": "string"},
+          "state": {"enum": ["pending-confirm", "active", "reconnect", "locked"]},
+          "mode": {"type": "string"},
+          "classes": {"type": "array", "items": {"type": "string"}},
+          "identity_fixed": {"type": "boolean"},
+          "connected_at": {"type": "string"},
+          "last_ok_at": {"type": "string"}
         }
       }
     },

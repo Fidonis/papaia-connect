@@ -12,7 +12,8 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from papaia_connect.auth import Jwks, TokenVerifier
+from papaia_connect.auth import TokenVerifier
+from papaia_connect.jwks import Jwks
 
 ISSUER = "http://kc/realms/papaia"
 AUD = "papaia-connect"
@@ -77,6 +78,13 @@ def test_the_administrator_comes_only_from_the_realm_role() -> None:
     for claims in extras:
         c = check(token(KEY, "k", "RS256", sub="eve", azp="assist-web", **claims))
         assert c is not None and not c.as_person().admin, claims
+
+
+@pytest.mark.parametrize("typ", ["ID", "Refresh", "Offline", "Logout"])
+def test_a_token_that_is_not_an_access_token_is_refused(typ: str) -> None:
+    assert check(token(sub="anna", azp="assist-web", typ=typ)) is None
+    assert check(token(sub="sa-1", azp="flow-control", typ=typ)) is None
+    assert check(token(sub="anna", azp="assist-web", typ="Bearer")) is not None
 
 
 def test_a_service_by_its_client() -> None:

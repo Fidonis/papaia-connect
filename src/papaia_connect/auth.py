@@ -17,14 +17,15 @@
 
 from __future__ import annotations
 
-import time
-from collections.abc import Mapping
-from typing import Any, Protocol
+from collections.abc import Collection, Mapping
+from typing import Any
 
 import httpx
 import jwt
 
 from papaia_connect.api import Caller
+from papaia_connect.jwks import Jwks, Keys
+from papaia_connect.m365 import SERVICE as M365_SERVICE
 from papaia_connect.service_accounts import (
     PLATFORM_ACCOUNTS,
     ServiceAccounts,
@@ -32,37 +33,12 @@ from papaia_connect.service_accounts import (
 )
 
 ALGORITHMS = ["RS256", "PS256", "ES256", "ES384", "PS384", "EdDSA"]
-FETCH_TIMEOUT_S = 3.0
 
 
-class Keys(Protocol):
-    async def key(self, kid: str) -> Any: ...
-
-
-class Jwks:
-    """The identity provider's signing keys by key id."""
-
-    def __init__(self, url: str, http: httpx.AsyncClient, *, min_refresh_s: float = 60.0) -> None:
-        self.url, self.http, self.min_refresh_s = url, http, min_refresh_s
-        self.keys: dict[str, Any] = {}
-        self.last_fetch = 0.0
-
-    async def _refresh(self) -> None:
-        if time.monotonic() - self.last_fetch < self.min_refresh_s and self.keys:
-            return
-        self.last_fetch = time.monotonic()
-        try:
-            r = await self.http.get(self.url, timeout=FETCH_TIMEOUT_S)
-            r.raise_for_status()
-            found = jwt.PyJWKSet.from_dict(r.json())
-        except (httpx.HTTPError, ValueError, jwt.PyJWTError):
-            return  # keep the last good set
-        self.keys = {k.key_id: k.key for k in found.keys if k.key_id}
-
-    async def key(self, kid: str) -> Any:
-        if kid not in self.keys:
-            await self._refresh()
-        return self.keys.get(kid)
+# Services whose token must name the registry as its only audience. A token with more
+# audiences also works at another recipient; for the target m365, which hands out a
+# signed assertion, that is not taken. The other services keep the rule of the library.
+EXACT_AUDIENCE_SERVICES = frozenset({M365_SERVICE})
 
 
 class TokenVerifier:
@@ -76,6 +52,7 @@ class TokenVerifier:
         service_clients: Mapping[str, str],
         delegate_clients: Mapping[str, str] | None = None,
         known_accounts: ServiceAccounts = PLATFORM_ACCOUNTS,
+        exact_audience_clients: Collection[str] = (),
     ) -> None:
         known_accounts.check_service_clients(service_clients)
         check_gates(delegate_clients or {})
@@ -86,6 +63,8 @@ class TokenVerifier:
         # Gates of services that exchange a person's grant for a token meant
         # only for this registry: the person is `sub`, the service the gate's.
         self.delegate_clients = dict(delegate_clients or {})
+        # Service accounts that may hold a service by hand: a single audience, like `m365-connect`.
+        self.exact_audience_clients = frozenset(exact_audience_clients)
 
     @classmethod
     def from_issuer(cls, issuer: str, http: httpx.AsyncClient, **kw: Any) -> TokenVerifier:
@@ -109,6 +88,9 @@ class TokenVerifier:
             )
         except (jwt.PyJWTError, ValueError):
             return None
+        # An id token or a refresh token of the same realm is not a proof of access.
+        if "typ" in claims and claims["typ"] != "Bearer":
+            return None
         client = str(claims.get("azp", ""))
         if client in self.delegate_clients:
             aud = claims["aud"]
@@ -118,6 +100,13 @@ class TokenVerifier:
                 self.delegate_clients[client], str(claims["sub"]), client=client
             )
         if client in self.service_clients:
+            if (
+                self.service_clients[client] in EXACT_AUDIENCE_SERVICES
+                or client in self.exact_audience_clients
+            ):
+                aud = claims["aud"]
+                if (aud if isinstance(aud, list) else [aud]) != [self.audience]:
+                    return None  # a token also meant for another recipient is not taken here
             caller = Caller.service(
                 self.service_clients[client],
                 client=client,

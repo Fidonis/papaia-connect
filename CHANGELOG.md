@@ -8,6 +8,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release notes are generated automatically by [release-drafter](https://github.com/release-drafter/release-drafter)
 based on merged pull requests; this file mirrors the published releases.
 
+## [Unreleased]
+
+### Changed
+
+- The add-on of the target m365 is named `m365-connect`, as an add-on installed from a catalog brings its names: the service is `m365-connect`, its service account `svc-m365-connect-graph` and the subject of the certificates `m365-connect-<application>`. The service account is read from the installation register of the core and needs no entry in the register of the kit. The service account of the add-on may hold its service (`CONNECT_HOLD_CALLERS=admin,service:svc-m365-connect-graph=m365-connect`); only a person with `connect-admin` releases it.
+
+- The signatures made for persons are counted apart from those of the teams, with a quota of
+  their own (shown under `person:<id>`; a person past it gets `CONNECT-RATE`, no person can
+  hold the service of the teams), the start and the redemption of a connection have a
+  rate per person, and `CONNECT_M365_PERSON_EXCHANGES_PER_HOUR` defaults to 60. A value of
+  `0` still means no limit, only when set on purpose, and is logged as a warning.
+
+- Refused signatures of persons are counted by the limit that caused them (`connect_m365_person_signatures_refused_total{reason}`: person or application, minute or hour; no person named), leave at most one log line a minute for each reason, and the example rules gain `ConnectM365PersonApplicationQuotaReached`.
+
+- The registry takes each client `client_nonce` of a hand-over for an account of the target m365 once (`CONNECT-INVALID` for a second use, in every replica, for a day): a repeated request would cost quota and another signature. Other targets are unchanged and the catalog keeps `retry: safe`; the `client_nonce` field of `use_own_account` in the catalog states the rule for m365. The migration `0026` adds the table of the nonces.
+
+### Fixed
+
+- The registry no longer fails to start once an application of the target m365 exists on the default key provider `file`: creating an application is refused with `CONNECT-KEYS` while the provider cannot hold signing keys (`file`, or `openbao` under the profile `kritis`), and a start with such an application already in the database runs, reports the signing as not configured and refuses every hand-over for m365, instead of exiting. The manager's credentials in the service environment and a missing token still stop the start, and nothing signs with a file key.
+
+- A hand-over for an account of the target m365 that the quota refuses (`CONNECT-RATE`, `CONNECT-SERVICE-HELD`) no longer leaves a client nonce behind and may be sent again with the same nonce; the nonce is taken once after the quota, before anything is signed, and two equal requests at once still give one signature. A request with a used nonce now counts as an attempt before it is refused.
+- Counting the attempts to sign no longer takes one lock for the whole service and no longer cleans up on every attempt: an attempt locks only its application and its caller, the counts use the existing indexes, and the periodic run removes old attempts in bounded steps. The migration `0027` adds an index on the time of the attempts (short write lock on a small table; see the update notes).
+- The platform halt is checked again after the signature of an assertion, so a halt that
+  arrives while the key service signs stops the hand-over.
+- A token of the identity provider that is not an access token (`typ` other than
+  `Bearer`) is refused.
+- The display text of a Microsoft account leaves out direction and invisible characters.
+- `CONNECT_HOLD_CALLERS` names a service account only for the service it belongs to; any other entry stops the start.
+- `remove-service` is refused while connections of persons to Microsoft 365 hang on the service, so no refresh token stays behind; the dry run counts them.
+- A connection of a person is started or completed only while the service `m365-connect` is configured, and `remove-service` and a connection being made exclude each other, so no connection is left without its service.
+- A registry that was not restarted after `remove-service` makes no further connection of a person to the removed service: the removal in the journal stops every start and completion in a registry started before it, also one under way. A renewal of a connection needs the configured service like the start and the completion do, and the start of the registry warns when connections of persons are on and the service `m365-connect` is not configured.
+- An attempt of a person on the connection of another person (exchange, confirm, end, delete, change of services, end of a mandate, use) is journalled as `m365.grant.foreign`, with who tried (the person, or the service account that named the person), the connection and the kind of attempt.
+- A connection of a person ends only into the state `reconnect` or `locked`; the store refuses any other state as an additional safeguard. The migration `0025` adds an index for the lookup of the removal of a service.
+- The operator command `end-connections SERVICE` ends every connection of persons that hangs on a service (token, account and grant; one journal entry and one audit row each), as a dry run unless confirmed, whatever the switch for connections says.
+
 ## [0.3.0] - 2026-12-29
 
 An add-on installed from a catalog owns accounts like a service of the

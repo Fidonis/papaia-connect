@@ -18,7 +18,8 @@ Verwaltung nicht.
   Namen hält der Core im Installationsregister (`names-installation.json`,
   nur lesbar unter `/etc/papaia/names` eingebunden). Das Dienstkonto eines
   Add-ons `acme` lässt sich nur dem Dienst `acme` zuordnen
-  (`CONNECT_SERVICE_CLIENTS=svc-acme-sync=acme`). Das Register liest die Datei
+  (`CONNECT_SERVICE_CLIENTS=svc-acme-sync=acme`; für das Add-on `m365-connect`:
+  `svc-m365-connect-graph=m365-connect`). Das Register liest die Datei
   beim Start: eine reguläre Datei, kein Link, nicht für Gruppe oder andere
   schreibbar, Eigentümer root oder das Konto, das die Dateien des Core
   schreibt. Eine Datei, die das nicht erfüllt oder die der Kit ablehnt
@@ -81,6 +82,9 @@ verschlüsselt diese Konten wie alle anderen neu; dafür ist nichts weiter zu tu
 - `CONNECT-TARGET-NOT-APPROVED`: Die Freigabe des Ziels wurde zurückgezogen.
 - `CONNECT-SERVICE-HELD`: Der Dienst ist angehalten; `connect-admin` gibt ihn
   frei.
+
+Konten für das Ziel `m365` haben keine Zugangsdaten und liefern eine signierte
+Zusicherung; sie sind in `microsoft-365-anwendungen.md` beschrieben.
 
 Eine Vollmacht wie bei den Konten von Personen gibt es hier nicht, weil keine
 Person beteiligt ist. `remove-person` lässt diese Konten unberührt.

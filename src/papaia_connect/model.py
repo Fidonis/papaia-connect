@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 PROTOCOLS = (
@@ -20,6 +21,7 @@ PROTOCOLS = (
     "smb",
     "s3",
     "sftp",
+    "m365",
 )
 # Document sources: a WebDAV target names the kind of server behind it, so a
 # service knows the dialect (paths, versions, sharing) without guessing.
@@ -116,12 +118,67 @@ class Account:
     services: tuple[str, ...]
     created_by: str
     path: str = ""
+    # Target m365 only: the Microsoft application and the mailboxes released
+    # (JSON text); no credentials, the account has no envelope.
+    application: str = ""
+    resources: str = ""
 
     @property
     def service_owner(self) -> str | None:
         """The service account owning the account, or None for a person's or team's."""
         kind, _, who = self.owner.partition(":")
         return who if kind == "service" else None
+
+
+KEY_STATES = ("successor", "active", "previous", "retired", "lost")
+# The states in which a key version signs.
+SIGNABLE = frozenset({"successor", "active", "previous"})
+
+
+@dataclass(frozen=True)
+class KeyVersion:
+    """One version of the signing key of an application: public data only."""
+
+    application: str
+    version: int
+    label: str
+    provider: str
+    state: str
+    certificate: str  # PEM, public
+    thumbprint_sha256: str
+    thumbprint_sha1: str
+    not_after: datetime
+    # `version` is the number of the application and never reused; the key service
+    # knows the key under `label` as `key_version` (0: the same as `version`).
+    generation: int = 1
+    key_version: int = 0
+
+    @property
+    def inner_version(self) -> int:
+        return self.key_version or self.version
+
+
+ASSERTION_FORMATS = ("PS256", "RS256")
+
+
+@dataclass(frozen=True)
+class Application:
+    """A Microsoft application of the target m365: public data, no key."""
+
+    id: str
+    tenant_id: str
+    client_id: str
+    target_id: str
+    assertion_format: str
+    created_by: str
+    cloud: str = "worldwide"
+    # `team`: the application of the accounts of services (app-only, an assertion is handed
+    # to the owning service). `person`: delegated permissions only, used for the sign-in of
+    # persons; its assertion is never handed to anybody.
+    kind: str = "team"
+
+
+APPLICATION_KINDS = ("team", "person")
 
 
 @dataclass(frozen=True)

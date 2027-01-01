@@ -9,6 +9,7 @@ stuck lock fails a request instead of stalling the service.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
@@ -26,18 +27,30 @@ from papaia_connect.journal import Signer
 from papaia_connect.model import (
     GENESIS,
     Account,
+    Application,
     JournalEntry,
+    KeyVersion,
     RegistryError,
     Target,
     chained,
 )
-from papaia_connect.store import now
+from papaia_connect.person_model import END_STATES, PENDING_FIELDS, PENDING_KEYS, Grant, Pending
+from papaia_connect.store import Attempts, now
 
 MIGRATIONS = "papaia_connect.migrations"
 # Keys of the advisory locks (arbitrary, fixed constants of this service).
 MIGRATE_LOCK = 0x7061_7061_6961_0001
 JOURNAL_LOCK = 0x7061_7061_6961_0002
 EXPORT_LOCK = 0x7061_7061_6961_0003
+QUOTA_APPLICATION = "m365.quota.application:"
+QUOTA_CALLER = "m365.quota.caller:"
+# Shared by every step that makes or renews a person's connection, exclusive for the operator's
+# lock: whichever comes second waits for the first to commit and then sees its result.
+PERSON_LOCK = 0x7061_7061_6961_0005
+# First key of the advisory locks of the exchange count of one person (second: its hash).
+EXCHANGE_LOCK = 0x7061_7062
+# First key of the advisory locks of the ceremony of one application (second: its hash).
+CEREMONY_LOCK = 0x7061_7061
 SESSION = {
     "statement_timeout": "5000",
     "lock_timeout": "2000",
@@ -159,6 +172,8 @@ def _account(r: Any) -> Account:
         tuple(r["services"]),
         r["created_by"],
         r["path"],
+        r["application"] or "",
+        r["resources"],
     )
 
 
@@ -170,6 +185,56 @@ def _envelope(r: Any) -> Envelope:
         bytes(r["nonce"]),
         bytes(r["ciphertext"]),
         r["alg"],
+    )
+
+
+def _pending(r: Any) -> Pending:
+    sealed = None
+    if r["kid"] is not None:
+        sealed = Envelope(
+            f"pending-{r['id']}",
+            r["kid"],
+            bytes(r["wrapped"]),
+            bytes(r["nonce"]),
+            bytes(r["ciphertext"]),
+            r["alg"],
+        )
+    return Pending(
+        r["id"],
+        r["person"],
+        r["application"],
+        tuple(r["classes"]),
+        r["phase"],
+        r["ticket_hash"],
+        r["ticket_expires"],
+        r["expires_at"],
+        r["mode"],
+        r["bind_hash"],
+        r["state2_hash"],
+        r["nonce2_hash"],
+        r["state_hash"],
+        r["nonce_hash"],
+        sealed,
+    )
+
+
+def _grant(r: Any) -> Grant:
+    return Grant(
+        r["account_id"],
+        r["application"],
+        r["person"],
+        r["tid"],
+        r["oid"],
+        tuple(r["classes"]),
+        r["state"],
+        r["confirmed"],
+        r["connected_at"],
+        r["last_ok_at"],
+        r["display"],
+        r["mode"],
+        r["generation"],
+        r["lease_id"] or "",
+        r["lease_until"] or 0.0,
     )
 
 
@@ -267,6 +332,246 @@ class DbStore:
 
     async def ping(self) -> None:
         await self.pool.fetchval("SELECT 1")
+
+    @asynccontextmanager
+    async def application_lock(self, application: str) -> AsyncIterator[None]:
+        # A session lock on a connection of its own: the step spans calls to the key
+        # service, which no transaction may wait for (idle timeout).
+        async with self.pool.acquire() as con:
+            got = await con.fetchval(
+                "SELECT pg_try_advisory_lock($1::int, hashtext($2))", CEREMONY_LOCK, application
+            )
+            if not got:
+                raise RegistryError(
+                    "CONNECT-KEYS", "another step of the ceremony runs for this application"
+                )
+            try:
+                yield
+            finally:
+                await con.execute(
+                    "SELECT pg_advisory_unlock($1::int, hashtext($2))", CEREMONY_LOCK, application
+                )
+
+    async def put_assertion_key(self, key: KeyVersion) -> None:
+        await self._db().execute(
+            "INSERT INTO assertion_keys (application, version, label, provider, state,"
+            " certificate, thumbprint_sha256, thumbprint_sha1, not_after, generation, key_version)"
+            " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+            key.application,
+            key.version,
+            key.label,
+            key.provider,
+            key.state,
+            key.certificate,
+            key.thumbprint_sha256,
+            key.thumbprint_sha1,
+            key.not_after,
+            key.generation,
+            key.inner_version,
+        )
+
+    async def assertion_keys(self, application: str | None = None) -> list[KeyVersion]:
+        rows = await self._db().fetch(
+            "SELECT * FROM assertion_keys WHERE $1::text IS NULL OR application = $1"
+            " ORDER BY application, version",
+            application,
+        )
+        return [
+            KeyVersion(
+                r["application"],
+                r["version"],
+                r["label"],
+                r["provider"],
+                r["state"],
+                r["certificate"],
+                r["thumbprint_sha256"],
+                r["thumbprint_sha1"],
+                r["not_after"],
+                r["generation"],
+                r["key_version"],
+            )
+            for r in rows
+        ]
+
+    async def set_assertion_key_state(self, application: str, version: int, state: str) -> None:
+        done = await self._db().execute(
+            "UPDATE assertion_keys SET state = $3 WHERE application = $1 AND version = $2",
+            application,
+            version,
+            state,
+        )
+        if done != "UPDATE 1":
+            raise RegistryError("CONNECT-NOT-FOUND", "key version")
+
+    async def put_application(self, application: Application) -> None:
+        try:
+            await self._db().execute(
+                "INSERT INTO m365_applications (id, tenant_id, client_id, target_id, cloud,"
+                " assertion_format, created_by, kind) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+                application.id,
+                application.tenant_id,
+                application.client_id,
+                application.target_id,
+                application.cloud,
+                application.assertion_format,
+                application.created_by,
+                application.kind,
+            )
+        except asyncpg.UniqueViolationError:
+            raise RegistryError("CONNECT-STATE", "application exists") from None
+
+    @staticmethod
+    def _application(r: Any) -> Application:
+        return Application(
+            r["id"],
+            r["tenant_id"],
+            r["client_id"],
+            r["target_id"],
+            r["assertion_format"],
+            r["created_by"],
+            r["cloud"],
+            r["kind"],
+        )
+
+    async def application(self, application_id: str) -> Application | None:
+        r = await self._db().fetchrow(
+            "SELECT * FROM m365_applications WHERE id = $1", application_id
+        )
+        return None if r is None else self._application(r)
+
+    async def applications(self) -> list[Application]:
+        rows = await self._db().fetch("SELECT * FROM m365_applications ORDER BY created_at, id")
+        return [self._application(r) for r in rows]
+
+    async def set_application_ids(
+        self, application_id: str, tenant_id: str, client_id: str
+    ) -> None:
+        try:
+            done = await self._db().execute(
+                "UPDATE m365_applications SET tenant_id = $2, client_id = $3 WHERE id = $1"
+                " AND NOT EXISTS (SELECT 1 FROM assertion_keys k WHERE k.application = $1"
+                "  AND k.state IN ('active', 'previous', 'retired', 'lost'))",
+                application_id,
+                tenant_id,
+                client_id,
+            )
+        except asyncpg.UniqueViolationError:
+            raise RegistryError("CONNECT-STATE", "application exists") from None
+        except asyncpg.CheckViolationError:  # the trigger: a key was made active meanwhile
+            raise RegistryError("CONNECT-STATE", "a key of the application was in use") from None
+        if done != "UPDATE 1":
+            if await self.application(application_id) is None:
+                raise RegistryError("CONNECT-NOT-FOUND", "application")
+            raise RegistryError("CONNECT-STATE", "a key of the application was in use")
+
+    async def set_application_format(self, application_id: str, assertion_format: str) -> None:
+        done = await self._db().execute(
+            "UPDATE m365_applications SET assertion_format = $2 WHERE id = $1",
+            application_id,
+            assertion_format,
+        )
+        if done != "UPDATE 1":
+            raise RegistryError("CONNECT-NOT-FOUND", "application")
+
+    async def record_attempt(
+        self,
+        service: str,
+        application: str,
+        caller: str,
+        *,
+        rate_s: int,
+        ceiling_s: int,
+        rate_application: int,
+        rate_caller: int,
+        refuse_above: tuple[int, int] | None = None,
+    ) -> Attempts:
+        async with self.atomic():
+            db = self._db()
+            # One lock for the application and one for the caller, in a fixed order. A count
+            # reads the rows of one application and of one caller, and a row is written
+            # only under both locks, so each count is exact while attempts of other
+            # applications and callers go on. A collision of two names only shares a lock.
+            keys = await db.fetchrow(
+                "SELECT hashtextextended($1, 0), hashtextextended($2, 0)",
+                QUOTA_APPLICATION + application,
+                QUOTA_CALLER + caller,
+            )
+            for key in sorted(set(keys)):
+                await db.execute("SELECT pg_advisory_xact_lock($1)", key)
+            if await db.fetchval("SELECT 1 FROM service_holds WHERE service = $1", service):
+                return Attempts(held=True)
+            r = await db.fetchrow(
+                "SELECT"
+                " (SELECT count(*) FROM m365_signatures WHERE application = $1"
+                "   AND at > now() - make_interval(secs => $3)),"
+                " (SELECT count(*) FROM m365_signatures WHERE service_account = $2"
+                "   AND at > now() - make_interval(secs => $3))",
+                application,
+                caller,
+                float(rate_s),
+            )
+            if int(r[0]) + 1 > rate_application or int(r[1]) + 1 > rate_caller:
+                why = "application_minute" if int(r[0]) + 1 > rate_application else "person_minute"
+                return Attempts(int(r[0]) + 1, int(r[1]) + 1, limited=True, reason=why)
+            if refuse_above is not None:
+                c = await db.fetchrow(
+                    "SELECT"
+                    " (SELECT count(*) FROM m365_signatures WHERE application = $1"
+                    "   AND at > now() - make_interval(secs => $3)),"
+                    " (SELECT count(*) FROM m365_signatures WHERE service_account = $2"
+                    "   AND at > now() - make_interval(secs => $3))",
+                    application,
+                    caller,
+                    float(ceiling_s),
+                )
+                if int(c[0]) + 1 > refuse_above[0] or int(c[1]) + 1 > refuse_above[1]:
+                    why = "application_hour" if int(c[0]) + 1 > refuse_above[0] else "person_hour"
+                    return Attempts(int(c[0]) + 1, int(c[1]) + 1, limited=True, reason=why)
+            await db.execute(
+                "INSERT INTO m365_signatures (application, service_account) VALUES ($1, $2)",
+                application,
+                caller,
+            )
+            r = await db.fetchrow(
+                "SELECT"
+                " (SELECT count(*) FROM m365_signatures WHERE application = $1"
+                "   AND at > now() - make_interval(secs => $3)),"
+                " (SELECT count(*) FROM m365_signatures WHERE service_account = $2"
+                "   AND at > now() - make_interval(secs => $3)),"
+                " (SELECT count(*) FROM m365_signatures WHERE application = $1"
+                "   AND at > now() - make_interval(secs => $4)),"
+                " (SELECT count(*) FROM m365_signatures WHERE service_account = $2"
+                "   AND at > now() - make_interval(secs => $4))",
+                application,
+                caller,
+                float(rate_s),
+                float(ceiling_s),
+            )
+            return Attempts(int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+
+    async def purge_attempts(self, older_than_s: float, limit: int) -> int:
+        done = await self._db().execute(
+            "DELETE FROM m365_signatures WHERE id IN"
+            " (SELECT id FROM m365_signatures WHERE at < now() - make_interval(secs => $1)"
+            "  ORDER BY at LIMIT $2)",
+            float(older_than_s),
+            limit,
+        )
+        return int(done.rsplit(" ", 1)[-1])
+
+    async def drop_attempts(self, callers: Iterable[str]) -> None:
+        await self._db().execute(
+            "DELETE FROM m365_signatures WHERE service_account = ANY($1::text[])", list(callers)
+        )
+
+    async def signatures_of(self, account_ids: Iterable[str], limit: int) -> list[JournalEntry]:
+        rows = await self._db().fetch(
+            "SELECT * FROM journal WHERE kind = 'account.used' AND facts ? 'jti'"
+            " AND facts->>'account' = ANY($1::text[]) ORDER BY seq DESC LIMIT $2",
+            list(account_ids),
+            limit,
+        )
+        return [_entry(r) for r in rows]
 
     async def can_change_schema(self) -> bool:
         """Whether this login could alter the schema: superuser, CREATE in it, or owner role."""
@@ -385,9 +690,10 @@ class DbStore:
         async with self.atomic():
             await self._db().execute(
                 "INSERT INTO accounts (id, target_id, owner, label, username, services,"
-                " created_by, path) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)"
+                " created_by, path, application, resources)"
+                " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
                 " ON CONFLICT (id) DO UPDATE SET services = excluded.services,"
-                " label = excluded.label",
+                " label = excluded.label, resources = excluded.resources",
                 a.id,
                 a.target_id,
                 a.owner,
@@ -396,6 +702,8 @@ class DbStore:
                 list(a.services),
                 a.created_by,
                 a.path,
+                a.application or None,
+                a.resources,
             )
             if envelope is not None:
                 await self.put_envelope(envelope)
@@ -413,6 +721,15 @@ class DbStore:
     async def accounts(self) -> list[Account]:
         rows = await self._db().fetch("SELECT * FROM accounts ORDER BY label")
         return [_account(r) for r in rows]
+
+    async def lift_resources(self, account_id: str, old: str, new: str) -> bool:
+        done = await self._db().execute(
+            "UPDATE accounts SET resources = $3 WHERE id = $1 AND resources = $2",
+            account_id,
+            old,
+            new,
+        )
+        return bool(done == "UPDATE 1")
 
     async def delete_account(self, account_id: str) -> None:
         await self._db().execute("DELETE FROM accounts WHERE id = $1", account_id)
@@ -445,6 +762,438 @@ class DbStore:
             e.nonce,
             e.ciphertext,
             e.alg,
+        )
+
+    # --- connections of persons to m365 ---------------------------------------
+
+    async def put_pending(self, p: Pending) -> None:
+        sealed = p.sealed
+        async with self.atomic():
+            await self._db().execute(
+                "DELETE FROM m365_person_pending WHERE person = $1 AND application = $2",
+                p.person,
+                p.application,
+            )
+            await self._db().execute(
+                "INSERT INTO m365_person_pending (id, person, application, classes, mode, phase,"
+                " ticket_hash, ticket_expires, bind_hash, state2_hash, nonce2_hash, state_hash,"
+                " nonce_hash, kid, wrapped, nonce, ciphertext, alg, expires_at)"
+                " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
+                p.id,
+                p.person,
+                p.application,
+                list(p.classes),
+                p.mode,
+                p.phase,
+                p.ticket_hash,
+                p.ticket_expires,
+                p.bind_hash,
+                p.state2_hash,
+                p.nonce2_hash,
+                p.state_hash,
+                p.nonce_hash,
+                sealed.kid if sealed else None,
+                sealed.wrapped if sealed else None,
+                sealed.nonce if sealed else None,
+                sealed.ciphertext if sealed else None,
+                sealed.alg if sealed else None,
+                p.expires_at,
+            )
+
+    async def pending(self, pending_id: str) -> Pending | None:
+        r = await self._db().fetchrow("SELECT * FROM m365_person_pending WHERE id = $1", pending_id)
+        return None if r is None else _pending(r)
+
+    async def advance_pending(  # noqa: PLR0913
+        self,
+        pending_id: str,
+        *,
+        key: str,
+        digest: str,
+        phase: str,
+        now: float,
+        to_phase: str,
+        fields: dict[str, Any],
+    ) -> Pending | None:
+        if key not in PENDING_KEYS or not set(fields) <= PENDING_FIELDS:
+            raise ValueError("pending field")  # noqa: TRY003 - a programming error
+        async with self.atomic():
+            r = await self._db().fetchrow(
+                "SELECT * FROM m365_person_pending WHERE id = $1 FOR UPDATE", pending_id
+            )
+            if r is None or not r[key] or not hmac.compare_digest(r[key], digest):
+                return None
+            late = r["expires_at"] <= now or (phase == "ticket" and r["ticket_expires"] <= now)
+            if r["phase"] != phase or late:
+                await self._db().execute(
+                    "DELETE FROM m365_person_pending WHERE id = $1", pending_id
+                )
+                return None
+            sealed = fields.get("sealed")
+            row = await self._db().fetchrow(
+                "UPDATE m365_person_pending SET phase = $2,"
+                " bind_hash = COALESCE($3, bind_hash), state2_hash = COALESCE($4, state2_hash),"
+                " nonce2_hash = COALESCE($5, nonce2_hash), state_hash = COALESCE($6, state_hash),"
+                " nonce_hash = COALESCE($7, nonce_hash), kid = COALESCE($8, kid),"
+                " wrapped = COALESCE($9, wrapped), nonce = COALESCE($10, nonce),"
+                " ciphertext = COALESCE($11, ciphertext), alg = COALESCE($12, alg)"
+                " WHERE id = $1 RETURNING *",
+                pending_id,
+                to_phase,
+                fields.get("bind_hash"),
+                fields.get("state2_hash"),
+                fields.get("nonce2_hash"),
+                fields.get("state_hash"),
+                fields.get("nonce_hash"),
+                sealed.kid if sealed else None,
+                sealed.wrapped if sealed else None,
+                sealed.nonce if sealed else None,
+                sealed.ciphertext if sealed else None,
+                sealed.alg if sealed else None,
+            )
+            return _pending(row)
+
+    async def consume_pending(
+        self, pending_id: str, state_digest: str, bind_digest: str, now: float
+    ) -> Pending | None:
+        async with self.atomic():
+            r = await self._db().fetchrow(
+                "SELECT * FROM m365_person_pending WHERE id = $1 FOR UPDATE", pending_id
+            )
+            if (
+                r is None
+                or not r["state_hash"]
+                or not hmac.compare_digest(r["state_hash"], state_digest)
+            ):
+                return None
+            await self._db().execute("DELETE FROM m365_person_pending WHERE id = $1", pending_id)
+            fits = (
+                r["phase"] == "microsoft"
+                and r["expires_at"] > now
+                and r["bind_hash"] != ""
+                and hmac.compare_digest(r["bind_hash"], bind_digest)
+            )
+            return _pending(r) if fits else None
+
+    async def drop_pending(self, pending_id: str) -> None:
+        await self._db().execute("DELETE FROM m365_person_pending WHERE id = $1", pending_id)
+
+    async def drop_pending_of(self, person: str) -> int:
+        await self._db().execute("DELETE FROM m365_person_exchanges WHERE person = $1", person)
+        done = await self._db().execute("DELETE FROM m365_person_pending WHERE person = $1", person)
+        return int(done.rsplit(" ", 1)[-1])
+
+    async def pending_of(self, person: str) -> int:
+        return int(
+            await self._db().fetchval(
+                "SELECT count(*) FROM m365_person_pending WHERE person = $1", person
+            )
+        )
+
+    async def pending_count(self) -> int:
+        return int(await self._db().fetchval("SELECT count(*) FROM m365_person_pending"))
+
+    async def purge_pending(self, now: float) -> int:
+        done = await self._db().execute(
+            "DELETE FROM m365_person_pending WHERE expires_at <= $1", now
+        )
+        return int(done.rsplit(" ", 1)[-1])
+
+    async def delete_unconfirmed(self, account_id: str) -> bool:
+        async with self.atomic():
+            # The state is checked by the statement that deletes the grant: a person who
+            # confirms meanwhile makes it match nothing.
+            done = await self._db().execute(
+                "DELETE FROM m365_person_grants"
+                " WHERE account_id = $1 AND state = 'pending-confirm'",
+                account_id,
+            )
+            if done != "DELETE 1":
+                return False
+            await self.delete_account(account_id)
+            return True
+
+    async def take_exchange(self, person: str, now: float, window: float, limit: int) -> bool:
+        """Count one exchange of the person unless `limit` happened within `window` seconds.
+
+        The count of one person is serialised with an advisory lock, so replicas share it.
+        """
+        async with self.atomic():
+            await self._db().execute(
+                "SELECT pg_advisory_xact_lock($1::int, hashtext($2))", EXCHANGE_LOCK, person
+            )
+            await self._db().execute(
+                "DELETE FROM m365_person_exchanges WHERE person = $1 AND at <= $2",
+                person,
+                now - window,
+            )
+            seen = await self._db().fetchval(
+                "SELECT count(*) FROM m365_person_exchanges WHERE person = $1", person
+            )
+            if seen >= limit:
+                return False
+            await self._db().execute(
+                "INSERT INTO m365_person_exchanges (person, at) VALUES ($1, $2)", person, now
+            )
+            return True
+
+    async def purge_exchanges(self, before: float) -> int:
+        done = await self._db().execute("DELETE FROM m365_person_exchanges WHERE at <= $1", before)
+        return int(done.rsplit(" ", 1)[-1])
+
+    async def grant(self, account_id: str) -> Grant | None:
+        r = await self._db().fetchrow(
+            "SELECT * FROM m365_person_grants WHERE account_id = $1", account_id
+        )
+        return None if r is None else _grant(r)
+
+    async def grants(self) -> list[Grant]:
+        rows = await self._db().fetch("SELECT * FROM m365_person_grants ORDER BY connected_at")
+        return [_grant(r) for r in rows]
+
+    async def grant_of(self, person: str, application: str) -> Grant | None:
+        r = await self._db().fetchrow(
+            "SELECT * FROM m365_person_grants WHERE person = $1 AND application = $2",
+            person,
+            application,
+        )
+        return None if r is None else _grant(r)
+
+    async def grant_by_identity(self, tid: str, oid: str) -> Grant | None:
+        r = await self._db().fetchrow(
+            "SELECT * FROM m365_person_grants WHERE tid = $1 AND oid = $2", tid, oid
+        )
+        return None if r is None else _grant(r)
+
+    async def _unlocked(self) -> None:
+        """Read the lock under a shared advisory lock: the operator's lock waits for this step,
+        and a step that starts after it sees the lock. (A row lock would need the right to
+        update the row, which only the owner's login has.)"""
+        await self._db().execute("SELECT pg_advisory_xact_lock_shared($1)", PERSON_LOCK)
+        locked = await self._db().fetchval("SELECT locked FROM m365_person_lock WHERE id")
+        if locked:
+            raise RegistryError("CONNECT-STATE", "connections of persons are locked")
+
+    async def create_grant(self, account: Account, envelope: Envelope, g: Grant) -> None:
+        async with self.atomic():
+            await self._unlocked()
+            await self.put_account(account, envelope)
+            try:
+                async with self._db().transaction():
+                    await self._db().execute(
+                        "INSERT INTO m365_person_grants (account_id, application, person, tid, oid,"
+                        " classes, state, confirmed, display, mode, generation, connected_at,"
+                        " last_ok_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+                        g.account_id,
+                        g.application,
+                        g.person,
+                        g.tid,
+                        g.oid,
+                        list(g.classes),
+                        g.state,
+                        g.confirmed,
+                        g.display,
+                        g.mode,
+                        g.generation,
+                        g.connected_at,
+                        g.last_ok_at,
+                    )
+            except asyncpg.UniqueViolationError:
+                raise RegistryError("CONNECT-FORBIDDEN", "identity") from None
+
+    async def renew_grant(self, g: Grant, envelope: Envelope) -> bool:
+        async with self.atomic():
+            await self._unlocked()
+            done = await self._db().execute(
+                "UPDATE m365_person_grants SET classes = $2, state = $3, confirmed = $4,"
+                " display = $5, generation = generation + 1, lease_id = NULL, lease_until = NULL,"
+                " connected_at = $6, last_ok_at = $6 WHERE account_id = $1",
+                g.account_id,
+                list(g.classes),
+                g.state,
+                g.confirmed,
+                g.display,
+                g.connected_at,
+            )
+            if done != "UPDATE 1":
+                return False
+            await self.put_envelope(envelope)
+            return True
+
+    async def lease_grant(
+        self, account_id: str, lease_id: str, now: float, lease_s: float
+    ) -> tuple[Grant, Envelope] | None:
+        async with self.atomic():
+            r = await self._db().fetchrow(
+                "UPDATE m365_person_grants SET lease_id = $2, lease_until = $3 + $4"
+                " WHERE account_id = $1 AND state = 'active'"
+                " AND (lease_id IS NULL OR lease_until <= $3) RETURNING *",
+                account_id,
+                lease_id,
+                now,
+                lease_s,
+            )
+            envelope = None if r is None else await self.envelope(account_id)
+            if r is None or envelope is None:
+                return None
+            return _grant(r), envelope
+
+    async def store_rotated(
+        self, account_id: str, lease_id: str, generation: int, envelope: Envelope, now: float
+    ) -> bool:
+        async with self.atomic():
+            done = await self._db().execute(
+                "UPDATE m365_person_grants SET generation = generation + 1, lease_id = NULL,"
+                " lease_until = NULL, last_ok_at = $4 WHERE account_id = $1 AND state = 'active'"
+                " AND lease_id = $2 AND generation = $3",
+                account_id,
+                lease_id,
+                generation,
+                now,
+            )
+            if done != "UPDATE 1":
+                return False
+            written = await self._db().execute(
+                "UPDATE credentials SET kid = $2, wrapped = $3, nonce = $4, ciphertext = $5,"
+                " alg = $6 WHERE account_id = $1",
+                account_id,
+                envelope.kid,
+                envelope.wrapped,
+                envelope.nonce,
+                envelope.ciphertext,
+                envelope.alg,
+            )
+            if written != "UPDATE 1":
+                raise RegistryError("CONNECT-STATE", "connection without a token")
+            return True
+
+    async def touch_grant(
+        self, account_id: str, lease_id: str, generation: int, now: float
+    ) -> bool:
+        done = await self._db().execute(
+            "UPDATE m365_person_grants SET lease_id = NULL, lease_until = NULL, last_ok_at = $4"
+            " WHERE account_id = $1 AND state = 'active' AND lease_id = $2 AND generation = $3",
+            account_id,
+            lease_id,
+            generation,
+            now,
+        )
+        return bool(done == "UPDATE 1")
+
+    async def release_lease(self, account_id: str, lease_id: str) -> None:
+        await self._db().execute(
+            "UPDATE m365_person_grants SET lease_id = NULL, lease_until = NULL"
+            " WHERE account_id = $1 AND lease_id = $2",
+            account_id,
+            lease_id,
+        )
+
+    async def end_grant(
+        self, account_id: str, generation: int, lease_id: str | None, state: str
+    ) -> bool:
+        if state not in END_STATES:
+            raise ValueError("end state")  # noqa: TRY003 - a programming error
+        async with self.atomic():
+            done = await self._db().execute(
+                "UPDATE m365_person_grants SET state = $4, lease_id = NULL, lease_until = NULL"
+                " WHERE account_id = $1 AND state = 'active' AND generation = $2"
+                " AND ($3::text IS NULL OR lease_id = $3)",
+                account_id,
+                generation,
+                lease_id,
+                state,
+            )
+            if done != "UPDATE 1":
+                return False
+            await self._db().execute("DELETE FROM credentials WHERE account_id = $1", account_id)
+            return True
+
+    async def swap_envelope(self, old: Envelope, new: Envelope) -> bool:
+        done = await self._db().execute(
+            "UPDATE credentials SET kid = $3, wrapped = $4, nonce = $5, ciphertext = $6, alg = $7"
+            " WHERE account_id = $1 AND ciphertext = $2",
+            old.account_id,
+            old.ciphertext,
+            new.kid,
+            new.wrapped,
+            new.nonce,
+            new.ciphertext,
+            new.alg,
+        )
+        return bool(done == "UPDATE 1")
+
+    async def confirm_grant(self, account_id: str) -> bool:
+        done = await self._db().execute(
+            "UPDATE m365_person_grants SET state = 'active', confirmed = true, display = ''"
+            " WHERE account_id = $1 AND state = 'pending-confirm'",
+            account_id,
+        )
+        return bool(done == "UPDATE 1")
+
+    async def lock_persons(self, now: float, operator: str, reason: str) -> tuple[int, int]:
+        async with self.atomic():
+            # The exclusive lock first: it waits for a connection being made and holds off the
+            # next one until this step has committed.
+            await self._db().execute("SELECT pg_advisory_xact_lock($1)", PERSON_LOCK)
+            await self.set_person_lock(True, operator, reason, now)
+            rows = await self._db().fetch(
+                "UPDATE m365_person_grants SET state = 'locked', lease_id = NULL,"
+                " lease_until = NULL WHERE state <> 'locked' RETURNING account_id"
+            )
+            await self._db().execute(
+                "DELETE FROM credentials WHERE account_id IN"
+                " (SELECT account_id FROM m365_person_grants)"
+            )
+            done = await self._db().execute("DELETE FROM m365_person_pending")
+            return len(rows), int(done.rsplit(" ", 1)[-1])
+
+    async def take_nonce(self, digest: str, now: float, keep: float) -> bool:
+        # One statement: a new digest is stored, one that is older than `keep` is taken over,
+        # one that is younger changes nothing and returns no row.
+        taken = await self._db().fetchval(
+            "INSERT INTO hand_over_nonces (digest, at) VALUES ($1, $2)"
+            " ON CONFLICT (digest) DO UPDATE SET at = excluded.at"
+            " WHERE hand_over_nonces.at <= $2 - $3 RETURNING 1",
+            digest,
+            now,
+            keep,
+        )
+        return taken is not None
+
+    async def purge_nonces(self, before: float) -> int:
+        done = await self._db().execute("DELETE FROM hand_over_nonces WHERE at <= $1", before)
+        return int(done.rsplit(" ", 1)[-1])
+
+    async def last_removal(self, service: str) -> int:
+        found = await self._db().fetchval(
+            "SELECT max(seq) FROM journal"
+            " WHERE kind = 'service-removed' AND facts->>'service' = $1",
+            service,
+        )
+        return int(found or 0)
+
+    async def admit_connection(self, service: str, since: int) -> None:
+        async with self.atomic():
+            # The shared lock first: `remove-service` holds the exclusive one until its entry is
+            # committed, so what is read next includes every removal that went before.
+            await self._unlocked()
+            if await self.last_removal(service) > since:
+                raise RegistryError("CONNECT-STATE", f"the service {service} was removed")
+
+    async def exclude_connections(self) -> None:
+        async with self.atomic():
+            await self._db().execute("SELECT pg_advisory_xact_lock($1)", PERSON_LOCK)
+
+    async def person_locked(self) -> bool:
+        return bool(await self._db().fetchval("SELECT locked FROM m365_person_lock WHERE id"))
+
+    async def set_person_lock(self, locked: bool, operator: str, reason: str, now: float) -> None:
+        await self._db().execute(
+            "UPDATE m365_person_lock SET locked = $1, at = $4, operator = $2, reason = $3 WHERE id",
+            locked,
+            operator,
+            reason,
+            now,
         )
 
     async def append(
@@ -539,13 +1288,14 @@ class DbStore:
     async def holds(self) -> set[str]:
         return {r["service"] for r in await self._db().fetch("SELECT service FROM service_holds")}
 
-    async def put_hold(self, service: str, reason: str) -> None:
-        await self._db().execute(
+    async def put_hold(self, service: str, reason: str) -> bool:
+        made = await self._db().fetchval(
             "INSERT INTO service_holds (service, reason) VALUES ($1, $2)"
-            " ON CONFLICT (service) DO NOTHING",
+            " ON CONFLICT (service) DO NOTHING RETURNING true",
             service,
             reason,
         )
+        return bool(made)
 
     async def drop_hold(self, service: str) -> None:
         await self._db().execute("DELETE FROM service_holds WHERE service = $1", service)

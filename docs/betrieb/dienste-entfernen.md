@@ -25,6 +25,8 @@ Entfernt werden in einem Schritt:
 - alle Vollmachten des Dienstes, auch beendete, und eine Sperre gegen ihn.
 
 Es bleiben: die anderen Dienste, Personen, Ziele, Schlüssel und das Journal.
+Verbindungen von Personen zu Microsoft 365 entfernt der Befehl nicht: Er wird
+abgelehnt, solange sie bestehen (siehe Ablauf).
 
 ## Ablauf
 
@@ -50,12 +52,41 @@ abgelehnt. Ein Name, zu dem das Register nichts hält, meldet
    oder Bezeichnungen:
 
    ```text
-   dry run, nothing removed: 1 accounts, 1 credentials, 2 mandates, 2 accounts unbound, 1 hold
+   dry run, nothing removed: 1 accounts, 1 credentials, 2 mandates, 2 accounts unbound, 1 hold, 0 connections
      remove account <kennung>
      take the service from account <kennung>
      ...
    to remove: add --confirm --operator NAME --reason TEXT
    ```
+   Nennt der Probelauf Verbindungen (`N connections`), hängen am Dienst
+   Verbindungen von Personen zu Microsoft 365 mit ihren Auffrischungs-Tokens.
+   Ein bestätigter Lauf wird dann abgelehnt (Rückgabewert 1, nichts wird
+   geändert), denn sonst blieben diese Tokens bis zu 90 Tage im Register
+   stehen. Der Weg dahin (Reihenfolge):
+
+   1. Den Dienst aus `CONNECT_SERVICE_CLIENTS` und `CONNECT_DELEGATE_CLIENTS`
+      nehmen und das Register neu starten; ohne den Dienst entsteht keine neue
+      Verbindung mehr (ein Start oder Abschluss wird abgelehnt). `remove-service`
+      und eine Verbindung, die gerade entsteht, schließen einander aus: Das eine
+      wartet auf das andere. Ein Register, das nicht neu gestartet wurde, kennt die neue
+      Einstellung nicht und ordnet dem Dienst weiter einen Client zu. Entfernt der Befehl
+      etwas, schreibt er den Journaleintrag `service-removed`; jedes Register, das vor diesem
+      Eintrag gestartet wurde, lehnt danach jeden Start und jeden Abschluss einer Verbindung
+      zu dem Dienst ab (`CONNECT-STATE`, im Browser das Wort `locked`), auch einen Abschluss,
+      der gerade läuft. Erst ein Neustart mit dem Dienst, neu installiert, nimmt Verbindungen
+      wieder an. Findet der Befehl nichts zu entfernen, schreibt er nichts und schützt daher
+      auch nichts: Vorher alle Replikas mit der neuen Einstellung neu starten.
+   2. Die Verbindungen beenden, mit demselben Aufruf wie oben und dem Befehl
+      `end-connections <dienst>` (Probelauf zuerst, dann
+      `--confirm --operator <name> --reason "<grund>"`). Er löscht je Verbindung
+      das Token und den Zugang mit dem Grant, schreibt je Verbindung einen
+      Journaleintrag `m365.grant.revoked` (`by: operator`) und eine Audit-Zeile
+      und läuft unabhängig vom Schalter für Verbindungen von Personen und von
+      einer Sperre (`m365-persons lock`), die die Grants stehen lässt. Bei
+      Microsoft selbst widerruft das Register nicht; das tut die
+      Administratorin oder der Administrator des Kunden.
+   3. `remove-service <dienst>` erneut als Probelauf und dann bestätigt.
+
 2. **Bestätigen.** Derselbe Aufruf mit
    `--confirm --operator <name> --reason "<grund>"`; ohne beide Angaben
    entfernt der Befehl nichts (Rückgabewert 2).

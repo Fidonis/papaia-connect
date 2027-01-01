@@ -110,6 +110,212 @@ exposes:
         data_class_max: internal
         resource: {type: service, id_field: service}
         rights_check: server
+      - name: hold_service
+        version: 1
+        title: {de: "Dienst anhalten", en: "Hold a service"}
+        description:
+          de: >-
+            Hält einen Dienst von Hand an: er erhält keine Zugangsdaten und keine Zusicherung mehr, bis
+            eine Person mit der Rolle connect-admin ihn freigibt. Bereits übergebene Zusicherungen und
+            ausgestellte Zugriffstoken ruft das nicht zurück.
+          en: >-
+            Holds a service by hand: it gets no credentials and no assertion until a person with the
+            role connect-admin releases it. It does not recall assertions already handed over or access
+            tokens already issued.
+        via: rest
+        method: POST
+        path: /api/v1/services/{service}/hold
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [service]
+          properties:
+            service: {type: string, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: service, id_field: service}
+        rights_check: server
+      - name: list_m365_applications
+        version: 1
+        title: {de: "Microsoft-Anwendungen", en: "Microsoft applications"}
+        description:
+          de: >-
+            Listet die Anwendungen des Ziels m365 mit Fingerabdrücken, Schlüsselversionen und ihren
+            Zuständen. Nur öffentliche Daten.
+          en: >-
+            Lists the applications of the target m365 with thumbprints, key versions and their states.
+            Public data only.
+        via: rest
+        method: GET
+        path: /api/v1/m365/applications
+        effect: read
+        retry: safe
+        input_schema: {type: object, additionalProperties: false}
+        output_schema: {type: object, properties: {applications: {type: array, items: {type: object}}}}
+        data_class_max: internal
+        rights_check: server
+      - name: add_m365_application
+        version: 1
+        title: {de: "Microsoft-Anwendung anlegen", en: "Add a Microsoft application"}
+        description:
+          de: "Legt eine Anwendung ohne Schlüssel an; den Schlüssel erzeugt allein der Befehl m365-key."
+          en: "Adds an application without a key; only the command m365-key makes the key."
+        via: rest
+        method: POST
+        path: /api/v1/m365/applications
+        effect: write
+        retry: at_most_once
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [tenant_id, client_id, target]
+          properties:
+            tenant_id: {type: string, maxLength: 64}
+            client_id: {type: string, maxLength: 64}
+            target: {type: string, maxLength: 64}
+            assertion_format: {enum: [PS256, RS256]}
+            kind: {enum: [team, person]}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: application}
+        rights_check: server
+      - name: change_m365_application
+        version: 1
+        title: {de: "Microsoft-Anwendung ändern", en: "Change a Microsoft application"}
+        via: rest
+        method: PATCH
+        path: /api/v1/m365/applications/{application_id}
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [application_id]
+          properties:
+            application_id: {type: string, maxLength: 64}
+            assertion_format: {enum: [PS256, RS256]}
+            tenant_id: {type: string, maxLength: 64}
+            client_id: {type: string, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: application, id_field: application_id}
+        rights_check: server
+      - name: start_m365_connection
+        version: 1
+        title: {de: "Microsoft 365 verbinden", en: "Connect Microsoft 365"}
+        description:
+          de: >-
+            Startet die Verbindung der eigenen Anmeldung mit Microsoft 365 und liefert die Start-Adresse
+            für den Browser (60 Sekunden gültig). Nie ein Token.
+          en: >-
+            Starts the connection of the own sign-in with Microsoft 365 and returns the start address
+            for the browser (valid 60 seconds). Never a token.
+        via: rest
+        method: POST
+        path: /api/v1/me/m365/connections
+        effect: write
+        retry: at_most_once
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [application]
+          properties:
+            application: {type: string, maxLength: 64}
+            classes:
+              type: array
+              maxItems: 8
+              items: {enum: [mail.read, mail.shared.read, mail.write, calendar.read, calendar.write, files.read]}
+        output_schema: {type: object, properties: {start_url: {type: string}, expires_in: {type: integer}}}
+        data_class_max: personal
+        resource: {type: connection}
+        rights_check: server
+      - name: list_my_m365_connections
+        version: 1
+        title: {de: "Meine Microsoft-365-Verbindungen", en: "My Microsoft 365 connections"}
+        via: rest
+        method: GET
+        path: /api/v1/me/m365/connections
+        effect: read
+        retry: safe
+        input_schema: {type: object, additionalProperties: false}
+        output_schema: {type: object, properties: {connections: {type: array, items: {type: object}}}}
+        data_class_max: personal
+        rights_check: server
+      - name: confirm_m365_connection
+        version: 1
+        title: {de: "Microsoft-365-Konto bestätigen", en: "Confirm the Microsoft 365 account"}
+        via: rest
+        method: POST
+        path: /api/v1/me/m365/connections/{account_id}/confirm
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [account_id]
+          properties:
+            account_id: {type: string, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: personal
+        resource: {type: connection, id_field: account_id}
+        rights_check: server
+      - name: delete_my_m365_connection
+        version: 1
+        title: {de: "Microsoft-365-Verbindung trennen", en: "Disconnect Microsoft 365"}
+        description:
+          de: >-
+            Löscht die eigene Verbindung samt Token sofort im Register. Beim Anbieter widerruft das Register
+            nichts.
+          en: >-
+            Deletes the own connection with its token at once in the registry. The registry revokes nothing
+            at the provider.
+        via: rest
+        method: DELETE
+        path: /api/v1/me/m365/connections/{account_id}
+        effect: delete
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [account_id]
+          properties:
+            account_id: {type: string, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: personal
+        resource: {type: connection, id_field: account_id}
+        rights_check: server
+      - name: list_m365_connections
+        version: 1
+        title: {de: "Microsoft-365-Verbindungen auflisten", en: "List Microsoft 365 connections"}
+        via: rest
+        method: GET
+        path: /api/v1/m365/connections
+        effect: read
+        retry: safe
+        input_schema: {type: object, additionalProperties: false}
+        output_schema: {type: object, properties: {connections: {type: array, items: {type: object}}}}
+        data_class_max: personal
+        rights_check: server
+      - name: delete_m365_connection
+        version: 1
+        title: {de: "Microsoft-365-Verbindung einer Person trennen", en: "Disconnect a person's Microsoft 365"}
+        via: rest
+        method: DELETE
+        path: /api/v1/m365/connections/{account_id}
+        effect: delete
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [account_id]
+          properties:
+            account_id: {type: string, maxLength: 64}
+        output_schema: {type: object}
+        data_class_max: personal
+        resource: {type: connection, id_field: account_id}
+        rights_check: server
       - name: list_targets
         version: 1
         title: {de: "Ziele auflisten", en: "List targets"}
@@ -135,7 +341,7 @@ exposes:
           additionalProperties: false
           required: [protocol, host, port, max_class, groups]
           properties:
-            protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp, webdav, smb, s3, sftp]}
+            protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp, webdav, smb, s3, sftp, m365]}
             kind: {enum: [nextcloud, owncloud, sharepoint]}
             host: {type: string, maxLength: 253}
             port: {type: integer, minimum: 1, maximum: 65535}
@@ -285,7 +491,7 @@ exposes:
           additionalProperties: false
           properties:
             person: {type: string, maxLength: 255}
-            protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp, webdav, smb, s3, sftp]}
+            protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp, webdav, smb, s3, sftp, m365]}
         output_schema: {type: object, properties: {accounts: {type: array, items: {type: object}}}}
         data_class_max: personal
         rights_check: server
@@ -365,13 +571,18 @@ exposes:
         input_schema:
           type: object
           additionalProperties: false
-          required: [service_account, target, label, username, secret]
+          required: [service_account, target, label]
           properties:
             service_account: {type: string, maxLength: 255}
             target: {type: string, maxLength: 64}
             label: {type: string, maxLength: 80}
+            # Except on a target m365: username and secret are required there, and refused here.
             username: {type: string, maxLength: 254}
             path: {type: string, maxLength: 512}
+            # Target m365 only: the Microsoft application and the resources released (JSON text, version 1,
+            # see docs/betrieb/microsoft-365-anwendungen.md).
+            application: {type: string, maxLength: 64}
+            resources: {type: string, maxLength: 16384}
             secret:
               type: object
               minProperties: 1
@@ -387,6 +598,33 @@ exposes:
         output_schema: {type: object}
         data_class_max: confidential
         resource: {type: account}
+        rights_check: server
+      - name: change_service_owned_account
+        version: 1
+        title: {de: "Konto eines Dienstes ändern", en: "Change an account of a service"}
+        description:
+          de: >-
+            Ändert Bezeichnung und freigegebene Postfächer eines Kontos des Ziels m365 an Ort und
+            Stelle; Schlüssel und Zertifikat bleiben.
+          en: >-
+            Changes the label and the released mailboxes of an account of the target m365 in place;
+            key and certificate stay.
+        via: rest
+        method: PATCH
+        path: /api/v1/service-owned/accounts/{account_id}
+        effect: write
+        retry: idempotent
+        input_schema:
+          type: object
+          additionalProperties: false
+          required: [account_id]
+          properties:
+            account_id: {type: string, maxLength: 64}
+            label: {type: string, maxLength: 80}
+            resources: {type: string, maxLength: 16384}
+        output_schema: {type: object}
+        data_class_max: internal
+        resource: {type: account, id_field: account_id}
         rights_check: server
       - name: delete_service_owned_account
         version: 1
@@ -421,8 +659,31 @@ exposes:
           type: object
           additionalProperties: false
           properties:
-            protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp, webdav, smb, s3, sftp]}
+            protocol: {enum: [imap, caldav, carddav, smtp, sql, rest, mcp, webdav, smb, s3, sftp, m365]}
         output_schema: {type: object, properties: {accounts: {type: array, items: {type: object}}}}
+        data_class_max: internal
+        rights_check: server
+      - name: list_own_signatures
+        version: 1
+        title: {de: "Eigene Signaturen auflisten", en: "List the own signatures"}
+        description:
+          de: >-
+            Listet Kennung (jti) und Zeit der Signaturen, die für Konten des aufrufenden Dienstkontos
+            erzeugt wurden, damit das Add-on sie mit seinem Audit abgleichen kann. Nie die Zusicherung.
+          en: >-
+            Lists the id (jti) and time of the signatures made for accounts of the calling service
+            account, so the add-on can compare them with its audit. Never the assertion.
+        via: rest
+        method: POST
+        path: /api/v1/use/own/signatures
+        effect: read
+        retry: safe
+        input_schema:
+          type: object
+          additionalProperties: false
+          properties:
+            account: {type: string, maxLength: 64}
+        output_schema: {type: object, properties: {signatures: {type: array, items: {type: object}}}}
         data_class_max: internal
         rights_check: server
       - name: use_own_account
@@ -449,7 +710,15 @@ exposes:
           properties:
             account: {type: string, maxLength: 64}
             public_key: {type: string, maxLength: 8192}
-            client_nonce: {type: string, minLength: 1, maxLength: 128}
+            client_nonce:
+              type: string
+              minLength: 1
+              maxLength: 128
+              description: >-
+                For an account of the target m365 each value is accepted once; a repeated request is
+                refused with CONNECT-INVALID. A request the quota refused (CONNECT-RATE or
+                CONNECT-SERVICE-HELD) takes no nonce and may be sent again with the same one.
+                For other targets a repeated request is answered again.
         output_schema:
           type: object
           required: [reference, sealed]

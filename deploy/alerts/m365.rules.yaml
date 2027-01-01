@@ -1,0 +1,68 @@
+# Example alert rules for the target m365, in the Prometheus rule format.
+# They are an example to adapt: the thresholds are not tuned to an installation.
+# The metrics come from /metrics of the registry (see docs/betrieb/microsoft-365-anwendungen.md).
+groups:
+  - name: papaia-connect-m365
+    rules:
+      - alert: ConnectM365KeyServiceFailing
+        expr: increase(connect_m365_key_service_failures_total[10m]) > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: The key service for Microsoft 365 assertions fails; no assertion is handed over.
+      - alert: ConnectM365SigningNotConfigured
+        expr: connect_m365_applications > 0 and connect_m365_signing_configured == 0
+        for: 30m
+        labels: {severity: critical}
+        annotations:
+          summary: >-
+            Applications of Microsoft 365 exist but the registry cannot sign (for instance the
+            key provider is file); every hand-over is refused with CONNECT-KEYS. The first
+            application made at run time is set up on its first use, hence the wait.
+      - alert: ConnectM365KeyCheckFailing
+        expr: connect_m365_key_check_ok == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: A signing key fails its check (exportable or missing); it is refused at every use.
+      - alert: ConnectM365TokenRenewalFailing
+        expr: increase(connect_m365_token_renew_failures_total[30m]) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: The token of the registry at the key service is not renewed and will lapse.
+      - alert: ConnectM365CertificateEnding
+        expr: connect_m365_certificate_days_left < 30
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: A certificate of a Microsoft application ends within 30 days; make and upload a new one.
+      - alert: ConnectM365RateRefusals
+        expr: increase(connect_m365_rate_refusals_total[10m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: Calls are refused by the rate; a caller that ignores Retry-After is looping.
+      - alert: ConnectM365UnreadableResources
+        expr: increase(connect_m365_unreadable_resources_total[1h]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: An account has resources that cannot be read; its hand-over is refused (409). Set them in version 1.
+      - alert: ConnectM365LegacyResources
+        expr: >-
+          sum(connect_m365_resources_accounts{
+            kind=~"legacy-too-many|legacy-drops-entries|legacy-too-long|unreadable"}) > 0
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: An account holds older resources that version 1 cannot name in full; run m365-resources check.
+      - alert: ConnectM365PersonApplicationQuotaReached
+        expr: >-
+          sum(increase(connect_m365_person_signatures_refused_total{
+            reason="application_hour"}[10m])) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: >-
+            The hourly ceiling of the signatures of the person application is reached;
+            every person is refused until the hour has passed. The minute limits
+            (`*_minute`) clear by themselves and raise no alert.

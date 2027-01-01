@@ -81,7 +81,7 @@ Wert.
   "mailboxes": ["team@example.test"],
   "areas": [
     {
-      "site": "example.sharepoint.com,2c712604-1370-44e7-a1f5-426573fda80a,2d2244c3-251a-49ea-93a8-39e1c3a060fe",
+      "site": "example.sharepoint.com,33333333-3333-4333-8333-333333333333,44444444-4444-4444-8444-444444444444",
       "drive": "b!-RIj2DuyvEyV1T4NlOaMHk8XkS_I8MdFlUCq1BlcjgmhRfAj3-Z8RY2VpuvV_tpd",
       "folder": "01NKDM7HMOJTVYMDOSXFDK2QJDXCDI3WUK",
       "effects": ["read", "write"]
